@@ -37,6 +37,18 @@ public sealed class LlmTableImportRequest<T>
 
 public static class LlmTableImportFlow
 {
+    public static Task<string?> ShowPasteOverlayAsync(
+        ModeThemedPage page,
+        string title,
+        string instructions,
+        string acceptText = "Preview") =>
+        ShowEditorAsync(
+            page,
+            title,
+            instructions,
+            "Paste the full LLM response here...",
+            acceptText);
+
     public static async Task<bool> RunAsync<T>(ModeThemedPage page, LlmTableImportRequest<T> request)
     {
         string context = "";

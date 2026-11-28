@@ -1002,6 +1002,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                         FontSize = 11
                     }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
                 }
+                stack.Children.Add(CreateStepsDisplay(item.Description));
 
                 var idx = queuedItems.IndexOf(item);
                 var reorderRow = new HorizontalStackLayout { Spacing = 6 };
@@ -1078,6 +1079,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = FormatDateRange(activeItem),
                 FontSize = 12
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
+            activeStack.Children.Add(CreateStepsDisplay(activeItem.Description));
             var activeButtons = new HorizontalStackLayout { Spacing = 8 };
             var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
             moveToNotRun.Clicked += async (_, _) =>
@@ -1108,10 +1110,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             ColumnDefinitions =
             {
-                new ColumnDefinition(GridLength.Auto),
                 new ColumnDefinition(GridLength.Auto)
             },
-            ColumnSpacing = 8,
             Margin = new Thickness(0, 12, 0, 0)
         };
         addExperimentHeader.Add((new Label
@@ -1121,28 +1121,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             FontAttributes = FontAttributes.Bold,
             VerticalOptions = LayoutOptions.Center
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
-        var describeActiveExperiment = MakeButton(
-            "Describe This Experiment",
-            ThemeKey.SuccessBackground,
-            ThemeKey.SuccessText);
-        describeActiveExperiment.IsEnabled = activeItem != null;
-        describeActiveExperiment.Clicked += async (_, _) =>
-        {
-            if (activeItem == null) return;
-            var describePrompt = new StringBuilder();
-            describePrompt.AppendLine($"Experiment title: {activeItem.Title}");
-            describePrompt.AppendLine($"Current description: {activeItem.Description}");
-            describePrompt.AppendLine();
-            describePrompt.AppendLine("I am running a short-video clip experiment. Please interview me by asking questions one at a time to understand what this experiment is testing, what my hypothesis is, and what success looks like. Once you understand it fully, write a concise 2-3 sentence description I can save as the experiment description.");
-            await Clipboard.SetTextAsync(describePrompt.ToString());
-            await DisplayAlert("Copied", "Describe prompt copied to clipboard.", "OK");
-        };
-        addExperimentHeader.Add(describeActiveExperiment, 1, 0);
         _content.Children.Add(addExperimentHeader);
-        var (titleEntry, descriptionEditor, startDatePicker, endDatePicker) =
+        var (titleEntry, stepsEditor, startDatePicker, endDatePicker) =
             CreateExperimentItemFields();
         _content.Children.Add(titleEntry);
-        _content.Children.Add(descriptionEditor);
+        _content.Children.Add(CreateFieldLabel("Steps in process"));
+        _content.Children.Add(stepsEditor);
+        _content.Children.Add(CreateStepsLlmButtons(titleEntry, stepsEditor));
         _content.Children.Add((new Label { Text = "Start date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         _content.Children.Add(startDatePicker);
         _content.Children.Add((new Label { Text = "End date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
@@ -1162,7 +1147,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     Username = _auth.CurrentUsername,
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
-                    Description = descriptionEditor.Text?.Trim() ?? "",
+                    Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
                     StartDate = startDatePicker.Date == DateTime.Today ? null : (DateTime?)startDatePicker.Date,
                     EndDate = endDatePicker.Date == DateTime.Today ? null : (DateTime?)endDatePicker.Date,
                     IsQueued = false,
@@ -1187,7 +1172,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     Username = _auth.CurrentUsername,
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
-                    Description = descriptionEditor.Text?.Trim() ?? "",
+                    Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
                     StartDate = startDatePicker.Date == DateTime.Today ? null : (DateTime?)startDatePicker.Date,
                     EndDate = endDatePicker.Date == DateTime.Today ? null : (DateTime?)endDatePicker.Date,
                     IsQueued = true,
@@ -1415,7 +1400,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 Index = index + 1,
                 Title = item.Title,
-                Reason = string.IsNullOrWhiteSpace(item.Description) ? "No description." : item.Description
+                Reason = string.IsNullOrWhiteSpace(item.Description) ? "No steps in process." : item.Description
             }).ToList();
             if (!await ShowPriorityApprovalAsync(currentRanking)) return;
             await ApplyPriorityRankingAsync(currentRanking, unrunItems);
@@ -1473,12 +1458,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = FormatDateRange(item),
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-            stack.Children.Add((new Label
-            {
-                Text = item.Description,
-                FontSize = 13,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+            stack.Children.Add(CreateStepsDisplay(item.Description));
             stack.Children.Add((new Label
             {
                 Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
@@ -1573,33 +1553,17 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
             stack.Children.Add(buttons);
 
-            var describeExperiment = MakeButton(
-                "Describe This Experiment",
-                ThemeKey.SuccessBackground,
-                ThemeKey.SuccessText);
-            describeExperiment.HorizontalOptions = LayoutOptions.Start;
-            describeExperiment.Clicked += async (_, _) =>
-            {
-                var describePrompt = new StringBuilder();
-                describePrompt.AppendLine($"Experiment title: {item.Title}");
-                describePrompt.AppendLine($"Current description: {item.Description}");
-                describePrompt.AppendLine();
-                describePrompt.AppendLine("I am running a short-video clip experiment. Please interview me by asking questions one at a time to understand what this experiment is testing, what my hypothesis is, and what success looks like. Once you understand it fully, write a concise 2-3 sentence description I can save as the experiment description.");
-                await Clipboard.SetTextAsync(describePrompt.ToString());
-                await DisplayAlert("Copied", "Describe prompt copied to clipboard.", "OK");
-            };
-            stack.Children.Add(describeExperiment);
             _content.Children.Add(MakeCard(stack));
         }
     }
 
-    private static (Entry title, Editor description, DatePicker start, DatePicker end)
+    private static (Entry title, Editor steps, DatePicker start, DatePicker end)
         CreateExperimentItemFields(ClipsExperimentItem? item = null)
     {
         var title = MakeEntry("Experiment title");
         title.Text = item?.Title ?? "";
-        var description = MakeEditor("What should be tested, and why?");
-        description.Text = item?.Description ?? "";
+        var steps = MakeEditor("1. …  2. …  (the steps of this experiment's process)");
+        steps.Text = item?.Description ?? "";
         var start = new DatePicker
         {
             Date = item?.StartDate ?? DateTime.Today,
@@ -1612,7 +1576,158 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Format = "dd MMM yyyy",
             HorizontalOptions = LayoutOptions.Start
         };
-        return (title, description, start, end);
+        return (title, steps, start, end);
+    }
+
+    private static Label CreateFieldLabel(string text) =>
+        (new Label
+        {
+            Text = text,
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2);
+
+    private static View CreateStepsDisplay(string steps) =>
+        new VerticalStackLayout
+        {
+            Spacing = 3,
+            Children =
+            {
+                (new Label
+                {
+                    Text = "Steps in process",
+                    FontSize = 11,
+                    FontAttributes = FontAttributes.Bold
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2),
+                (new Label
+                {
+                    Text = string.IsNullOrWhiteSpace(steps) ? "Not defined." : steps,
+                    FontSize = 13,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1)
+            }
+        };
+
+    private View CreateStepsLlmButtons(
+        Entry titleEntry,
+        Editor stepsEditor,
+        ClipsExperimentItem? existingItem = null,
+        Func<Task>? afterExistingItemSaved = null)
+    {
+        var define = MakeButton(
+            "Define Steps with LLM",
+            ThemeKey.SuccessBackground,
+            ThemeKey.SuccessText);
+        var import = MakeButton(
+            "Import Steps",
+            ThemeKey.InfoBackground,
+            ThemeKey.InfoText);
+
+        void UpdateDefineState() =>
+            define.IsEnabled = !string.IsNullOrWhiteSpace(titleEntry.Text);
+
+        UpdateDefineState();
+        titleEntry.TextChanged += (_, _) => UpdateDefineState();
+        define.Clicked += async (_, _) =>
+        {
+            var title = (titleEntry.Text ?? "").ReplaceLineEndings("\n").Trim();
+            var steps = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim();
+            await Clipboard.SetTextAsync(BuildDefineStepsPrompt(title, steps));
+            await DisplayAlert(
+                "Prompt Copied",
+                "The experiment steps interview prompt was copied to the clipboard.",
+                "OK");
+        };
+        import.Clicked += async (_, _) =>
+        {
+            var response = await LlmTableImportFlow.ShowPasteOverlayAsync(
+                this,
+                "Import Experiment Steps",
+                "Paste the LLM's final reply containing the BEGIN EXPERIMENT STEPS block.",
+                "Preview");
+            if (response == null) return;
+
+            if (!TryExtractExperimentSteps(response, out var importedSteps))
+            {
+                await DisplayAlert(
+                    "Steps Block Not Found",
+                    "No valid numbered steps were found between BEGIN EXPERIMENT STEPS and END EXPERIMENT STEPS. Nothing was changed.",
+                    "OK");
+                return;
+            }
+
+            var useSteps = await DisplayAlert(
+                "Preview Steps in Process",
+                importedSteps,
+                "Use Steps",
+                "Cancel");
+            if (!useSteps) return;
+
+            stepsEditor.Text = importedSteps;
+            if (existingItem == null) return;
+
+            existingItem.Description = importedSteps;
+            await _service.SaveExperimentItemAsync(existingItem);
+            await DisplayAlert("Steps Saved", "The experiment's steps in process were saved.", "OK");
+            if (afterExistingItemSaved != null)
+                await afterExistingItemSaved();
+        };
+
+        return new HorizontalStackLayout
+        {
+            Spacing = 8,
+            Children = { define, import }
+        };
+    }
+
+    private static string BuildDefineStepsPrompt(string title, string currentSteps)
+    {
+        var prompt = new StringBuilder();
+        prompt.AppendLine($"I'm running a short-form video experiment titled: {title}.");
+        if (!string.IsNullOrWhiteSpace(currentSteps))
+        {
+            prompt.AppendLine("Current draft of the steps:");
+            prompt.AppendLine(currentSteps);
+        }
+        prompt.AppendLine("Your job is to find out exactly what the steps of this experiment's process are. Ask me one question at a time. Keep asking clarifying questions until every step is unambiguous: what is done, with which tool or model, how many of what, in which order, how results are selected, and what is posted where. Do not stop or summarize until it is fully clear.");
+        prompt.AppendLine("When it is clear, reply only with this block and nothing else:");
+        prompt.AppendLine("BEGIN EXPERIMENT STEPS");
+        prompt.AppendLine("1. <step>");
+        prompt.AppendLine("2. <step>");
+        prompt.AppendLine("...");
+        prompt.Append("END EXPERIMENT STEPS");
+        return prompt.ToString();
+    }
+
+    private static bool TryExtractExperimentSteps(string response, out string steps)
+    {
+        var normalized = response.ReplaceLineEndings("\n");
+        var lines = normalized.Split('\n');
+        var beginIndex = Array.FindIndex(
+            lines,
+            line => line.Trim().Equals("BEGIN EXPERIMENT STEPS", StringComparison.OrdinalIgnoreCase));
+        var endIndex = beginIndex < 0
+            ? -1
+            : Array.FindIndex(
+                lines,
+                beginIndex + 1,
+                line => line.Trim().Equals("END EXPERIMENT STEPS", StringComparison.OrdinalIgnoreCase));
+        if (beginIndex < 0 || endIndex <= beginIndex)
+        {
+            steps = "";
+            return false;
+        }
+
+        var numberedSteps = new List<string>();
+        for (var index = beginIndex + 1; index < endIndex; index++)
+        {
+            var match = Regex.Match(lines[index], "^\\s*(\\d+)\\.\\s+(.+?)\\s*$");
+            if (!match.Success) continue;
+            numberedSteps.Add($"{match.Groups[1].Value}. {match.Groups[2].Value.Trim()}");
+        }
+
+        steps = string.Join("\n", numberedSteps);
+        return numberedSteps.Count > 0;
     }
 
     private async Task<bool> ValidateExperimentItemFieldsAsync(
@@ -1636,7 +1751,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task EditExperimentItemAsync(ClipsExperimentItem item)
     {
-        var (title, description, start, end) =
+        var (title, steps, start, end) =
             CreateExperimentItemFields(item);
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1691,7 +1806,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             try
             {
                 item.Title = title.Text.Trim();
-                item.Description = description.Text?.Trim() ?? "";
+                item.Description = (steps.Text ?? "").ReplaceLineEndings("\n").Trim();
                 item.StartDate = start.Date.Date;
                 item.EndDate = end.Date.Date;
                 await _service.SaveExperimentItemAsync(item);
@@ -1704,6 +1819,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         cancel.Clicked += (_, _) => Complete(false);
+        var stepsLlmButtons = CreateStepsLlmButtons(
+            title,
+            steps,
+            item,
+            () =>
+            {
+                Complete(true);
+                return Task.CompletedTask;
+            });
 
         var form = new VerticalStackLayout
         {
@@ -1717,7 +1841,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     FontAttributes = FontAttributes.Bold
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
                 title,
-                description,
+                CreateFieldLabel("Steps in process"),
+                steps,
+                stepsLlmButtons,
                 (new Label { Text = "Start date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
                 start,
                 (new Label { Text = "End date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
@@ -1864,7 +1990,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Children =
                 {
                     (new Label { Text = idea.Title, FontSize = 15, FontAttributes = FontAttributes.Bold, LineBreakMode = LineBreakMode.WordWrap }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                    (new Label { Text = idea.Description, FontSize = 13, LineBreakMode = LineBreakMode.WordWrap }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2),
+                    CreateStepsDisplay(idea.Description),
                     new HorizontalStackLayout { Spacing = 8, Children = { add, skip } }
                 }
             };
@@ -1988,11 +2114,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private static List<ParsedExperimentIdea> ParseExperimentIdeas(string response)
     {
-        var normalized = response.Replace("\"\"", "\"");
+        var normalized = response.ReplaceLineEndings("\n").Replace("\"\"", "\"");
         var parsed = new Dictionary<int, ParsedExperimentIdea>();
         foreach (Match match in Regex.Matches(
                      normalized,
-                     "newExperiment\\[(\\d+)\\]\\.(title|description)\\s*=\\s*\"((?:\\\\.|[^\"\\\\])*)\"\\s*;",
+                     "newExperiment\\[(\\d+)\\]\\.(title|steps|description)\\s*=\\s*\"((?:\\\\.|[^\"\\\\])*)\"\\s*;",
                      RegexOptions.IgnoreCase))
         {
             var index = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
@@ -2061,7 +2187,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     }
 
     private static string DecodeLlmValue(string value)
-        => value.Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
+        => value.Replace("\\n", "\n").Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
 
     private Grid CreateDimmedOverlay()
     {
@@ -2107,17 +2233,23 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             prompt.AppendLine("None.");
         else
             foreach (var item in experimentItems)
-                prompt.AppendLine($"- {item.Title}: {item.Description} ({(item.IsRun ? "run" : "planned")})");
+            {
+                prompt.AppendLine($"- {item.Title} ({(item.IsRun ? "run" : "planned")})");
+                prompt.AppendLine("  Steps in process:");
+                prompt.AppendLine(string.IsNullOrWhiteSpace(item.Description)
+                    ? "  Not defined."
+                    : item.Description);
+            }
         prompt.AppendLine();
         prompt.AppendLine("Return each suggestion as:");
         prompt.AppendLine("Title: [short name]");
-        prompt.AppendLine("Description: [what to test and why it might work based on the data]");
+        prompt.AppendLine("Steps in process: [numbered steps for how to run the experiment]");
         prompt.AppendLine();
         prompt.AppendLine("Return your suggestions in this exact C# parseable format:");
         prompt.AppendLine("newExperiment[1].title = \"Title here\";");
-        prompt.AppendLine("newExperiment[1].description = \"Description here\";");
+        prompt.AppendLine("newExperiment[1].steps = \"1. First step\\n2. Second step\";");
         prompt.AppendLine("newExperiment[2].title = \"Title here\";");
-        prompt.AppendLine("newExperiment[2].description = \"Description here\";");
+        prompt.AppendLine("newExperiment[2].steps = \"1. First step\\n2. Second step\";");
         prompt.Append("(continue for all suggestions)");
         return prompt.ToString();
     }
@@ -2142,7 +2274,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             prompt.AppendLine("None.");
         else
             for (var index = 0; index < unrunItems.Count; index++)
-                prompt.AppendLine($"{index + 1}. {unrunItems[index].Title}: {unrunItems[index].Description}");
+            {
+                prompt.AppendLine($"{index + 1}. {unrunItems[index].Title}");
+                prompt.AppendLine("Steps in process:");
+                prompt.AppendLine(string.IsNullOrWhiteSpace(unrunItems[index].Description)
+                    ? "Not defined."
+                    : unrunItems[index].Description);
+            }
         prompt.AppendLine();
         prompt.AppendLine("Return the experiments ranked 1 to N with a one-sentence reason for each ranking.");
         prompt.AppendLine();
@@ -2212,7 +2350,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             var item = experimentStats.Experiment;
             report.AppendLine($"=== {item.Title} ===");
-            report.AppendLine($"Description: {(string.IsNullOrWhiteSpace(item.Description) ? "Not provided" : item.Description.Trim())}");
+            report.AppendLine("Steps in process:");
+            report.AppendLine(string.IsNullOrWhiteSpace(item.Description) ? "Not defined" : item.Description.Trim());
             report.AppendLine($"Date range: {FormatDateRange(item)}");
             report.AppendLine($"Status: {FormatExperimentStatus(item)}");
             report.AppendLine($"Posts: {experimentStats.PostCount}");
