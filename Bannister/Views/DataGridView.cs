@@ -115,6 +115,7 @@ public class DataGridView : ContentView
     private List<List<string>>? _originalFullRows;
     private List<int> _allOriginalRowIndices = new();
     private readonly Dictionary<int, DataGridSortDefinition> _sortableColumns = new();
+    private readonly Dictionary<int, double> _wrappedColumns = new();
 
     // Current page data
     private List<List<string>> _pageRows = new();
@@ -196,8 +197,8 @@ public class DataGridView : ContentView
         // Update in all-data arrays
         if (absRow >= 0 && absRow < _allRows.Count && col >= 0)
         {
-            string truncated = value.Length > 50 ? value.Substring(0, 47) + "..." : value;
-            if (col < _allRows[absRow].Count) _allRows[absRow][col] = truncated;
+            string displayValue = GetDisplayValue(col, value);
+            if (col < _allRows[absRow].Count) _allRows[absRow][col] = displayValue;
             if (absRow < _allFullRows.Count && col < _allFullRows[absRow].Count) _allFullRows[absRow][col] = value;
         }
 
@@ -205,10 +206,17 @@ public class DataGridView : ContentView
         int pageRow = absRow - _pageOffset;
         if (_cellLabels != null && pageRow >= 0 && pageRow < _cellLabels.GetLength(0) && col >= 0 && col < _cellLabels.GetLength(1))
         {
-            string truncated = value.Length > 50 ? value.Substring(0, 47) + "..." : value;
-            _cellLabels[pageRow, col].Text = truncated;
+            var label = _cellLabels[pageRow, col];
+            string displayValue = GetDisplayValue(col, value);
+            SetTruncationToolTipValue(label, value, !string.Equals(displayValue, value, StringComparison.Ordinal));
+            label.Text = displayValue;
         }
     }
+
+    private string GetDisplayValue(int columnIndex, string value) =>
+        _wrappedColumns.ContainsKey(columnIndex) || value.Length <= 50
+            ? value
+            : value[..47] + "...";
 
     public void ClearUndoHistory() => _undoHistory.Clear();
     public int UndoCount => _undoHistory.Count;
@@ -225,6 +233,13 @@ public class DataGridView : ContentView
         Func<int, IComparable?> keyProvider)
     {
         _sortableColumns[columnIndex] = new DataGridSortDefinition(type, keyProvider);
+    }
+
+    internal void AddWrappedColumn(int columnIndex, double maximumWidth)
+    {
+        if (maximumWidth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maximumWidth), "Maximum width must be greater than zero.");
+        _wrappedColumns[columnIndex] = maximumWidth;
     }
 
     // ===================== RENDER =====================
@@ -480,13 +495,15 @@ public class DataGridView : ContentView
         {
             for (int col = 0; col < _columnCount; col++)
             {
+                double columnMaximumWidth = GetColumnMaximumWidth(col);
                 var label = new Label
                 {
                     Text = GetHeaderText(col),
                     FontSize = HeaderFontSize, FontAttributes = FontAttributes.Bold,
                     Padding = new Thickness(CellPadding), VerticalTextAlignment = TextAlignment.Center,
                     LineBreakMode = LineBreakMode.TailTruncation, MaxLines = 1,
-                    MinimumWidthRequest = MinColumnWidth, MaximumWidthRequest = MaxColumnWidth,
+                    MinimumWidthRequest = Math.Min(MinColumnWidth, columnMaximumWidth),
+                    MaximumWidthRequest = columnMaximumWidth,
                     Margin = new Thickness(0, 0, 1, 1)
                 };
                 ApplyGridColor(label, Label.TextColorProperty, nameof(HeaderTextColor));
@@ -529,18 +546,27 @@ public class DataGridView : ContentView
             for (int col = 0; col < _columnCount; col++)
             {
                 string text = col < rowData.Count ? rowData[col] : "";
+                bool wraps = _wrappedColumns.ContainsKey(col);
+                double columnMaximumWidth = GetColumnMaximumWidth(col);
                 var label = new Label
                 {
                     Text = text, FontSize = FontSize, Padding = new Thickness(CellPadding),
                     VerticalTextAlignment = TextAlignment.Center,
-                    LineBreakMode = LineBreakMode.TailTruncation, MaxLines = 1,
-                    MinimumWidthRequest = MinColumnWidth, MaximumWidthRequest = MaxColumnWidth,
+                    LineBreakMode = wraps ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation,
+                    MaxLines = wraps ? -1 : 1,
+                    MinimumWidthRequest = Math.Min(MinColumnWidth, columnMaximumWidth),
+                    MaximumWidthRequest = columnMaximumWidth,
                     Margin = new Thickness(0, 0, 1, 1)
                 };
 
                 ApplyGridColor(label, Label.TextColorProperty, nameof(CellTextColor));
                 ApplyGridColor(label, BackgroundColorProperty, bgColor);
                 _cellLabels[rowIdx, col] = label;
+                int absoluteRow = PageRowToAbsolute(rowIdx);
+                string fullText = absoluteRow < _allFullRows.Count && col < _allFullRows[absoluteRow].Count
+                    ? _allFullRows[absoluteRow][col]
+                    : text;
+                ConfigureTruncationToolTip(label, fullText, !string.Equals(text, fullText, StringComparison.Ordinal));
                 int cPageRow = rowIdx, cCol = col;
 
                 var leftTap = new TapGestureRecognizer();
@@ -586,6 +612,60 @@ public class DataGridView : ContentView
 
         _gridWrapper.Children.Add(grid);
     }
+
+    private double GetColumnMaximumWidth(int columnIndex) =>
+        _wrappedColumns.TryGetValue(columnIndex, out var maximumWidth)
+            ? maximumWidth
+            : MaxColumnWidth;
+
+    private static void ConfigureTruncationToolTip(Label label, string fullText, bool forceFullText)
+    {
+#if WINDOWS
+        SetTruncationToolTipValue(label, fullText, forceFullText);
+        label.HandlerChanged += (_, _) => label.Dispatcher.Dispatch(() => UpdateTruncationToolTip(label));
+        label.SizeChanged += (_, _) => UpdateTruncationToolTip(label);
+        label.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == Label.TextProperty.PropertyName)
+                label.Dispatcher.Dispatch(() => UpdateTruncationToolTip(label));
+        };
+#endif
+    }
+
+    private static void SetTruncationToolTipValue(Label label, string fullText, bool forceFullText)
+    {
+#if WINDOWS
+        label.SetValue(FullToolTipTextProperty, fullText);
+        label.SetValue(ForceFullToolTipProperty, forceFullText);
+        label.Dispatcher.Dispatch(() => UpdateTruncationToolTip(label));
+#endif
+    }
+
+#if WINDOWS
+    private static void UpdateTruncationToolTip(Label label)
+    {
+        if (label.Handler?.PlatformView is not Microsoft.UI.Xaml.Controls.TextBlock textBlock) return;
+        string value = (string?)label.GetValue(FullToolTipTextProperty) ?? "";
+        bool force = (bool)label.GetValue(ForceFullToolTipProperty);
+        Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(
+            textBlock,
+            !string.IsNullOrEmpty(value) && (force || textBlock.IsTextTrimmed) ? value : null);
+    }
+#endif
+
+#if WINDOWS
+    private static readonly BindableProperty FullToolTipTextProperty = BindableProperty.CreateAttached(
+        "FullToolTipText",
+        typeof(string),
+        typeof(DataGridView),
+        "");
+
+    private static readonly BindableProperty ForceFullToolTipProperty = BindableProperty.CreateAttached(
+        "ForceFullToolTip",
+        typeof(bool),
+        typeof(DataGridView),
+        false);
+#endif
 
     private string GetHeaderText(int col)
     {
@@ -1010,6 +1090,12 @@ public class DataGridViewBuilder
     public DataGridViewBuilder WithIdColumn(string id) { _grid.IdColumnName = id; return this; }
     public DataGridViewBuilder WithPageSize(int size) { _grid.PageSize = size; return this; }
     public DataGridViewBuilder WithSorting() { _grid.SortingEnabled = true; return this; }
+    public DataGridViewBuilder WithWrappedColumn(string column, double maximumWidth)
+    {
+        int index = FindColumnIndex(column);
+        _grid.AddWrappedColumn(index, maximumWidth);
+        return this;
+    }
     public DataGridViewBuilder WithSortableNumberColumn(string column, Func<int, double?> keyProvider)
         => WithSortableColumn(column, DataGridSortType.Number, index => keyProvider(index));
     public DataGridViewBuilder WithSortableTextColumn(string column, Func<int, string?> keyProvider)
@@ -1022,10 +1108,16 @@ public class DataGridViewBuilder
         DataGridSortType type,
         Func<int, IComparable?> keyProvider)
     {
-        int index = _headers.FindIndex(header => string.Equals(header, column, StringComparison.OrdinalIgnoreCase));
-        if (index < 0) throw new ArgumentException($"Unknown grid column '{column}'.", nameof(column));
+        int index = FindColumnIndex(column);
         _grid.AddSortableColumn(index, type, keyProvider);
         return this;
+    }
+
+    private int FindColumnIndex(string column)
+    {
+        int index = _headers.FindIndex(header => string.Equals(header, column, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) throw new ArgumentException($"Unknown grid column '{column}'.", nameof(column));
+        return index;
     }
 
     public DataGridView Build()

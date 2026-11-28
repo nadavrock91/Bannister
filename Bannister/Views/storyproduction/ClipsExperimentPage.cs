@@ -311,6 +311,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 AppColors.Get(ThemeKey.ButtonPrimaryText))
             .WithAlternateRowColor(AppColors.Get(ThemeKey.RowAltBackground))
             .WithColumnWidths(90, 240)
+            .WithWrappedColumn("Experiment", 220)
             .WithCellPadding(7)
             .WithFontSize(12, 12)
             .WithPageSize(15)
