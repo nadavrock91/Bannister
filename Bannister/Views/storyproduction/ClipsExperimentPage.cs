@@ -129,14 +129,27 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _experimentItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
             var experimentItems = _experimentItems;
             var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
+            var postsTabExperimentItems = GetPostsTabExperimentItems(experimentItems, activeItem);
+            var allExperimentIds = experimentItems.Select(item => item.Id).ToHashSet();
+            var postsTabExperimentIds = postsTabExperimentItems.Select(item => item.Id).ToHashSet();
+            var postsTabPosts = posts.Where(post =>
+                    !post.ExperimentItemId.HasValue ||
+                    !allExperimentIds.Contains(post.ExperimentItemId.Value) ||
+                    postsTabExperimentIds.Contains(post.ExperimentItemId.Value))
+                .ToList();
             var allPlatformData = await _service.GetPlatformDataForExperimentAsync(experiment.Id);
             var platformDataByPost = allPlatformData
                 .GroupBy(data => data.PostId)
                 .ToDictionary(group => group.Key, group => group.ToList());
             BuildActiveItemBanner(activeItem);
-            BuildNewPostSection(experiment);
-            BuildPostsSection(experiment, posts, experimentItems, platformDataByPost);
-            await BuildAveragesSectionAsync(experiment, posts);
+            BuildNewPostSection(experiment, postsTabExperimentItems);
+            BuildPostsSection(
+                experiment,
+                postsTabPosts,
+                postsTabExperimentItems,
+                experimentItems,
+                platformDataByPost);
+            await BuildAveragesSectionAsync(experiment, postsTabPosts);
         }
     }
 
@@ -164,6 +177,23 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Margin = new Thickness(0, 0, 0, 8)
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         }
+    }
+
+    private static List<ClipsExperimentItem> GetPostsTabExperimentItems(
+        IEnumerable<ClipsExperimentItem> experimentItems,
+        ClipsExperimentItem? activeItem)
+    {
+        var today = DateTime.Today;
+        return experimentItems
+            .Where(item =>
+                item.Id == activeItem?.Id ||
+                item.IsRun ||
+                (!item.IsQueued && item.EndDate.HasValue && item.EndDate.Value.Date < today))
+            .OrderByDescending(item => item.Id == activeItem?.Id)
+            .ThenByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
+            .ThenByDescending(item => item.StartDate ?? item.EndDate)
+            .ThenByDescending(item => item.CreatedDate)
+            .ToList();
     }
 
     private void BuildCreateExperimentSection()
@@ -277,7 +307,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(platformRow);
     }
 
-    private void BuildNewPostSection(ClipsExperiment experiment)
+    private void BuildNewPostSection(
+        ClipsExperiment experiment,
+        List<ClipsExperimentItem> assignableExperimentItems)
     {
         _content.Children.Add((new Label
         {
@@ -324,12 +356,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             FontSize = 11,
             Margin = new Thickness(0, 4, 0, 0)
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3);
-        var experimentItems = _experimentItems;
         var assignBtn = MakeButton("Assign Experiment", ThemeKey.InfoBackground, ThemeKey.InfoText);
         assignBtn.FontSize = 12;
         assignBtn.Clicked += async (_, _) =>
         {
-            var selected = await ChooseExperimentAsync(experimentItems);
+            var selected = await ChooseExperimentAsync(assignableExperimentItems);
             if (selected == null) return;
             if (_busy || string.IsNullOrWhiteSpace(_titleEntry.Text) || string.IsNullOrWhiteSpace(_conceptEntry.Text))
             {
@@ -378,7 +409,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private void BuildPostsSection(
         ClipsExperiment experiment,
         List<ClipsPost> posts,
-        List<ClipsExperimentItem> experimentItems,
+        List<ClipsExperimentItem> visibleExperimentItems,
+        List<ClipsExperimentItem> allExperimentItems,
         Dictionary<int, List<ClipsPostPlatformData>> platformDataByPost)
     {
         _content.Children.Add((new Label
@@ -422,7 +454,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _assignSelectedPostsButton.IsEnabled = false;
             _assignSelectedPostsButton.Clicked += async (_, _) =>
             {
-                var selectedExperiment = await ChooseExperimentAsync(experimentItems);
+                var selectedExperiment = await ChooseExperimentAsync(visibleExperimentItems);
                 if (selectedExperiment == null) return;
 
                 var selectedPosts = posts.Where(post => _selectedPostIds.Contains(post.Id)).ToList();
@@ -444,9 +476,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _assignSelectedPostsButton = null;
         }
 
-        var knownExperimentIds = experimentItems.Select(item => item.Id).ToHashSet();
-        var orderedItems = experimentItems
-            .OrderByDescending(item => item.StartDate ?? DateTime.MinValue)
+        var knownExperimentIds = allExperimentItems.Select(item => item.Id).ToHashSet();
+        var orderedItems = visibleExperimentItems
+            .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
+            .ThenByDescending(item => item.StartDate ?? item.EndDate)
             .ToList();
         foreach (var experimentItem in orderedItems)
         {
@@ -516,7 +549,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 }
                 _content.Children.Add(dateRow);
             }
-            AddPostGroup($"experiment:{experimentItem.Id}", experimentItem.Title, assignedPosts, experimentItems, platformDataByPost);
+            AddPostGroup($"experiment:{experimentItem.Id}", experimentItem.Title, assignedPosts, visibleExperimentItems, platformDataByPost);
         }
 
         var unassignedPosts = posts
@@ -524,7 +557,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .OrderByDescending(post => post.PostedDate)
             .ToList();
         if (unassignedPosts.Count > 0)
-            AddPostGroup("unassigned", "Unassigned", unassignedPosts, experimentItems, platformDataByPost);
+            AddPostGroup("unassigned", "Unassigned", unassignedPosts, visibleExperimentItems, platformDataByPost);
     }
 
     private void AddPostGroup(
@@ -788,7 +821,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var active = experimentItems
             .Where(e => e.IsRun || e.StartDate.HasValue)
-            .OrderByDescending(e => e.StartDate ?? e.CreatedDate)
+            .OrderByDescending(e => e.StartDate.HasValue || e.EndDate.HasValue)
+            .ThenByDescending(e => e.StartDate ?? e.EndDate)
+            .ThenByDescending(e => e.CreatedDate)
             .ToList();
         var ideas = experimentItems
             .Where(e => !e.IsRun && !e.StartDate.HasValue)
@@ -965,6 +1000,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var unrunItems = await _service.GetUnrunExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
         var queuedItems = await _service.GetQueuedExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
         var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
+        unrunItems = unrunItems
+            .Where(item =>
+                item.Id != activeItem?.Id &&
+                (!item.EndDate.HasValue || item.EndDate.Value.Date >= DateTime.Today))
+            .ToList();
 
         var upNextExpanded = _expandedExperimentSections.Contains("Up Next");
         var upNextToggle = MakeButton(
@@ -994,15 +1034,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     FontSize = 14,
                     FontAttributes = FontAttributes.Bold
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-                if (item.StartDate.HasValue || item.EndDate.HasValue)
+                stack.Children.Add((new Label
                 {
-                    stack.Children.Add((new Label
-                    {
-                        Text = FormatDateRange(item),
-                        FontSize = 11
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-                }
+                    Text = FormatDateRange(item),
+                    FontSize = 11
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
                 stack.Children.Add(CreateStepsDisplay(item.Description));
+                stack.Children.Add(CreateStepsLlmButtons(item));
 
                 var idx = queuedItems.IndexOf(item);
                 var reorderRow = new HorizontalStackLayout { Spacing = 6 };
@@ -1041,6 +1079,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 reorderRow.Children.Add(upBtn);
                 reorderRow.Children.Add(downBtn);
                 stack.Children.Add(reorderRow);
+                var startExperiment = MakeButton(
+                    "Move to Currently Running",
+                    ThemeKey.SuccessButtonBackground,
+                    ThemeKey.ButtonPrimaryText);
+                startExperiment.HorizontalOptions = LayoutOptions.Start;
+                startExperiment.Clicked += async (_, _) => await MoveToCurrentlyRunningAsync(item);
+                stack.Children.Add(startExperiment);
                 var removeFromQueue = MakeButton("Remove from Queue", ThemeKey.WarningBackground, ThemeKey.WarningText);
                 removeFromQueue.HorizontalOptions = LayoutOptions.Start;
                 removeFromQueue.Clicked += async (_, _) =>
@@ -1080,6 +1125,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 12
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
             activeStack.Children.Add(CreateStepsDisplay(activeItem.Description));
+            activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
             var activeButtons = new HorizontalStackLayout { Spacing = 8 };
             var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
             moveToNotRun.Clicked += async (_, _) =>
@@ -1128,17 +1174,19 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(CreateFieldLabel("Steps in process"));
         _content.Children.Add(stepsEditor);
         _content.Children.Add(CreateStepsLlmButtons(titleEntry, stepsEditor));
-        _content.Children.Add((new Label { Text = "Start date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
-        _content.Children.Add(startDatePicker);
-        _content.Children.Add((new Label { Text = "End date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
-        _content.Children.Add(endDatePicker);
+        var (noDatesYet, noDatesRow, dateFields) = CreateOptionalDateFields(
+            startDatePicker,
+            endDatePicker,
+            noDatesInitially: false);
+        _content.Children.Add(noDatesRow);
+        _content.Children.Add(dateFields);
         var addButtons = new HorizontalStackLayout { Spacing = 8 };
 
         var addToNotYetRun = MakeButton("Add to Not Yet Run", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
         addToNotYetRun.Clicked += async (_, _) =>
         {
             if (_busy || !await ValidateExperimentItemFieldsAsync(
-                    titleEntry, startDatePicker, endDatePicker)) return;
+                    titleEntry, startDatePicker, endDatePicker, noDatesYet.IsChecked)) return;
             _busy = true;
             try
             {
@@ -1148,8 +1196,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
                     Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
-                    StartDate = startDatePicker.Date == DateTime.Today ? null : (DateTime?)startDatePicker.Date,
-                    EndDate = endDatePicker.Date == DateTime.Today ? null : (DateTime?)endDatePicker.Date,
+                    StartDate = noDatesYet.IsChecked ? null : startDatePicker.Date.Date,
+                    EndDate = noDatesYet.IsChecked ? null : endDatePicker.Date.Date,
                     IsQueued = false,
                     CreatedDate = DateTime.UtcNow
                 };
@@ -1163,7 +1211,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         addToQueue.Clicked += async (_, _) =>
         {
             if (_busy || !await ValidateExperimentItemFieldsAsync(
-                    titleEntry, startDatePicker, endDatePicker)) return;
+                    titleEntry, startDatePicker, endDatePicker, noDatesYet.IsChecked)) return;
             _busy = true;
             try
             {
@@ -1173,8 +1221,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
                     Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
-                    StartDate = startDatePicker.Date == DateTime.Today ? null : (DateTime?)startDatePicker.Date,
-                    EndDate = endDatePicker.Date == DateTime.Today ? null : (DateTime?)endDatePicker.Date,
+                    StartDate = noDatesYet.IsChecked ? null : startDatePicker.Date.Date,
+                    EndDate = noDatesYet.IsChecked ? null : endDatePicker.Date.Date,
                     IsQueued = true,
                     CreatedDate = DateTime.UtcNow
                 };
@@ -1412,8 +1460,12 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         BuildExperimentItemsSection(
             "Completed",
             allItems
-                .Where(item => item.IsRun || (item.EndDate.HasValue && item.EndDate.Value.Date < DateTime.Today))
-                .OrderByDescending(item => item.EndDate)
+                .Where(item =>
+                    item.IsRun ||
+                    (!item.IsQueued && item.EndDate.HasValue && item.EndDate.Value.Date < DateTime.Today))
+                .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
+                .ThenByDescending(item => item.EndDate ?? item.StartDate)
+                .ThenByDescending(item => item.CreatedDate)
                 .ToList(),
             false);
     }
@@ -1459,6 +1511,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
             stack.Children.Add(CreateStepsDisplay(item.Description));
+            stack.Children.Add(CreateStepsLlmButtons(item));
             stack.Children.Add((new Label
             {
                 Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
@@ -1467,6 +1520,12 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var buttons = new HorizontalStackLayout { Spacing = 8 };
             if (canMarkRun)
             {
+                var startExperiment = MakeButton(
+                    "Move to Currently Running",
+                    ThemeKey.SuccessButtonBackground,
+                    ThemeKey.ButtonPrimaryText);
+                startExperiment.Clicked += async (_, _) => await MoveToCurrentlyRunningAsync(item);
+                buttons.Children.Add(startExperiment);
                 var markRun = MakeButton("Move to Completed", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
                 markRun.Clicked += async (_, _) =>
                 {
@@ -1492,6 +1551,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 moveToNotRun.Clicked += async (_, _) =>
                 {
                     await _service.UnmarkExperimentItemRunAsync(item.Id);
+                    item.IsRun = false;
+                    item.IsQueued = false;
+                    item.StartDate = null;
+                    item.EndDate = null;
+                    await _service.SaveExperimentItemAsync(item);
                     await RefreshAsync();
                 };
                 buttons.Children.Add(moveToNotRun);
@@ -1579,6 +1643,46 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return (title, steps, start, end);
     }
 
+    private static (CheckBox noDates, View toggleRow, VerticalStackLayout dateFields)
+        CreateOptionalDateFields(
+            DatePicker start,
+            DatePicker end,
+            bool noDatesInitially)
+    {
+        var noDates = new CheckBox
+        {
+            IsChecked = noDatesInitially,
+            VerticalOptions = LayoutOptions.Center
+        };
+        var noDatesLabel = (new Label
+        {
+            Text = "No dates yet",
+            FontSize = 12,
+            VerticalOptions = LayoutOptions.Center
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2);
+        var toggleRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children = { noDates, noDatesLabel }
+        };
+        var dateFields = new VerticalStackLayout
+        {
+            Spacing = 6,
+            IsVisible = !noDatesInitially,
+            Children =
+            {
+                (new Label { Text = "Start date", FontSize = 12 })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
+                start,
+                (new Label { Text = "End date", FontSize = 12 })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
+                end
+            }
+        };
+        noDates.CheckedChanged += (_, args) => dateFields.IsVisible = !args.Value;
+        return (noDates, toggleRow, dateFields);
+    }
+
     private static Label CreateFieldLabel(string text) =>
         (new Label
         {
@@ -1613,6 +1717,39 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         Editor stepsEditor,
         ClipsExperimentItem? existingItem = null,
         Func<Task>? afterExistingItemSaved = null)
+        => CreateStepsLlmButtons(
+            () => titleEntry.Text ?? "",
+            () => stepsEditor.Text ?? "",
+            async importedSteps =>
+            {
+                stepsEditor.Text = importedSteps;
+                if (existingItem == null) return;
+
+                existingItem.Description = importedSteps;
+                await _service.SaveExperimentItemAsync(existingItem);
+                await DisplayAlert("Steps Saved", "The experiment's steps in process were saved.", "OK");
+                if (afterExistingItemSaved != null)
+                    await afterExistingItemSaved();
+            },
+            titleEntry);
+
+    private View CreateStepsLlmButtons(ClipsExperimentItem item)
+        => CreateStepsLlmButtons(
+            () => item.Title,
+            () => item.Description,
+            async importedSteps =>
+            {
+                item.Description = importedSteps;
+                await _service.SaveExperimentItemAsync(item);
+                await DisplayAlert("Steps Saved", "The experiment's steps in process were saved.", "OK");
+                await RefreshAsync();
+            });
+
+    private View CreateStepsLlmButtons(
+        Func<string> getTitle,
+        Func<string> getSteps,
+        Func<string, Task> applyStepsAsync,
+        Entry? titleEntry = null)
     {
         var define = MakeButton(
             "Define Steps with LLM",
@@ -1624,14 +1761,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             ThemeKey.InfoText);
 
         void UpdateDefineState() =>
-            define.IsEnabled = !string.IsNullOrWhiteSpace(titleEntry.Text);
+            define.IsEnabled = !string.IsNullOrWhiteSpace(getTitle());
 
         UpdateDefineState();
-        titleEntry.TextChanged += (_, _) => UpdateDefineState();
+        if (titleEntry != null)
+            titleEntry.TextChanged += (_, _) => UpdateDefineState();
         define.Clicked += async (_, _) =>
         {
-            var title = (titleEntry.Text ?? "").ReplaceLineEndings("\n").Trim();
-            var steps = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim();
+            var title = getTitle().ReplaceLineEndings("\n").Trim();
+            var steps = getSteps().ReplaceLineEndings("\n").Trim();
             await Clipboard.SetTextAsync(BuildDefineStepsPrompt(title, steps));
             await DisplayAlert(
                 "Prompt Copied",
@@ -1662,15 +1800,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 "Use Steps",
                 "Cancel");
             if (!useSteps) return;
-
-            stepsEditor.Text = importedSteps;
-            if (existingItem == null) return;
-
-            existingItem.Description = importedSteps;
-            await _service.SaveExperimentItemAsync(existingItem);
-            await DisplayAlert("Steps Saved", "The experiment's steps in process were saved.", "OK");
-            if (afterExistingItemSaved != null)
-                await afterExistingItemSaved();
+            await applyStepsAsync(importedSteps);
         };
 
         return new HorizontalStackLayout
@@ -1731,14 +1861,17 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     }
 
     private async Task<bool> ValidateExperimentItemFieldsAsync(
-        Entry title, DatePicker start, DatePicker end)
+        Entry title,
+        DatePicker start,
+        DatePicker end,
+        bool noDatesYet = false)
     {
         if (string.IsNullOrWhiteSpace(title.Text))
         {
             await DisplayAlert("Title Required", "Enter an experiment title.", "OK");
             return false;
         }
-        if (end.Date.Date < start.Date.Date)
+        if (!noDatesYet && end.Date.Date < start.Date.Date)
         {
             await DisplayAlert(
                 "Invalid Dates",
@@ -1756,6 +1889,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var overlay = CreateDimmedOverlay();
+        var (noDatesYet, noDatesRow, dateFields) = CreateOptionalDateFields(
+            start,
+            end,
+            noDatesInitially: !item.StartDate.HasValue && !item.EndDate.HasValue);
 
         void Complete(bool saved)
         {
@@ -1767,27 +1904,30 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         save.Clicked += async (_, _) =>
         {
             if (_busy || !await ValidateExperimentItemFieldsAsync(
-                    title, start, end)) return;
+                    title, start, end, noDatesYet.IsChecked)) return;
 
             var allItems = await _service.GetExperimentItemsAsync(
                 _auth.CurrentUsername, item.ExperimentId);
             var activeBefore = await _service.GetActiveExperimentItemAsync(
                 _auth.CurrentUsername, item.ExperimentId);
             var today = DateTime.Today;
+            DateTime? editedStart = noDatesYet.IsChecked ? null : start.Date.Date;
+            DateTime? editedEnd = noDatesYet.IsChecked ? null : end.Date.Date;
             int? activeAfterId = allItems
                 .Select(existing => new
                 {
                     Item = existing,
                     Start = existing.Id == item.Id
-                        ? (DateTime?)start.Date.Date
+                        ? editedStart
                         : existing.StartDate,
                     End = existing.Id == item.Id
-                        ? (DateTime?)end.Date.Date
+                        ? editedEnd
                         : existing.EndDate
                 })
                 .OrderBy(value => value.Item.SortOrder)
                 .ThenByDescending(value => value.Start)
                 .FirstOrDefault(value =>
+                    !value.Item.IsRun && !value.Item.IsQueued &&
                     value.Start.HasValue && value.End.HasValue &&
                     value.Start.Value.Date <= today &&
                     value.End.Value.Date >= today)
@@ -1795,11 +1935,12 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
             if (activeAfterId != activeBefore?.Id)
             {
-                await DisplayAlert(
+                var continueWithChange = await DisplayAlert(
                     "Currently Running",
-                    "These dates would change which experiment is currently running. Adjust the dates and try again.",
-                    "OK");
-                return;
+                    "These date changes will change which experiment is currently running.",
+                    "Continue",
+                    "Cancel");
+                if (!continueWithChange) return;
             }
 
             _busy = true;
@@ -1807,8 +1948,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 item.Title = title.Text.Trim();
                 item.Description = (steps.Text ?? "").ReplaceLineEndings("\n").Trim();
-                item.StartDate = start.Date.Date;
-                item.EndDate = end.Date.Date;
+                item.StartDate = noDatesYet.IsChecked ? null : start.Date.Date;
+                item.EndDate = noDatesYet.IsChecked ? null : end.Date.Date;
                 await _service.SaveExperimentItemAsync(item);
             }
             finally
@@ -1844,10 +1985,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 CreateFieldLabel("Steps in process"),
                 steps,
                 stepsLlmButtons,
-                (new Label { Text = "Start date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
-                start,
-                (new Label { Text = "End date", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
-                end,
+                noDatesRow,
+                dateFields,
                 new HorizontalStackLayout
                 {
                     Spacing = 8,
@@ -1875,8 +2014,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             initialValue: (item.EndDate ?? DateTime.Today.AddDays(6)).ToString("MM/dd/yyyy"));
         if (endText == null) return;
 
-        if (!DateTime.TryParseExact(startText.Trim(), "MM/dd/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var startDate) ||
-            !DateTime.TryParseExact(endText.Trim(), "MM/dd/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var endDate))
+        startText = startText.ReplaceLineEndings("\n").Trim();
+        endText = endText.ReplaceLineEndings("\n").Trim();
+
+        if (!DateTime.TryParseExact(startText, "MM/dd/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var startDate) ||
+            !DateTime.TryParseExact(endText, "MM/dd/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var endDate))
         {
             await DisplayAlert("Invalid Dates", "Enter both dates in MM/dd/yyyy format.", "OK");
             return;
@@ -1889,6 +2031,82 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         item.StartDate = startDate.Date;
         item.EndDate = endDate.Date;
+        await _service.SaveExperimentItemAsync(item);
+        await RefreshAsync();
+    }
+
+    private async Task MoveToCurrentlyRunningAsync(ClipsExperimentItem item)
+    {
+        var today = DateTime.Today;
+        var startDate = item.StartDate;
+        var endDate = item.EndDate;
+        if (!startDate.HasValue || !endDate.HasValue ||
+            startDate.Value.Date > today || endDate.Value.Date < today)
+        {
+            var startText = await DisplayPromptAsync(
+                "Start Experiment",
+                "Enter the start date (MM/dd/yyyy).",
+                initialValue: (startDate ?? today).ToString("MM/dd/yyyy"));
+            if (startText == null) return;
+            startText = startText.ReplaceLineEndings("\n").Trim();
+
+            var endText = await DisplayPromptAsync(
+                "Start Experiment",
+                "Enter the end date (MM/dd/yyyy).",
+                initialValue: (endDate ?? today.AddDays(6)).ToString("MM/dd/yyyy"));
+            if (endText == null) return;
+            endText = endText.ReplaceLineEndings("\n").Trim();
+
+            if (!DateTime.TryParseExact(
+                    startText,
+                    "MM/dd/yyyy",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var parsedStart) ||
+                !DateTime.TryParseExact(
+                    endText,
+                    "MM/dd/yyyy",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var parsedEnd) ||
+                parsedEnd.Date < parsedStart.Date ||
+                parsedStart.Date > today ||
+                parsedEnd.Date < today)
+            {
+                await DisplayAlert(
+                    "Invalid Dates",
+                    "Enter a valid date range that includes today.",
+                    "OK");
+                return;
+            }
+
+            startDate = parsedStart.Date;
+            endDate = parsedEnd.Date;
+        }
+
+        var current = await _service.GetActiveExperimentItemAsync(
+            _auth.CurrentUsername,
+            item.ExperimentId);
+        if (current != null && current.Id != item.Id)
+        {
+            var replaceCurrent = await DisplayAlert(
+                "Change Currently Running",
+                $"Move '{current.Title}' back to Not Yet Run and start '{item.Title}'?",
+                "Start",
+                "Cancel");
+            if (!replaceCurrent) return;
+
+            current.StartDate = null;
+            current.EndDate = null;
+            current.IsQueued = false;
+            current.IsRun = false;
+            await _service.SaveExperimentItemAsync(current);
+        }
+
+        item.StartDate = startDate.Value.Date;
+        item.EndDate = endDate.Value.Date;
+        item.IsQueued = false;
+        item.IsRun = false;
         await _service.SaveExperimentItemAsync(item);
         await RefreshAsync();
     }
@@ -2311,7 +2529,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Experiment = FindExperimentForPost(post, experimentItems)
             })
             .GroupBy(item => item.Experiment?.Id)
-            .OrderByDescending(group => group.First().Experiment?.StartDate)
+            .OrderByDescending(group =>
+                group.First().Experiment?.StartDate.HasValue == true ||
+                group.First().Experiment?.EndDate.HasValue == true)
+            .ThenByDescending(group =>
+                group.First().Experiment?.StartDate ?? group.First().Experiment?.EndDate)
             .ToList();
 
         foreach (var group in groupedPosts)
@@ -2439,13 +2661,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private static string FormatExperimentStatus(ClipsExperimentItem item)
     {
         var today = DateTime.Today;
-        if (item.IsRun || (item.EndDate.HasValue && item.EndDate.Value.Date < today))
+        if (item.IsRun)
+            return "Completed";
+        if (item.IsQueued)
+            return "Queued";
+        if (item.EndDate.HasValue && item.EndDate.Value.Date < today)
             return "Completed";
         if (item.StartDate.HasValue && item.EndDate.HasValue &&
             item.StartDate.Value.Date <= today && item.EndDate.Value.Date >= today)
             return "Currently running";
-        if (item.IsQueued)
-            return "Queued";
         if (item.StartDate.HasValue && item.StartDate.Value.Date > today)
             return "Scheduled";
         return "Not yet run";
@@ -2460,7 +2684,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private static string FormatDateRange(ClipsExperimentItem item)
     {
         if (!item.StartDate.HasValue && !item.EndDate.HasValue)
-            return "Dates not set";
+            return "No dates set";
         if (!item.StartDate.HasValue)
             return $"Through {item.EndDate!.Value:MMM d, yyyy}";
         if (!item.EndDate.HasValue)
@@ -2487,7 +2711,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task BuildAveragesSectionAsync(ClipsExperiment experiment, List<ClipsPost> posts)
     {
-        var averages = await _service.GetConceptAveragesByPlatformAsync(experiment.Id);
+        var averages = await _service.GetConceptAveragesByPlatformAsync(
+            experiment.Id,
+            posts.Select(post => post.Id).ToList());
         _content.Children.Add((new Label
         {
             Text = "Concept Averages",

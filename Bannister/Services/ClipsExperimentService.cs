@@ -137,11 +137,10 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ClipsExperimentItem>()
+        var items = await conn.Table<ClipsExperimentItem>()
             .Where(item => item.Username == username && item.ExperimentId == experimentId)
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.StartDate)
             .ToListAsync();
+        return OrderExperimentItems(items);
     }
 
     public async Task<ClipsExperimentItem?> GetActiveExperimentItemAsync(string username, int experimentId)
@@ -149,6 +148,8 @@ public class ClipsExperimentService
         var items = await GetExperimentItemsAsync(username, experimentId);
         var today = DateTime.Today;
         return items.FirstOrDefault(item =>
+            !item.IsRun &&
+            !item.IsQueued &&
             item.StartDate.HasValue &&
             item.EndDate.HasValue &&
             item.StartDate.Value.Date <= today &&
@@ -159,27 +160,37 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ClipsExperimentItem>()
-            .Where(item => item.Username == username && item.ExperimentId == experimentId && !item.IsRun)
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.StartDate)
+        var items = await conn.Table<ClipsExperimentItem>()
+            .Where(item =>
+                item.Username == username &&
+                item.ExperimentId == experimentId &&
+                !item.IsRun &&
+                !item.IsQueued)
             .ToListAsync();
+        return OrderExperimentItems(items);
     }
 
     public async Task<List<ClipsExperimentItem>> GetQueuedExperimentItemsAsync(string username, int experimentId)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ClipsExperimentItem>()
+        var items = await conn.Table<ClipsExperimentItem>()
             .Where(item =>
                 item.Username == username &&
                 item.ExperimentId == experimentId &&
                 !item.IsRun &&
                 item.IsQueued)
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.StartDate)
             .ToListAsync();
+        return OrderExperimentItems(items);
     }
+
+    private static List<ClipsExperimentItem> OrderExperimentItems(
+        IEnumerable<ClipsExperimentItem> items) =>
+        items.OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
+            .ThenBy(item => item.SortOrder)
+            .ThenByDescending(item => item.StartDate ?? item.EndDate)
+            .ThenByDescending(item => item.CreatedDate)
+            .ToList();
 
     public async Task SaveExperimentItemAsync(ClipsExperimentItem experimentItem)
     {
@@ -275,9 +286,16 @@ public class ClipsExperimentService
     }
 
     public async Task<Dictionary<string, Dictionary<string, (double avg10, double avg20, double avg30, int totalViews, int count)>>>
-        GetConceptAveragesByPlatformAsync(int experimentId)
+        GetConceptAveragesByPlatformAsync(
+            int experimentId,
+            IReadOnlyCollection<int>? includedPostIds = null)
     {
         var posts = await GetPostsAsync(experimentId);
+        if (includedPostIds != null)
+        {
+            var included = includedPostIds.ToHashSet();
+            posts = posts.Where(post => included.Contains(post.Id)).ToList();
+        }
         var platforms = await GetPlatformsAsync(experimentId);
         var allData = await GetPlatformDataForExperimentAsync(experimentId);
 
@@ -340,7 +358,9 @@ public class ClipsExperimentService
         var result = new List<ClipsExperimentItemStatistics>();
         foreach (var experimentItem in experimentItems
                      .Where(item => postsByItem.ContainsKey(item.Id))
-                     .OrderByDescending(item => item.StartDate ?? item.CreatedDate))
+                     .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
+                     .ThenByDescending(item => item.StartDate ?? item.EndDate)
+                     .ThenByDescending(item => item.CreatedDate))
         {
             var itemPosts = postsByItem[experimentItem.Id];
             var postById = itemPosts.ToDictionary(post => post.Id);
