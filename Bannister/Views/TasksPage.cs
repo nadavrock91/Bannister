@@ -67,7 +67,6 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private string _selectedCategory = "All";
     private bool _showingCompleted = false;
     private bool _topCandidatesExpanded = false;
-    private bool _topCandidatesSortByMetric;
     private TaskItem? _selectedTask = null;
     private List<TaskItem> _currentTasks = new();
     private string _searchText = "";
@@ -1538,40 +1537,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                    !committedTaskIds.Contains(t.Id))
             .ToList();
 
-        var candidateEstimates = _activeMetric == null
-            ? new Dictionary<int, TaskMetricEstimate>()
-            : await _taskMetrics.GetEstimatesAsync(
-                _auth.CurrentUsername,
-                _activeMetric.Id);
-        var candidateRatings = _activeMetric == null
-            ? new Dictionary<int, int>()
-            : _metricScoring.CalculatePriorityRatings(_activeMetric, candidateEstimates.Values);
-
-        if (_topCandidatesSortByMetric && _activeMetric != null)
-        {
-            topCandidates = topCandidates
-                .OrderBy(task => task, Comparer<TaskItem>.Create((left, right) =>
-                {
-                    int? leftRating = TaskMetricService.AppliesTo(_activeMetric, left) && candidateRatings.TryGetValue(left.Id, out int leftValue)
-                        ? leftValue
-                        : null;
-                    int? rightRating = TaskMetricService.AppliesTo(_activeMetric, right) && candidateRatings.TryGetValue(right.Id, out int rightValue)
-                        ? rightValue
-                        : null;
-                    int comparison = _metricScoring.ComparePriorityRatings(_activeMetric, leftRating, rightRating);
-                    return comparison != 0
-                        ? comparison
-                        : StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title);
-                }))
-                .ToList();
-        }
-        else
-        {
-            topCandidates = topCandidates
-                .OrderByDescending(task => task.Priority)
-                .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-        }
+        topCandidates = topCandidates
+            .OrderByDescending(task => task.Priority)
+            .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         if (topCandidates.Count > 0)
         {
@@ -1593,27 +1562,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             };
             headerLabel.GestureRecognizers.Add(headerTap);
 
-            var sortMetric = (new Button
-            {
-                Text = _topCandidatesSortByMetric ? "Sort: Metric Priority" : "Sort: Priority",
-                FontSize = 9,
-                CornerRadius = 4,
-                HeightRequest = 26,
-                Padding = new Thickness(7, 0),
-                IsVisible = _activeMetric != null
-            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
-              .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-            sortMetric.Clicked += async (_, _) =>
-            {
-                _topCandidatesSortByMetric = !_topCandidatesSortByMetric;
-                await RefreshChallengeWidgetAsync(processWeekEnd: false);
-            };
-
-            _topCandidatesList.Children.Add(new HorizontalStackLayout
-            {
-                Spacing = 8,
-                Children = { headerLabel, sortMetric }
-            });
+            _topCandidatesList.Children.Add(headerLabel);
 
             if (_topCandidatesExpanded)
             {
@@ -1640,20 +1589,6 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                         LineBreakMode = LineBreakMode.WordWrap
                     }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3);
                     taskText.Children.Add(lbl);
-                    string metricText = "";
-                    if (_activeMetric != null &&
-                        TaskMetricService.AppliesTo(_activeMetric, task) &&
-                        candidateEstimates.TryGetValue(task.Id, out var estimate))
-                    {
-                        int? score = candidateRatings.TryGetValue(task.Id, out int rating) ? rating : null;
-                        metricText = $"Impact {estimate.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {_activeMetric.Unit} | Odds {(estimate.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}% | Metric Priority {FormatMetricScore(score)}";
-                    }
-                    taskText.Children.Add((new Label
-                    {
-                        Text = metricText,
-                        FontSize = 9,
-                        LineBreakMode = LineBreakMode.WordWrap
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
                     Grid.SetColumn(taskText, 0);
                     row.Children.Add(taskText);
 

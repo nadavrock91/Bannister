@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using System.Globalization;
 
 namespace Bannister.Views;
 
@@ -10,6 +11,8 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
     private readonly WeeklyChallengeService _challengeService;
     private readonly SequenceTaskService _sequenceTaskService;
     private readonly IdeasService? _ideasService;
+    private readonly TaskMetricService _taskMetrics;
+    private readonly TaskMetricScoringService _metricScoring;
     private readonly bool _isFocusMode;
 
     private VerticalStackLayout _chartContainer = null!;
@@ -19,7 +22,9 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
     private Label _summaryLabel = null!;
     private Button _addCommitmentBtn = null!;
     private bool _topCandidatesExpanded;
-    private bool _candidatesSortDesc = true;
+    private TaskPriorityMetric? _activeMetric;
+    private Dictionary<int, TaskMetricEstimate> _metricEstimates = new();
+    private IReadOnlyDictionary<int, int> _metricRatings = new Dictionary<int, int>();
 
     public ChallengeTasksPage(
         AuthService auth,
@@ -34,6 +39,10 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
         _challengeService = challengeService;
         _sequenceTaskService = sequenceTaskService;
         _ideasService = ideasService;
+        _taskMetrics = Application.Current?.Handler?.MauiContext?.Services.GetService<TaskMetricService>()
+            ?? throw new InvalidOperationException("TaskMetricService not available");
+        _metricScoring = Application.Current?.Handler?.MauiContext?.Services.GetService<TaskMetricScoringService>()
+            ?? throw new InvalidOperationException("TaskMetricScoringService not available");
         _isFocusMode = isFocusMode;
         Title = isFocusMode ? "Focus Tasks" : "Free Tasks";
 
@@ -258,11 +267,14 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
             .Concat(await _tasks.GetCompletedTasksAsync(_auth.CurrentUsername))
             .GroupBy(t => t.Id)
             .ToDictionary(g => g.Key, g => g.First());
+        await RefreshMetricContextAsync();
 
         _commitmentsList.Children.Clear();
         if (relevant.Count > 0)
         {
-            var headers = new List<string> { "Done", "Priority", "Title", "Category", "Actions" };
+            string expectedHeader = MetricHeader("Expected");
+            string priorityHeader = MetricHeader("Metric Priority");
+            var headers = new List<string> { "Done", "Priority", expectedHeader, priorityHeader, "Title", "Category", "Actions" };
             var rows = relevant.Select(commitment =>
             {
                 taskLookup.TryGetValue(commitment.TaskId, out var task);
@@ -270,6 +282,8 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                 {
                     commitment.IsCompleted ? "\u2611" : "\u2610",
                     PriorityDot(task?.Priority ?? 2),
+                    FormatExpected(task),
+                    FormatMetricPriority(task),
                     task?.Title ?? $"Task #{commitment.TaskId}",
                     task?.Category ?? "",
                     "\u2716"
@@ -285,11 +299,21 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                 .WithFontSize(12, 12)
                 .WithFullRows(rows)
                 .WithIdColumn("Done")
-                .OnHeaderTapped((_, _) => { })
+                .WithSortableNumberColumn("Done", index => relevant[index].IsCompleted ? 1 : 0)
+                .WithSortableNumberColumn("Priority", index =>
+                    taskLookup.TryGetValue(relevant[index].TaskId, out var task) ? task.Priority : null)
+                .WithSortableNumberColumn(expectedHeader, index =>
+                    taskLookup.TryGetValue(relevant[index].TaskId, out var task) ? GetExpectedChange(task) : null)
+                .WithSortableNumberColumn(priorityHeader, index =>
+                    taskLookup.TryGetValue(relevant[index].TaskId, out var task) ? GetMetricPriority(task) : null)
+                .WithSortableTextColumn("Title", index =>
+                    taskLookup.TryGetValue(relevant[index].TaskId, out var task) ? task.Title : null)
+                .WithSortableTextColumn("Category", index =>
+                    taskLookup.TryGetValue(relevant[index].TaskId, out var task) ? task.Category : null)
                 .OnCellTapped(async (_, e) =>
                 {
-                    if (e.RowIndex < 0 || e.RowIndex >= relevant.Count) return;
-                    var commitment = relevant[e.RowIndex];
+                    if (e.OriginalRowIndex < 0 || e.OriginalRowIndex >= relevant.Count) return;
+                    var commitment = relevant[e.OriginalRowIndex];
 
                     if (e.ColumnIndex == 0 && !commitment.IsCompleted)
                     {
@@ -298,7 +322,7 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                         await _challengeService.MarkCommitmentCompletedAsync(commitment.TaskId);
                         await RefreshAsync();
                     }
-                    else if (e.ColumnIndex == 4)
+                    else if (e.ColumnIndex == 6)
                     {
                         bool confirm = await DisplayAlert("Remove?", "Remove this commitment?", "Remove", "Cancel");
                         if (!confirm) return;
@@ -322,6 +346,51 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
         if (_isFocusMode) await RefreshChartAsync();
         else _chartContainer.IsVisible = false;
     }
+
+    private async Task RefreshMetricContextAsync()
+    {
+        int rememberedMetricId = Preferences.Default.Get(
+            $"tasks_active_metric_{_auth.CurrentUsername}",
+            0);
+        _activeMetric = (await _taskMetrics.GetMetricsAsync(_auth.CurrentUsername, activeOnly: true))
+            .FirstOrDefault(metric => metric.Id == rememberedMetricId);
+        _metricEstimates = _activeMetric == null
+            ? new Dictionary<int, TaskMetricEstimate>()
+            : await _taskMetrics.GetEstimatesAsync(_auth.CurrentUsername, _activeMetric.Id);
+        _metricRatings = _activeMetric == null
+            ? new Dictionary<int, int>()
+            : _metricScoring.CalculatePriorityRatings(_activeMetric, _metricEstimates.Values);
+    }
+
+    private string MetricHeader(string name) => _activeMetric == null
+        ? $"{name} (Select a metric on Tasks)"
+        : name;
+
+    private double? GetExpectedChange(TaskItem? task)
+    {
+        if (task == null || _activeMetric == null ||
+            !TaskMetricService.AppliesTo(_activeMetric, task) ||
+            !_metricEstimates.TryGetValue(task.Id, out var estimate)) return null;
+        return _metricScoring.CalculateExpectedChange(estimate);
+    }
+
+    private int? GetMetricPriority(TaskItem? task)
+    {
+        if (task == null || _activeMetric == null ||
+            !TaskMetricService.AppliesTo(_activeMetric, task)) return null;
+        return _metricRatings.TryGetValue(task.Id, out int rating) ? rating : null;
+    }
+
+    private string FormatExpected(TaskItem? task)
+    {
+        double? expected = GetExpectedChange(task);
+        if (!expected.HasValue || _activeMetric == null) return "";
+        string number = expected.Value.ToString("0.####", CultureInfo.InvariantCulture);
+        return $"{(expected.Value >= 0 ? "+" : "")}{number} {_activeMetric.Unit}";
+    }
+
+    private string FormatMetricPriority(TaskItem? task) =>
+        GetMetricPriority(task)?.ToString(CultureInfo.InvariantCulture) ?? "";
 
     private async Task RefreshTopCandidatesAsync(WeeklyChallenge challenge, HashSet<int> committedIds)
     {
@@ -352,20 +421,19 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
         _topCandidatesList.Children.Add(header);
         if (!_topCandidatesExpanded) return;
 
-        var headers = new List<string> { "Id", "Priority", "Title", "Category", "Remove", "Done", "Seq" };
-        DataGridView? candidatesGrid = null;
-
-        DataGridView BuildCandidatesGrid()
-        {
-            var sortedCandidates = (_candidatesSortDesc
-                    ? candidates.OrderByDescending(t => t.Priority)
-                    : candidates.OrderBy(t => t.Priority))
-                .ThenBy(t => t.Title, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            var rows = sortedCandidates.Select(task => new List<string>
+        string expectedHeader = MetricHeader("Expected");
+        string priorityHeader = MetricHeader("Metric Priority");
+        var headers = new List<string> { "Id", "Priority", expectedHeader, priorityHeader, "Title", "Category", "Remove", "Done", "Seq" };
+        var sortedCandidates = candidates
+            .OrderByDescending(task => task.Priority)
+            .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var rows = sortedCandidates.Select(task => new List<string>
             {
                 task.Id.ToString(),
                 task.Priority.ToString(),
+                FormatExpected(task),
+                FormatMetricPriority(task),
                 task.Title,
                 task.Category,
                 "\u2B50",
@@ -373,7 +441,7 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                 "\u2192"
             }).ToList();
 
-            return DataGridView.Create(headers, rows)
+        var candidatesGrid = DataGridView.Create(headers, rows)
                 .WithHeaderStyle(AppColors.Get(ThemeKey.HighlightIndigoText), AppColors.Get(ThemeKey.ButtonPrimaryText))
                 .WithHeaderTextProvider(index => headers[index])
                 .WithAlternateRowColor(AppColors.Get(ThemeKey.HighlightViolet))
@@ -382,34 +450,25 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                 .WithFontSize(12, 12)
                 .WithFullRows(rows)
                 .WithIdColumn("Id")
-                .OnHeaderTapped((_, e) =>
-                {
-                    if (!string.Equals(e.ColumnName, "Priority", StringComparison.OrdinalIgnoreCase)) return;
-                    _candidatesSortDesc = !_candidatesSortDesc;
-                    var replacement = BuildCandidatesGrid();
-                    replacement.ToolbarView.HorizontalOptions = LayoutOptions.Fill;
-                    replacement.GridView.HorizontalOptions = LayoutOptions.Fill;
-                    if (candidatesGrid != null)
-                    {
-                        _topCandidatesList.Children.Remove(candidatesGrid.ToolbarView);
-                        _topCandidatesList.Children.Remove(candidatesGrid.GridView);
-                    }
-                    candidatesGrid = replacement;
-                    _topCandidatesList.Children.Add(replacement.ToolbarView);
-                    _topCandidatesList.Children.Add(replacement.GridView);
-                })
+                .WithSortableNumberColumn("Id", index => sortedCandidates[index].Id)
+                .WithSortableNumberColumn("Priority", index => sortedCandidates[index].Priority)
+                .WithSortableNumberColumn(expectedHeader, index => GetExpectedChange(sortedCandidates[index]))
+                .WithSortableNumberColumn(priorityHeader, index => GetMetricPriority(sortedCandidates[index]))
+                .WithSortableTextColumn("Title", index => sortedCandidates[index].Title)
+                .WithSortableTextColumn("Category", index => sortedCandidates[index].Category)
                 .OnCellTapped(async (_, e) =>
                 {
-                    if ((e.ColumnIndex != 4 && e.ColumnIndex != 5 && e.ColumnIndex != 6) || e.RowIndex < 0 || e.RowIndex >= sortedCandidates.Count) return;
-                    var task = sortedCandidates[e.RowIndex];
-                    if (e.ColumnIndex == 4)
+                    if ((e.ColumnIndex != 6 && e.ColumnIndex != 7 && e.ColumnIndex != 8) ||
+                        e.OriginalRowIndex < 0 || e.OriginalRowIndex >= sortedCandidates.Count) return;
+                    var task = sortedCandidates[e.OriginalRowIndex];
+                    if (e.ColumnIndex == 6)
                     {
                         task.IsTopCandidate = false;
                         await _tasks.UpdateTaskAsync(task);
                     }
                     else
                     {
-                        if (e.ColumnIndex == 5)
+                        if (e.ColumnIndex == 7)
                         {
                             await _tasks.CompleteTaskAsync(task);
                         }
@@ -463,9 +522,6 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                     return true;
                 })
                 .Build();
-        }
-
-        candidatesGrid = BuildCandidatesGrid();
         candidatesGrid.ToolbarView.HorizontalOptions = LayoutOptions.Fill;
         candidatesGrid.GridView.HorizontalOptions = LayoutOptions.Fill;
         _topCandidatesList.Children.Add(candidatesGrid.ToolbarView);

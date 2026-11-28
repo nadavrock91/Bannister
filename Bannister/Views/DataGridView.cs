@@ -8,6 +8,7 @@ namespace Bannister.Views;
 public class CellTappedEventArgs : EventArgs
 {
     public int RowIndex { get; set; }       // Absolute row index (across all pages)
+    public int OriginalRowIndex { get; set; } // Index supplied to SetData before grid sorting
     public int ColumnIndex { get; set; }
     public string ColumnName { get; set; } = "";
     public string Value { get; set; } = "";
@@ -32,6 +33,13 @@ public class CellEditRecord
 }
 
 public delegate Task<bool> CellUpdateDelegate(string idValue, string columnName, string newValue);
+
+public enum DataGridSortType
+{
+    Number,
+    Text,
+    Date
+}
 
 /// <summary>
 /// Self-contained data grid with display box, edit, undo, copy, paste, and pagination.
@@ -105,6 +113,8 @@ public class DataGridView : ContentView
     private bool _sortAscending = true;
     private List<List<string>>? _originalRows;
     private List<List<string>>? _originalFullRows;
+    private List<int> _allOriginalRowIndices = new();
+    private readonly Dictionary<int, DataGridSortDefinition> _sortableColumns = new();
 
     // Current page data
     private List<List<string>> _pageRows = new();
@@ -157,6 +167,7 @@ public class DataGridView : ContentView
         _headers = headers ?? new(); _allRows = rows ?? new(); _allFullRows = new();
         _originalRows = _allRows.Select(r => new List<string>(r)).ToList();
         _originalFullRows = null;
+        _allOriginalRowIndices = Enumerable.Range(0, _allRows.Count).ToList();
         _pageOffset = 0; FullRender();
     }
 
@@ -165,6 +176,7 @@ public class DataGridView : ContentView
         _headers = headers ?? new(); _allRows = displayRows ?? new(); _allFullRows = fullRows ?? new();
         _originalRows = _allRows.Select(r => new List<string>(r)).ToList();
         _originalFullRows = _allFullRows.Select(r => new List<string>(r)).ToList();
+        _allOriginalRowIndices = Enumerable.Range(0, _allRows.Count).ToList();
         _pageOffset = 0; FullRender();
     }
 
@@ -173,6 +185,7 @@ public class DataGridView : ContentView
         _allRows = rows ?? new(); _allFullRows = new();
         _originalRows = _allRows.Select(r => new List<string>(r)).ToList();
         _originalFullRows = null;
+        _allOriginalRowIndices = Enumerable.Range(0, _allRows.Count).ToList();
         int c = _allRows.Count > 0 ? _allRows.Max(r => r.Count) : 0;
         _headers = Enumerable.Range(1, c).Select(i => $"Col {i}").ToList();
         _pageOffset = 0; FullRender();
@@ -204,6 +217,14 @@ public class DataGridView : ContentView
     {
         _pageOffset = 0;
         RebuildPage();
+    }
+
+    internal void AddSortableColumn(
+        int columnIndex,
+        DataGridSortType type,
+        Func<int, IComparable?> keyProvider)
+    {
+        _sortableColumns[columnIndex] = new DataGridSortDefinition(type, keyProvider);
     }
 
     // ===================== RENDER =====================
@@ -480,7 +501,7 @@ public class DataGridView : ContentView
                         ColumnName = capturedColumn < _headers.Count ? _headers[capturedColumn] : ""
                     });
 
-                    if (SortingEnabled)
+                    if (_sortableColumns.ContainsKey(capturedColumn) || SortingEnabled)
                     {
                         if (_sortColumnIndex == capturedColumn)
                             _sortAscending = !_sortAscending;
@@ -570,7 +591,7 @@ public class DataGridView : ContentView
     {
         var raw = HeaderTextProvider?.Invoke(col)
             ?? (col < _headers.Count ? _headers[col] : "");
-        if (!SortingEnabled || _sortColumnIndex != col) return raw;
+        if ((!SortingEnabled && !_sortableColumns.ContainsKey(col)) || _sortColumnIndex != col) return raw;
         return raw + (_sortAscending ? " ▲" : " ▼");
     }
 
@@ -582,26 +603,38 @@ public class DataGridView : ContentView
             .Select((row, index) => (display: row,
                 full: _originalFullRows != null && index < _originalFullRows.Count
                     ? _originalFullRows[index]
-                    : null))
+                    : null,
+                originalIndex: index))
             .ToList();
 
-        paired = _sortAscending
-            ? paired.OrderBy(pair => ParseSortKey(pair.display, _sortColumnIndex)).ToList()
-            : paired.OrderByDescending(pair => ParseSortKey(pair.display, _sortColumnIndex)).ToList();
+        IComparable? Key((List<string> display, List<string>? full, int originalIndex) pair)
+        {
+            if (_sortableColumns.TryGetValue(_sortColumnIndex, out var definition))
+                return definition.KeyProvider(pair.originalIndex);
+            return ParseSortKey(pair.display, _sortColumnIndex);
+        }
+
+        paired = paired
+            .OrderBy(pair => IsBlankSortKey(Key(pair)) ? 1 : 0)
+            .ThenBy(pair => Key(pair), new DataGridSortKeyComparer(_sortAscending))
+            .ThenBy(pair => pair.originalIndex)
+            .ToList();
 
         _allRows = paired.Select(pair => pair.display).ToList();
         _allFullRows = _originalFullRows != null
             ? paired.Select(pair => pair.full!).ToList()
             : new List<List<string>>();
+        _allOriginalRowIndices = paired.Select(pair => pair.originalIndex).ToList();
 
         _pageOffset = 0;
-        FullRender();
+        RebuildPage();
     }
 
-    private static IComparable ParseSortKey(List<string> row, int col)
+    private static IComparable? ParseSortKey(List<string> row, int col)
     {
-        if (col >= row.Count) return new SortKey(2, 0, default, "");
+        if (col >= row.Count) return null;
         var value = row[col] ?? "";
+        if (string.IsNullOrWhiteSpace(value)) return null;
         var numericText = new string(value
             .Where(c => char.IsDigit(c) || c == '.' || c == ',' || c == '+' || c == '-')
             .ToArray())
@@ -611,6 +644,25 @@ public class DataGridView : ContentView
         if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
             return new SortKey(1, 0, date, value);
         return new SortKey(2, 0, default, value);
+    }
+
+    private static bool IsBlankSortKey(IComparable? key) => key == null ||
+        key is string text && string.IsNullOrWhiteSpace(text);
+
+    private sealed record DataGridSortDefinition(
+        DataGridSortType Type,
+        Func<int, IComparable?> KeyProvider);
+
+    private sealed class DataGridSortKeyComparer(bool ascending) : IComparer<IComparable?>
+    {
+        public int Compare(IComparable? left, IComparable? right)
+        {
+            if (left == null && right == null) return 0;
+            if (left == null) return 1;
+            if (right == null) return -1;
+            int comparison = left.CompareTo(right);
+            return ascending ? comparison : -comparison;
+        }
     }
 
     private sealed record SortKey(int Kind, decimal Number, DateTime Date, string Text) : IComparable
@@ -680,7 +732,9 @@ public class DataGridView : ContentView
 
         CellTapped?.Invoke(this, new CellTappedEventArgs
         {
-            RowIndex = absRow, ColumnIndex = col, ColumnName = _selectedColumnName,
+            RowIndex = absRow,
+            OriginalRowIndex = absRow < _allOriginalRowIndices.Count ? _allOriginalRowIndices[absRow] : absRow,
+            ColumnIndex = col, ColumnName = _selectedColumnName,
             Value = _allRows[absRow].Count > col ? _allRows[absRow][col] : "", FullValue = fullValue
         });
     }
@@ -956,6 +1010,23 @@ public class DataGridViewBuilder
     public DataGridViewBuilder WithIdColumn(string id) { _grid.IdColumnName = id; return this; }
     public DataGridViewBuilder WithPageSize(int size) { _grid.PageSize = size; return this; }
     public DataGridViewBuilder WithSorting() { _grid.SortingEnabled = true; return this; }
+    public DataGridViewBuilder WithSortableNumberColumn(string column, Func<int, double?> keyProvider)
+        => WithSortableColumn(column, DataGridSortType.Number, index => keyProvider(index));
+    public DataGridViewBuilder WithSortableTextColumn(string column, Func<int, string?> keyProvider)
+        => WithSortableColumn(column, DataGridSortType.Text, index => keyProvider(index));
+    public DataGridViewBuilder WithSortableDateColumn(string column, Func<int, DateTime?> keyProvider)
+        => WithSortableColumn(column, DataGridSortType.Date, index => keyProvider(index));
+
+    private DataGridViewBuilder WithSortableColumn(
+        string column,
+        DataGridSortType type,
+        Func<int, IComparable?> keyProvider)
+    {
+        int index = _headers.FindIndex(header => string.Equals(header, column, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) throw new ArgumentException($"Unknown grid column '{column}'.", nameof(column));
+        _grid.AddSortableColumn(index, type, keyProvider);
+        return this;
+    }
 
     public DataGridView Build()
     {
