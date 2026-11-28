@@ -2256,13 +2256,17 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             },
             ShowReview = true,
             ReviewTitle = $"Review {metric.Name} estimates",
-            ReviewPrimaryText = row => $"{row.Title} — score {FormatMetricScore(_metricScoring.Calculate(metric, new TaskMetricEstimate
-            {
-                EstimatedImpact = row.Impact,
-                SuccessProbability = row.SuccessPercent / 100d,
-                EstimatedEffort = row.Effort
-            }))}",
-            ReviewSecondaryText = row => BuildMetricReviewText(metric, row, existing),
+            ReviewPrimaryText = row => row.Title,
+            ReviewLines = row => BuildMetricReviewLines(metric, row, existing),
+            ReviewSorts =
+            [
+                new LlmTableReviewSort<MetricLlmRow>(
+                    "Metric Priority (high first)",
+                    (left, right) => CompareMetricReviewRows(metric, left, right)),
+                new LlmTableReviewSort<MetricLlmRow>(
+                    "Title",
+                    (left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title))
+            ],
             ApplyButtonText = "Save checked estimates",
             ApplyAsync = async rows =>
             {
@@ -2311,17 +2315,74 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         prompt.AppendLine();
     }
 
-    private static string BuildMetricReviewText(
+    private IReadOnlyList<LlmTableReviewLine> BuildMetricReviewLines(
         TaskPriorityMetric metric,
         MetricLlmRow row,
         IReadOnlyDictionary<int, TaskMetricEstimate> existing)
     {
-        string effort = row.Effort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "blank";
-        string text = $"NEW: impact {row.Impact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit}; odds {row.SuccessPercent.ToString("0.##", CultureInfo.InvariantCulture)}%; effort {effort}\nNEW REASON: {row.Reason}";
-        if (!existing.TryGetValue(row.TaskId, out var current)) return text;
+        var proposed = CreateMetricEstimate(row);
+        double expectedChange = row.Impact * row.SuccessPercent / 100d;
+        string effort = row.Effort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "—";
+        var lines = new List<LlmTableReviewLine>
+        {
+            new(
+                $"Expected: {FormatSignedMetricValue(expectedChange)} {metric.Unit} · Metric Priority {FormatReviewMetricPriority(metric, proposed)}",
+                Emphasized: true),
+            new($"Impact {row.Impact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit} · Odds {row.SuccessPercent.ToString("0.##", CultureInfo.InvariantCulture)}% · Effort {effort}"),
+            new($"Reason: {row.Reason}")
+        };
 
-        string currentEffort = current.EstimatedEffort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "blank";
-        return text + $"\nWILL OVERRIDE CURRENT: impact {current.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit}; odds {(current.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}%; effort {currentEffort}\nCURRENT REASON: {current.Reason}";
+        if (existing.TryGetValue(row.TaskId, out var current))
+        {
+            double currentExpected = current.EstimatedImpact * current.SuccessProbability;
+            string currentEffort = current.EstimatedEffort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "—";
+            lines.Add(new(
+                $"Current: Expected {FormatSignedMetricValue(currentExpected)} {metric.Unit} · Metric Priority {FormatReviewMetricPriority(metric, current)} · Impact {current.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit} · Odds {(current.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}% · Effort {currentEffort} (will be overridden)"));
+        }
+
+        return lines;
+    }
+
+    private int CompareMetricReviewRows(
+        TaskPriorityMetric metric,
+        MetricLlmRow left,
+        MetricLlmRow right)
+    {
+        double? leftScore = _metricScoring.Calculate(metric, CreateMetricEstimate(left));
+        double? rightScore = _metricScoring.Calculate(metric, CreateMetricEstimate(right));
+        if (leftScore.HasValue != rightScore.HasValue)
+            return leftScore.HasValue ? -1 : 1;
+        if (leftScore.HasValue && rightScore.HasValue)
+        {
+            int scoreComparison = rightScore.Value.CompareTo(leftScore.Value);
+            if (scoreComparison != 0) return scoreComparison;
+        }
+        return StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title);
+    }
+
+    private static TaskMetricEstimate CreateMetricEstimate(MetricLlmRow row) => new()
+    {
+        EstimatedImpact = row.Impact,
+        SuccessProbability = row.SuccessPercent / 100d,
+        EstimatedEffort = row.Effort
+    };
+
+    private string FormatReviewMetricPriority(
+        TaskPriorityMetric metric,
+        TaskMetricEstimate estimate)
+    {
+        double? score = _metricScoring.Calculate(metric, estimate);
+        if (score.HasValue) return FormatMetricScore(score);
+        if (metric.ScoringMode == TaskMetricScoringMode.GainPerEffort &&
+            (!estimate.EstimatedEffort.HasValue || estimate.EstimatedEffort.Value <= 0))
+            return "— (needs effort)";
+        return "—";
+    }
+
+    private static string FormatSignedMetricValue(double value)
+    {
+        string formatted = value.ToString("0.####", CultureInfo.InvariantCulture);
+        return value >= 0 ? "+" + formatted : formatted;
     }
 
     private async Task<List<TaskItem>?> ChooseMetricEstimateScopeAsync(

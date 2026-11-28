@@ -6,6 +6,10 @@ public sealed record LlmTableParseResult<T>(IReadOnlyList<T> Rows, IReadOnlyList
 
 public sealed record LlmPipeRowResult<T>(bool IsRow, T? Value = default, string? Error = null);
 
+public sealed record LlmTableReviewLine(string Text, bool Emphasized = false);
+
+public sealed record LlmTableReviewSort<T>(string Name, Comparison<T> Comparison);
+
 public sealed class LlmTableImportRequest<T>
 {
     public required Func<string, string> BuildPrompt { get; init; }
@@ -22,6 +26,8 @@ public sealed class LlmTableImportRequest<T>
     public string ReviewTitle { get; init; } = "Review estimates";
     public required Func<T, string> ReviewPrimaryText { get; init; }
     public Func<T, string>? ReviewSecondaryText { get; init; }
+    public Func<T, IReadOnlyList<LlmTableReviewLine>>? ReviewLines { get; init; }
+    public IReadOnlyList<LlmTableReviewSort<T>> ReviewSorts { get; init; } = [];
     public string ApplyButtonText { get; init; } = "Apply selected";
     public required Func<IReadOnlyList<T>, Task> ApplyAsync { get; init; }
 }
@@ -188,11 +194,17 @@ public static class LlmTableImportFlow
         const int pageSize = 50;
         var completion = new TaskCompletionSource<IReadOnlyList<T>?>();
         var host = EnsureOverlayHost(page);
-        var overlay = (new Grid()).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
+        var overlay = (new Grid { Padding = new Thickness(20) })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
         var selected = Enumerable.Repeat(true, rows.Count).ToArray();
+        var displayOrder = Enumerable.Range(0, rows.Count).ToList();
         int pageIndex = 0;
         int pageCount = Math.Max(1, (int)Math.Ceiling(rows.Count / (double)pageSize));
-        var list = new VerticalStackLayout { Spacing = 6 };
+        var list = new VerticalStackLayout
+        {
+            Spacing = 6,
+            HorizontalOptions = LayoutOptions.Fill
+        };
         var pageLabel = (new Label { VerticalOptions = LayoutOptions.Center })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
         var checkedLabel = (new Label { VerticalOptions = LayoutOptions.Center })
@@ -224,37 +236,101 @@ public static class LlmTableImportFlow
             list.Children.Clear();
             int start = pageIndex * pageSize;
             int end = Math.Min(start + pageSize, rows.Count);
-            for (int index = start; index < end; index++)
+            for (int displayIndex = start; displayIndex < end; displayIndex++)
             {
-                int capturedIndex = index;
-                T row = rows[index];
-                var check = new CheckBox { IsChecked = selected[index], VerticalOptions = LayoutOptions.Start };
+                int originalIndex = displayOrder[displayIndex];
+                int capturedIndex = originalIndex;
+                T row = rows[originalIndex];
+                var check = new CheckBox
+                {
+                    IsChecked = selected[originalIndex],
+                    VerticalOptions = LayoutOptions.Start
+                };
                 check.CheckedChanged += (_, args) =>
                 {
                     selected[capturedIndex] = args.Value;
                     UpdateCounts();
                 };
-                var text = new VerticalStackLayout { Spacing = 2 };
+                var text = new VerticalStackLayout
+                {
+                    Spacing = 2,
+                    HorizontalOptions = LayoutOptions.Fill
+                };
                 text.Children.Add((new Label
                 {
                     Text = request.ReviewPrimaryText(row),
                     FontAttributes = FontAttributes.Bold,
-                    LineBreakMode = LineBreakMode.WordWrap
+                    LineBreakMode = LineBreakMode.WordWrap,
+                    HorizontalOptions = LayoutOptions.Fill
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
-                string secondary = request.ReviewSecondaryText?.Invoke(row) ?? "";
-                if (!string.IsNullOrWhiteSpace(secondary))
-                    text.Children.Add((new Label { Text = secondary, FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+
+                if (request.ReviewLines != null)
+                {
+                    foreach (var line in request.ReviewLines(row))
+                    {
+                        if (string.IsNullOrWhiteSpace(line.Text)) continue;
+                        text.Children.Add((new Label
+                        {
+                            Text = line.Text,
+                            FontSize = 11,
+                            FontAttributes = line.Emphasized ? FontAttributes.Bold : FontAttributes.None,
+                            LineBreakMode = LineBreakMode.WordWrap,
+                            HorizontalOptions = LayoutOptions.Fill
+                        }).ThemeColor(
+                            Label.TextColorProperty,
+                            line.Emphasized ? ThemeKey.CardText1 : ThemeKey.CardText2));
+                    }
+                }
+                else
+                {
+                    string secondary = request.ReviewSecondaryText?.Invoke(row) ?? "";
+                    if (!string.IsNullOrWhiteSpace(secondary))
+                        text.Children.Add((new Label
+                        {
+                            Text = secondary,
+                            FontSize = 11,
+                            LineBreakMode = LineBreakMode.WordWrap,
+                            HorizontalOptions = LayoutOptions.Fill
+                        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                }
+
+                var rowLayout = new Grid
+                {
+                    ColumnDefinitions =
+                    {
+                        new ColumnDefinition(GridLength.Auto),
+                        new ColumnDefinition(GridLength.Star)
+                    },
+                    ColumnSpacing = 8,
+                    HorizontalOptions = LayoutOptions.Fill
+                };
+                Grid.SetColumn(check, 0);
+                Grid.SetColumn(text, 1);
+                rowLayout.Children.Add(check);
+                rowLayout.Children.Add(text);
 
                 list.Children.Add((new Frame
                 {
                     Padding = 8,
                     CornerRadius = 6,
-                    Content = new HorizontalStackLayout { Spacing = 8, Children = { check, text } }
+                    HorizontalOptions = LayoutOptions.Fill,
+                    Content = rowLayout
                 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface)
                   .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator));
             }
             UpdateCounts();
+        }
+
+        void ApplySort(int sortIndex)
+        {
+            displayOrder = Enumerable.Range(0, rows.Count).ToList();
+            if (sortIndex >= 0 && sortIndex < request.ReviewSorts.Count)
+            {
+                var comparison = request.ReviewSorts[sortIndex].Comparison;
+                displayOrder.Sort((left, right) => comparison(rows[left], rows[right]));
+            }
+            pageIndex = 0;
+            BuildPage();
         }
 
         previous.Clicked += (_, _) => { if (pageIndex > 0) { pageIndex--; BuildPage(); } };
@@ -277,48 +353,119 @@ public static class LlmTableImportFlow
         apply.Clicked += (_, _) => Finish(rows.Where((_, index) => selected[index]).ToList());
         cancel.Clicked += (_, _) => Finish(null);
 
+        var sortPicker = (new Picker())
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        foreach (var sort in request.ReviewSorts) sortPicker.Items.Add(sort.Name);
+        var sortRow = new Grid
+        {
+            IsVisible = request.ReviewSorts.Count > 0,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Star)
+            },
+            ColumnSpacing = 8,
+            HorizontalOptions = LayoutOptions.Fill
+        };
+        var sortLabel = (new Label
+        {
+            Text = "Sort:",
+            VerticalOptions = LayoutOptions.Center
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        Grid.SetColumn(sortLabel, 0);
+        Grid.SetColumn(sortPicker, 1);
+        sortRow.Children.Add(sortLabel);
+        sortRow.Children.Add(sortPicker);
+        if (request.ReviewSorts.Count > 0)
+        {
+            sortPicker.SelectedIndex = 0;
+            sortPicker.SelectedIndexChanged += (_, _) => ApplySort(sortPicker.SelectedIndex);
+        }
+
+        var cardContent = new Grid
+        {
+            RowDefinitions =
+            {
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Star),
+                new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto)
+            },
+            RowSpacing = 10,
+            HorizontalOptions = LayoutOptions.Fill,
+            VerticalOptions = LayoutOptions.Fill
+        };
+        var title = (new Label
+        {
+            Text = request.ReviewTitle,
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap,
+            HorizontalOptions = LayoutOptions.Fill
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var instructions = (new Label
+        {
+            Text = "Untick any rows you do not want to save.",
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap,
+            HorizontalOptions = LayoutOptions.Fill
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var selectionControls = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+            Children = { checkAll, uncheckAll, checkedLabel }
+        };
+        var rowsScroll = new ScrollView
+        {
+            Orientation = ScrollOrientation.Vertical,
+            HorizontalOptions = LayoutOptions.Fill,
+            VerticalOptions = LayoutOptions.Fill,
+            Content = list
+        };
+        var pagingControls = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+            Children = { previous, pageLabel, next }
+        };
+        var actionControls = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, apply }
+        };
+
+        void AddToCard(View view, int row)
+        {
+            Grid.SetRow(view, row);
+            cardContent.Children.Add(view);
+        }
+        AddToCard(title, 0);
+        AddToCard(instructions, 1);
+        AddToCard(sortRow, 2);
+        AddToCard(selectionControls, 3);
+        AddToCard(rowsScroll, 4);
+        AddToCard(pagingControls, 5);
+        AddToCard(actionControls, 6);
+
         var card = (new Frame
         {
             CornerRadius = 12,
             Padding = 20,
-            MaximumWidthRequest = 800,
-            MaximumHeightRequest = 700,
+            MaximumWidthRequest = 900,
+            MaximumHeightRequest = 760,
             HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Center,
-            Margin = new Thickness(20),
-            Content = new VerticalStackLayout
-            {
-                Spacing = 10,
-                Children =
-                {
-                    (new Label { Text = request.ReviewTitle, FontSize = 18, FontAttributes = FontAttributes.Bold })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
-                    (new Label { Text = "Untick any rows you do not want to save.", FontSize = 12 })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
-                    new FlexLayout
-                    {
-                        Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-                        AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
-                        Children = { checkAll, uncheckAll, checkedLabel }
-                    },
-                    new ScrollView { MaximumHeightRequest = 500, Content = list },
-                    new FlexLayout
-                    {
-                        Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-                        AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
-                        Children = { previous, pageLabel, next }
-                    },
-                    new HorizontalStackLayout
-                    {
-                        Spacing = 8,
-                        HorizontalOptions = LayoutOptions.End,
-                        Children = { cancel, apply }
-                    }
-                }
-            }
+            VerticalOptions = LayoutOptions.Fill,
+            Content = cardContent
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
           .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator);
-        BuildPage();
+        if (request.ReviewSorts.Count > 0) ApplySort(0);
+        else BuildPage();
         overlay.Children.Add(card);
         host.Children.Add(overlay);
         return await completion.Task;
