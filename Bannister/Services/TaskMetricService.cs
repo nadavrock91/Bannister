@@ -217,6 +217,11 @@ public sealed class TaskMetricService(DatabaseService database)
 
 public sealed class TaskMetricScoringService
 {
+    public static (int Minimum, int Maximum) GetPriorityRange(TaskPriorityMetric metric) =>
+        metric.PriorityRangeMin < metric.PriorityRangeMax
+            ? (metric.PriorityRangeMin, metric.PriorityRangeMax)
+            : (1, 100);
+
     public double? CalculateExpectedChange(TaskMetricEstimate? estimate) => estimate == null
         ? null
         : estimate.EstimatedImpact * estimate.SuccessProbability;
@@ -251,8 +256,7 @@ public sealed class TaskMetricScoringService
             .ToList();
         if (gains.Count == 0) return new Dictionary<int, int>();
 
-        int rangeMin = Math.Min(metric.PriorityRangeMin, metric.PriorityRangeMax);
-        int rangeMax = Math.Max(metric.PriorityRangeMin, metric.PriorityRangeMax);
+        var (rangeMin, rangeMax) = GetPriorityRange(metric);
         double worstGain = gains.Min(item => item.Gain);
         double bestGain = gains.Max(item => item.Gain);
         bool lowerNumberMoreUrgent = string.Equals(

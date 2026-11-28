@@ -2201,7 +2201,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             if (key == reviewRatingCacheKey) return reviewRatingCache;
             var afterSave = existing.ToDictionary(item => item.Key, item => item.Value);
             foreach (var row in checkedRows)
-                afterSave[row.TaskId] = CreateMetricEstimate(row);
+                afterSave[row.TaskId] = CreateMetricEstimate(row, metric.Id);
             reviewRatingCache = _metricScoring.CalculatePriorityRatings(metric, afterSave.Values);
             reviewRatingCacheKey = key;
             return reviewRatingCache;
@@ -2358,7 +2358,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         IReadOnlyDictionary<int, int> afterSaveRatings,
         IReadOnlyDictionary<int, int> currentRatings)
     {
-        var proposed = CreateMetricEstimate(row);
+        var proposed = CreateMetricEstimate(row, metric.Id);
         double expectedChange = _metricScoring.CalculateExpectedChange(proposed) ?? 0;
         string effort = row.Effort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "—";
         int? proposedRating = afterSaveRatings.TryGetValue(row.TaskId, out int afterSaveRating)
@@ -2400,8 +2400,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         return StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title);
     }
 
-    private static TaskMetricEstimate CreateMetricEstimate(MetricLlmRow row) => new()
+    private static TaskMetricEstimate CreateMetricEstimate(MetricLlmRow row, int metricId) => new()
     {
+        TaskId = row.TaskId,
+        MetricId = metricId,
         EstimatedImpact = row.Impact,
         SuccessProbability = row.SuccessPercent / 100d,
         EstimatedEffort = row.Effort

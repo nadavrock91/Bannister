@@ -150,6 +150,7 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
 
         foreach (var metric in metrics)
         {
+            var (priorityMin, priorityMax) = TaskMetricScoringService.GetPriorityRange(metric);
             var edit = CreateButton("Edit", ThemeKey.InfoButtonBackground);
             edit.Clicked += (_, _) => Edit(metric);
             var dataPoints = CreateButton("Data points", ThemeKey.InfoButtonBackground);
@@ -171,7 +172,7 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
                     {
                         CardLabel(metric.Name + (metric.IsActive ? "" : " (inactive)"), 15, true),
                         CardLabel($"{metric.Unit} · {direction} · {formula}", 11),
-                        CardLabel($"Priority {metric.PriorityRangeMin}–{metric.PriorityRangeMax} · {(metric.PriorityDirection == TaskMetricPriorityDirection.LowerNumberMoreUrgent ? "lower number is more urgent" : "higher number is more urgent")}", 11),
+                        CardLabel($"Priority {priorityMin}–{priorityMax} · {(metric.PriorityDirection == TaskMetricPriorityDirection.LowerNumberMoreUrgent ? "lower number is more urgent" : "higher number is more urgent")}", 11),
                         CardLabel(string.IsNullOrWhiteSpace(categories) ? "No categories" : categories, 11),
                         new HorizontalStackLayout { Spacing = 6, Children = { dataPoints, edit, delete } }
                     }
@@ -183,6 +184,7 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
 
     private void Edit(TaskPriorityMetric metric)
     {
+        var (priorityMin, priorityMax) = TaskMetricScoringService.GetPriorityRange(metric);
         _editing = metric;
         _name.Text = metric.Name;
         _description.Text = metric.Description;
@@ -190,8 +192,8 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
         _direction.SelectedIndex = metric.Direction == TaskMetricDirection.Lower ? 1 : 0;
         _scoringMode.SelectedIndex = metric.ScoringMode == TaskMetricScoringMode.GainPerEffort ? 1 : 0;
         _effortUnit.Text = metric.EffortUnit;
-        _priorityMin.Text = metric.PriorityRangeMin.ToString();
-        _priorityMax.Text = metric.PriorityRangeMax.ToString();
+        _priorityMin.Text = priorityMin.ToString();
+        _priorityMax.Text = priorityMax.ToString();
         _priorityDirection.SelectedIndex = metric.PriorityDirection == TaskMetricPriorityDirection.LowerNumberMoreUrgent ? 1 : 0;
         _sortOrder.Text = metric.SortOrder.ToString();
         _active.IsChecked = metric.IsActive;
