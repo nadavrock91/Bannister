@@ -24,6 +24,9 @@ public sealed class TaskMetricService(DatabaseService database)
         if (!_database.IsReadOnly)
         {
             await connection.CreateTableAsync<TaskPriorityMetric>();
+            try { await connection.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityRangeMin INTEGER NOT NULL DEFAULT 1"); } catch { }
+            try { await connection.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityRangeMax INTEGER NOT NULL DEFAULT 100"); } catch { }
+            try { await connection.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityDirection TEXT NOT NULL DEFAULT 'higher_number_more_urgent'"); } catch { }
             await connection.CreateTableAsync<TaskMetricEstimate>();
             await connection.CreateTableAsync<TaskMetricDataPoint>();
             await connection.ExecuteAsync(
@@ -214,19 +217,77 @@ public sealed class TaskMetricService(DatabaseService database)
 
 public sealed class TaskMetricScoringService
 {
-    public double? Calculate(TaskPriorityMetric metric, TaskMetricEstimate? estimate)
+    public double? CalculateExpectedChange(TaskMetricEstimate? estimate) => estimate == null
+        ? null
+        : estimate.EstimatedImpact * estimate.SuccessProbability;
+
+    public double? CalculateExpectedGain(TaskPriorityMetric metric, TaskMetricEstimate? estimate)
     {
-        if (estimate == null) return null;
+        double? expectedChange = CalculateExpectedChange(estimate);
+        if (!expectedChange.HasValue) return null;
 
         double direction = string.Equals(metric.Direction, TaskMetricDirection.Lower, StringComparison.OrdinalIgnoreCase)
             ? -1d
             : 1d;
-        double expectedGain = direction * estimate.EstimatedImpact * estimate.SuccessProbability;
+        double expectedGain = direction * expectedChange.Value;
         if (!string.Equals(metric.ScoringMode, TaskMetricScoringMode.GainPerEffort, StringComparison.OrdinalIgnoreCase))
             return expectedGain;
 
-        return estimate.EstimatedEffort is > 0
+        return estimate!.EstimatedEffort is > 0
             ? expectedGain / estimate.EstimatedEffort.Value
             : null;
+    }
+
+    public IReadOnlyDictionary<int, int> CalculatePriorityRatings(
+        TaskPriorityMetric metric,
+        IEnumerable<TaskMetricEstimate> estimates)
+    {
+        var gains = estimates
+            .GroupBy(estimate => estimate.TaskId)
+            .Select(group => group.OrderByDescending(estimate => estimate.UpdatedAt).First())
+            .Select(estimate => (estimate.TaskId, Gain: CalculateExpectedGain(metric, estimate)))
+            .Where(item => item.Gain.HasValue && double.IsFinite(item.Gain.Value))
+            .Select(item => (item.TaskId, Gain: item.Gain!.Value))
+            .ToList();
+        if (gains.Count == 0) return new Dictionary<int, int>();
+
+        int rangeMin = Math.Min(metric.PriorityRangeMin, metric.PriorityRangeMax);
+        int rangeMax = Math.Max(metric.PriorityRangeMin, metric.PriorityRangeMax);
+        double worstGain = gains.Min(item => item.Gain);
+        double bestGain = gains.Max(item => item.Gain);
+        bool lowerNumberMoreUrgent = string.Equals(
+            metric.PriorityDirection,
+            TaskMetricPriorityDirection.LowerNumberMoreUrgent,
+            StringComparison.OrdinalIgnoreCase);
+        int topRating = lowerNumberMoreUrgent ? rangeMin : rangeMax;
+
+        if (bestGain.Equals(worstGain))
+            return gains.ToDictionary(item => item.TaskId, _ => topRating);
+
+        return gains.ToDictionary(
+            item => item.TaskId,
+            item =>
+            {
+                double position = (item.Gain - worstGain) / (bestGain - worstGain);
+                double rating = lowerNumberMoreUrgent
+                    ? rangeMax - position * (rangeMax - rangeMin)
+                    : rangeMin + position * (rangeMax - rangeMin);
+                return Math.Clamp(
+                    (int)Math.Round(rating, MidpointRounding.AwayFromZero),
+                    rangeMin,
+                    rangeMax);
+            });
+    }
+
+    public int ComparePriorityRatings(TaskPriorityMetric metric, int? left, int? right)
+    {
+        if (left.HasValue != right.HasValue) return left.HasValue ? -1 : 1;
+        if (!left.HasValue) return 0;
+        return string.Equals(
+            metric.PriorityDirection,
+            TaskMetricPriorityDirection.LowerNumberMoreUrgent,
+            StringComparison.OrdinalIgnoreCase)
+            ? left.Value.CompareTo(right!.Value)
+            : right!.Value.CompareTo(left.Value);
     }
 }

@@ -16,6 +16,9 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
     private readonly Picker _direction = PickerInput();
     private readonly Picker _scoringMode = PickerInput();
     private readonly Entry _effortUnit = Input("Effort unit, e.g. hours");
+    private readonly Entry _priorityMin = Input("Minimum, e.g. 1");
+    private readonly Entry _priorityMax = Input("Maximum, e.g. 100");
+    private readonly Picker _priorityDirection = PickerInput();
     private readonly Entry _sortOrder = Input("Sort order");
     private readonly CheckBox _active = new() { IsChecked = true };
     private readonly Dictionary<string, CheckBox> _categoryChecks = new(StringComparer.OrdinalIgnoreCase);
@@ -34,6 +37,11 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
         _scoringMode.Items.Add("Expected gain (impact × odds)");
         _scoringMode.Items.Add("Gain per effort (impact × odds ÷ effort)");
         _scoringMode.SelectedIndex = 0;
+        _priorityDirection.Items.Add("Higher number = more urgent");
+        _priorityDirection.Items.Add("Lower number = more urgent");
+        _priorityDirection.SelectedIndex = 0;
+        _priorityMin.Text = "1";
+        _priorityMax.Text = "100";
 
         var save = CreateButton("Save metric", ThemeKey.SuccessButtonBackground);
         save.Clicked += async (_, _) => await SaveAsync();
@@ -56,6 +64,9 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
                     CardLabel("Direction"), _direction,
                     CardLabel("Scoring mode"), _scoringMode,
                     CardLabel("Effort unit (optional for expected gain)"), _effortUnit,
+                    CardLabel("Priority range"),
+                    new HorizontalStackLayout { Spacing = 8, Children = { _priorityMin, _priorityMax } },
+                    CardLabel("Priority direction"), _priorityDirection,
                     CardLabel("Applies to task categories"),
                     new ScrollView { MaximumHeightRequest = 180, Content = _categoryList },
                     CardLabel("Sort order"), _sortOrder,
@@ -160,6 +171,7 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
                     {
                         CardLabel(metric.Name + (metric.IsActive ? "" : " (inactive)"), 15, true),
                         CardLabel($"{metric.Unit} · {direction} · {formula}", 11),
+                        CardLabel($"Priority {metric.PriorityRangeMin}–{metric.PriorityRangeMax} · {(metric.PriorityDirection == TaskMetricPriorityDirection.LowerNumberMoreUrgent ? "lower number is more urgent" : "higher number is more urgent")}", 11),
                         CardLabel(string.IsNullOrWhiteSpace(categories) ? "No categories" : categories, 11),
                         new HorizontalStackLayout { Spacing = 6, Children = { dataPoints, edit, delete } }
                     }
@@ -178,6 +190,9 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
         _direction.SelectedIndex = metric.Direction == TaskMetricDirection.Lower ? 1 : 0;
         _scoringMode.SelectedIndex = metric.ScoringMode == TaskMetricScoringMode.GainPerEffort ? 1 : 0;
         _effortUnit.Text = metric.EffortUnit;
+        _priorityMin.Text = metric.PriorityRangeMin.ToString();
+        _priorityMax.Text = metric.PriorityRangeMax.ToString();
+        _priorityDirection.SelectedIndex = metric.PriorityDirection == TaskMetricPriorityDirection.LowerNumberMoreUrgent ? 1 : 0;
         _sortOrder.Text = metric.SortOrder.ToString();
         _active.IsChecked = metric.IsActive;
         var selected = TaskMetricService.GetCategories(metric).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -194,6 +209,9 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
         _direction.SelectedIndex = 0;
         _scoringMode.SelectedIndex = 0;
         _effortUnit.Text = "";
+        _priorityMin.Text = "1";
+        _priorityMax.Text = "100";
+        _priorityDirection.SelectedIndex = 0;
         _sortOrder.Text = "0";
         _active.IsChecked = true;
         foreach (var check in _categoryChecks.Values) check.IsChecked = false;
@@ -214,6 +232,13 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
             await DisplayAlert("Choose categories", "Select at least one task category.", "OK");
             return;
         }
+        if (!int.TryParse(Text(_priorityMin), out int priorityMin) ||
+            !int.TryParse(Text(_priorityMax), out int priorityMax) ||
+            priorityMin >= priorityMax)
+        {
+            await DisplayAlert("Invalid priority range", "Enter whole-number minimum and maximum values, with the minimum below the maximum.", "OK");
+            return;
+        }
 
         string sortText = Text(_sortOrder);
         int sortOrder = int.TryParse(sortText, out int parsed) ? parsed : 0;
@@ -224,6 +249,11 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
         metric.Direction = _direction.SelectedIndex == 1 ? TaskMetricDirection.Lower : TaskMetricDirection.Higher;
         metric.ScoringMode = _scoringMode.SelectedIndex == 1 ? TaskMetricScoringMode.GainPerEffort : TaskMetricScoringMode.ExpectedGain;
         metric.EffortUnit = Text(_effortUnit);
+        metric.PriorityRangeMin = priorityMin;
+        metric.PriorityRangeMax = priorityMax;
+        metric.PriorityDirection = _priorityDirection.SelectedIndex == 1
+            ? TaskMetricPriorityDirection.LowerNumberMoreUrgent
+            : TaskMetricPriorityDirection.HigherNumberMoreUrgent;
         metric.SortOrder = sortOrder;
         metric.IsActive = _active.IsChecked;
         await _metrics.SaveMetricAsync(metric, categories);

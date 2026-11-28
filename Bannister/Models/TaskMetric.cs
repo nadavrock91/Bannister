@@ -17,6 +17,9 @@ public sealed class TaskPriorityMetric
     public string Direction { get; set; } = TaskMetricDirection.Higher;
     public string ScoringMode { get; set; } = TaskMetricScoringMode.ExpectedGain;
     public string EffortUnit { get; set; } = "";
+    public int PriorityRangeMin { get; set; } = 1;
+    public int PriorityRangeMax { get; set; } = 100;
+    public string PriorityDirection { get; set; } = TaskMetricPriorityDirection.HigherNumberMoreUrgent;
     public string CategoriesJson { get; set; } = "[]";
     public bool IsActive { get; set; } = true;
     public int SortOrder { get; set; }
@@ -79,6 +82,12 @@ public static class TaskMetricScoringMode
 {
     public const string ExpectedGain = "expected_gain";
     public const string GainPerEffort = "gain_per_effort";
+}
+
+public static class TaskMetricPriorityDirection
+{
+    public const string HigherNumberMoreUrgent = "higher_number_more_urgent";
+    public const string LowerNumberMoreUrgent = "lower_number_more_urgent";
 }
 
 public static class TaskMetricEstimateSource

@@ -78,6 +78,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private List<TaskPriorityMetric> _availableMetrics = new();
     private TaskPriorityMetric? _activeMetric;
     private Dictionary<int, TaskMetricEstimate> _metricEstimates = new();
+    private IReadOnlyDictionary<int, int> _metricRatings = new Dictionary<int, int>();
     private bool _loadingMetrics;
 
     public TasksPage(
@@ -855,8 +856,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             ? new Dictionary<int, TaskMetricEstimate>()
             : await _taskMetrics.GetEstimatesAsync(
                 _auth.CurrentUsername,
-                _activeMetric.Id,
-                tasks.Select(task => task.Id));
+                _activeMetric.Id);
+        _metricRatings = _activeMetric == null
+            ? new Dictionary<int, int>()
+            : _metricScoring.CalculatePriorityRatings(_activeMetric, _metricEstimates.Values);
 
         tasks = _sortColumn switch
         {
@@ -953,7 +956,12 @@ public class TasksPage : Bannister.Views.ModeThemedPage
 
     private async Task SortByColumnAsync(string column)
     {
-        if (_sortColumn == column)
+        if (column == "Metric Priority")
+        {
+            _sortColumn = column;
+            _sortAscending = true;
+        }
+        else if (_sortColumn == column)
             _sortAscending = !_sortAscending;
         else
         {
@@ -1023,7 +1031,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         TaskItem task,
         bool isPublicMode)
     {
-        string metricScore = FormatMetricScore(GetMetricScore(task));
+        string metricScore = FormatMetricScore(GetMetricRating(task));
         if (isPublicMode)
         {
             return new List<string>
@@ -1156,28 +1164,30 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         return 0;
     }
 
-    private List<TaskItem> SortByMetricPriority(List<TaskItem> tasks, bool highFirst)
+    private List<TaskItem> SortByMetricPriority(List<TaskItem> tasks, bool _)
     {
-        return highFirst
-            ? tasks.OrderByDescending(task => GetMetricScore(task).HasValue)
-                .ThenByDescending(task => GetMetricScore(task))
-                .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
-                .ToList()
-            : tasks.OrderByDescending(task => GetMetricScore(task).HasValue)
-                .ThenBy(task => GetMetricScore(task))
-                .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+        if (_activeMetric == null) return tasks;
+        return tasks.OrderBy(task => task, Comparer<TaskItem>.Create((left, right) =>
+            {
+                int comparison = _metricScoring.ComparePriorityRatings(
+                    _activeMetric,
+                    GetMetricRating(left),
+                    GetMetricRating(right));
+                return comparison != 0
+                    ? comparison
+                    : StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title);
+            }))
+            .ToList();
     }
 
-    private double? GetMetricScore(TaskItem task)
+    private int? GetMetricRating(TaskItem task)
     {
         if (_activeMetric == null || !TaskMetricService.AppliesTo(_activeMetric, task)) return null;
-        _metricEstimates.TryGetValue(task.Id, out var estimate);
-        return _metricScoring.Calculate(_activeMetric, estimate);
+        return _metricRatings.TryGetValue(task.Id, out int rating) ? rating : null;
     }
 
-    private static string FormatMetricScore(double? score) => score.HasValue
-        ? score.Value.ToString("0.##", CultureInfo.InvariantCulture)
+    private static string FormatMetricScore(int? score) => score.HasValue
+        ? score.Value.ToString(CultureInfo.InvariantCulture)
         : "";
 
     private void ShowDetail(TaskItem task)
@@ -1223,10 +1233,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         }
 
         _metricEstimates.TryGetValue(task.Id, out var estimate);
-        double? score = _metricScoring.Calculate(_activeMetric!, estimate);
+        int? score = GetMetricRating(task);
         _metricEstimateStatus.Text = estimate == null
             ? $"{_activeMetric!.Name}: no estimate"
-            : $"{_activeMetric!.Name}: score {(score.HasValue ? FormatMetricScore(score) : "unavailable")} · source {estimate.Source}";
+            : $"{_activeMetric!.Name}: Metric Priority {(score.HasValue ? FormatMetricScore(score) : "unavailable")} · source {estimate.Source}";
         _metricImpactEntry.Text = estimate?.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture) ?? "";
         _metricOddsEntry.Text = estimate == null
             ? ""
@@ -1532,24 +1542,27 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             ? new Dictionary<int, TaskMetricEstimate>()
             : await _taskMetrics.GetEstimatesAsync(
                 _auth.CurrentUsername,
-                _activeMetric.Id,
-                topCandidates.Select(task => task.Id));
+                _activeMetric.Id);
+        var candidateRatings = _activeMetric == null
+            ? new Dictionary<int, int>()
+            : _metricScoring.CalculatePriorityRatings(_activeMetric, candidateEstimates.Values);
 
         if (_topCandidatesSortByMetric && _activeMetric != null)
         {
             topCandidates = topCandidates
-                .Select(task => new
+                .OrderBy(task => task, Comparer<TaskItem>.Create((left, right) =>
                 {
-                    Task = task,
-                    Score = TaskMetricService.AppliesTo(_activeMetric, task) &&
-                            candidateEstimates.TryGetValue(task.Id, out var estimate)
-                        ? _metricScoring.Calculate(_activeMetric, estimate)
-                        : null
-                })
-                .OrderByDescending(item => item.Score.HasValue)
-                .ThenByDescending(item => item.Score)
-                .ThenBy(item => item.Task.Title, StringComparer.OrdinalIgnoreCase)
-                .Select(item => item.Task)
+                    int? leftRating = TaskMetricService.AppliesTo(_activeMetric, left) && candidateRatings.TryGetValue(left.Id, out int leftValue)
+                        ? leftValue
+                        : null;
+                    int? rightRating = TaskMetricService.AppliesTo(_activeMetric, right) && candidateRatings.TryGetValue(right.Id, out int rightValue)
+                        ? rightValue
+                        : null;
+                    int comparison = _metricScoring.ComparePriorityRatings(_activeMetric, leftRating, rightRating);
+                    return comparison != 0
+                        ? comparison
+                        : StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title);
+                }))
                 .ToList();
         }
         else
@@ -1632,7 +1645,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                         TaskMetricService.AppliesTo(_activeMetric, task) &&
                         candidateEstimates.TryGetValue(task.Id, out var estimate))
                     {
-                        double? score = _metricScoring.Calculate(_activeMetric, estimate);
+                        int? score = candidateRatings.TryGetValue(task.Id, out int rating) ? rating : null;
                         metricText = $"Impact {estimate.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {_activeMetric.Unit} | Odds {(estimate.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}% | Metric Priority {FormatMetricScore(score)}";
                     }
                     taskText.Children.Add((new Label
@@ -2171,14 +2184,28 @@ public class TasksPage : Bannister.Views.ModeThemedPage
 
         var existing = await _taskMetrics.GetEstimatesAsync(
             _auth.CurrentUsername,
-            metric.Id,
-            tasks.Select(task => task.Id));
+            metric.Id);
         var dataPoints = await _taskMetrics.GetDataPointsAsync(_auth.CurrentUsername, metric.Id);
         string focusContext = await _focusContext.BuildLlmContextSectionAsync(
             _auth.CurrentUsername,
             includeEmptyState: false);
         var taskLookup = tasks.ToDictionary(task => task.Id);
         var seen = new HashSet<int>();
+        var currentRatings = _metricScoring.CalculatePriorityRatings(metric, existing.Values);
+        string? reviewRatingCacheKey = null;
+        IReadOnlyDictionary<int, int> reviewRatingCache = new Dictionary<int, int>();
+
+        IReadOnlyDictionary<int, int> GetReviewRatings(IReadOnlyList<MetricLlmRow> checkedRows)
+        {
+            string key = string.Join(",", checkedRows.Select(row => row.TaskId).OrderBy(id => id));
+            if (key == reviewRatingCacheKey) return reviewRatingCache;
+            var afterSave = existing.ToDictionary(item => item.Key, item => item.Value);
+            foreach (var row in checkedRows)
+                afterSave[row.TaskId] = CreateMetricEstimate(row);
+            reviewRatingCache = _metricScoring.CalculatePriorityRatings(metric, afterSave.Values);
+            reviewRatingCacheKey = key;
+            return reviewRatingCache;
+        }
 
         string BuildPrompt(string _)
         {
@@ -2257,15 +2284,24 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             ShowReview = true,
             ReviewTitle = $"Review {metric.Name} estimates",
             ReviewPrimaryText = row => row.Title,
-            ReviewLines = row => BuildMetricReviewLines(metric, row, existing),
+            ReviewLinesForSelection = (row, checkedRows) => BuildMetricReviewLines(
+                metric,
+                row,
+                existing,
+                GetReviewRatings(checkedRows),
+                currentRatings),
             ReviewSorts =
             [
                 new LlmTableReviewSort<MetricLlmRow>(
-                    "Metric Priority (high first)",
-                    (left, right) => CompareMetricReviewRows(metric, left, right)),
+                    "Metric Priority (most urgent first)",
+                    (left, right, checkedRows) => CompareMetricReviewRows(
+                        metric,
+                        left,
+                        right,
+                        GetReviewRatings(checkedRows))),
                 new LlmTableReviewSort<MetricLlmRow>(
                     "Title",
-                    (left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title))
+                    (left, right, _) => StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title))
             ],
             ApplyButtonText = "Save checked estimates",
             ApplyAsync = async rows =>
@@ -2318,15 +2354,20 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private IReadOnlyList<LlmTableReviewLine> BuildMetricReviewLines(
         TaskPriorityMetric metric,
         MetricLlmRow row,
-        IReadOnlyDictionary<int, TaskMetricEstimate> existing)
+        IReadOnlyDictionary<int, TaskMetricEstimate> existing,
+        IReadOnlyDictionary<int, int> afterSaveRatings,
+        IReadOnlyDictionary<int, int> currentRatings)
     {
         var proposed = CreateMetricEstimate(row);
-        double expectedChange = row.Impact * row.SuccessPercent / 100d;
+        double expectedChange = _metricScoring.CalculateExpectedChange(proposed) ?? 0;
         string effort = row.Effort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "—";
+        int? proposedRating = afterSaveRatings.TryGetValue(row.TaskId, out int afterSaveRating)
+            ? afterSaveRating
+            : null;
         var lines = new List<LlmTableReviewLine>
         {
             new(
-                $"Expected: {FormatSignedMetricValue(expectedChange)} {metric.Unit} · Metric Priority {FormatReviewMetricPriority(metric, proposed)}",
+                $"Expected: {FormatSignedMetricValue(expectedChange)} {metric.Unit} · Metric Priority {FormatReviewMetricPriority(metric, proposed, proposedRating)}",
                 Emphasized: true),
             new($"Impact {row.Impact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit} · Odds {row.SuccessPercent.ToString("0.##", CultureInfo.InvariantCulture)}% · Effort {effort}"),
             new($"Reason: {row.Reason}")
@@ -2334,10 +2375,13 @@ public class TasksPage : Bannister.Views.ModeThemedPage
 
         if (existing.TryGetValue(row.TaskId, out var current))
         {
-            double currentExpected = current.EstimatedImpact * current.SuccessProbability;
+            double currentExpected = _metricScoring.CalculateExpectedChange(current) ?? 0;
             string currentEffort = current.EstimatedEffort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "—";
+            int? currentRating = currentRatings.TryGetValue(row.TaskId, out int currentRatingValue)
+                ? currentRatingValue
+                : null;
             lines.Add(new(
-                $"Current: Expected {FormatSignedMetricValue(currentExpected)} {metric.Unit} · Metric Priority {FormatReviewMetricPriority(metric, current)} · Impact {current.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit} · Odds {(current.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}% · Effort {currentEffort} (will be overridden)"));
+                $"Current: Expected {FormatSignedMetricValue(currentExpected)} {metric.Unit} · Metric Priority {FormatReviewMetricPriority(metric, current, currentRating)} · Impact {current.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit} · Odds {(current.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}% · Effort {currentEffort} (will be overridden)"));
         }
 
         return lines;
@@ -2346,17 +2390,13 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private int CompareMetricReviewRows(
         TaskPriorityMetric metric,
         MetricLlmRow left,
-        MetricLlmRow right)
+        MetricLlmRow right,
+        IReadOnlyDictionary<int, int> ratings)
     {
-        double? leftScore = _metricScoring.Calculate(metric, CreateMetricEstimate(left));
-        double? rightScore = _metricScoring.Calculate(metric, CreateMetricEstimate(right));
-        if (leftScore.HasValue != rightScore.HasValue)
-            return leftScore.HasValue ? -1 : 1;
-        if (leftScore.HasValue && rightScore.HasValue)
-        {
-            int scoreComparison = rightScore.Value.CompareTo(leftScore.Value);
-            if (scoreComparison != 0) return scoreComparison;
-        }
+        int? leftRating = ratings.TryGetValue(left.TaskId, out int leftValue) ? leftValue : null;
+        int? rightRating = ratings.TryGetValue(right.TaskId, out int rightValue) ? rightValue : null;
+        int scoreComparison = _metricScoring.ComparePriorityRatings(metric, leftRating, rightRating);
+        if (scoreComparison != 0) return scoreComparison;
         return StringComparer.OrdinalIgnoreCase.Compare(left.Title, right.Title);
     }
 
@@ -2369,10 +2409,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
 
     private string FormatReviewMetricPriority(
         TaskPriorityMetric metric,
-        TaskMetricEstimate estimate)
+        TaskMetricEstimate estimate,
+        int? rating)
     {
-        double? score = _metricScoring.Calculate(metric, estimate);
-        if (score.HasValue) return FormatMetricScore(score);
+        if (rating.HasValue) return FormatMetricScore(rating);
         if (metric.ScoringMode == TaskMetricScoringMode.GainPerEffort &&
             (!estimate.EstimatedEffort.HasValue || estimate.EstimatedEffort.Value <= 0))
             return "— (needs effort)";

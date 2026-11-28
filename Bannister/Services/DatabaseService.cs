@@ -610,6 +610,9 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImage BLOB NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImageFit INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_level_images ADD COLUMN ImageFit INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityRangeMin INTEGER NOT NULL DEFAULT 1"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityRangeMax INTEGER NOT NULL DEFAULT 100"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityDirection TEXT NOT NULL DEFAULT 'higher_number_more_urgent'"); } catch { }
             await _db!.ExecuteAsync(
                 "CREATE UNIQUE INDEX IF NOT EXISTS IX_task_metric_estimate_task_metric " +
                 "ON task_metric_estimates(TaskId, MetricId)");

@@ -8,7 +8,9 @@ public sealed record LlmPipeRowResult<T>(bool IsRow, T? Value = default, string?
 
 public sealed record LlmTableReviewLine(string Text, bool Emphasized = false);
 
-public sealed record LlmTableReviewSort<T>(string Name, Comparison<T> Comparison);
+public sealed record LlmTableReviewSort<T>(
+    string Name,
+    Func<T, T, IReadOnlyList<T>, int> Comparison);
 
 public sealed class LlmTableImportRequest<T>
 {
@@ -27,6 +29,7 @@ public sealed class LlmTableImportRequest<T>
     public required Func<T, string> ReviewPrimaryText { get; init; }
     public Func<T, string>? ReviewSecondaryText { get; init; }
     public Func<T, IReadOnlyList<LlmTableReviewLine>>? ReviewLines { get; init; }
+    public Func<T, IReadOnlyList<T>, IReadOnlyList<LlmTableReviewLine>>? ReviewLinesForSelection { get; init; }
     public IReadOnlyList<LlmTableReviewSort<T>> ReviewSorts { get; init; } = [];
     public string ApplyButtonText { get; init; } = "Apply selected";
     public required Func<IReadOnlyList<T>, Task> ApplyAsync { get; init; }
@@ -199,6 +202,7 @@ public static class LlmTableImportFlow
         var selected = Enumerable.Repeat(true, rows.Count).ToArray();
         var displayOrder = Enumerable.Range(0, rows.Count).ToList();
         int pageIndex = 0;
+        int activeSortIndex = request.ReviewSorts.Count > 0 ? 0 : -1;
         int pageCount = Math.Max(1, (int)Math.Ceiling(rows.Count / (double)pageSize));
         var list = new VerticalStackLayout
         {
@@ -234,6 +238,7 @@ public static class LlmTableImportFlow
         void BuildPage()
         {
             list.Children.Clear();
+            var checkedRows = rows.Where((_, index) => selected[index]).ToList();
             int start = pageIndex * pageSize;
             int end = Math.Min(start + pageSize, rows.Count);
             for (int displayIndex = start; displayIndex < end; displayIndex++)
@@ -249,7 +254,7 @@ public static class LlmTableImportFlow
                 check.CheckedChanged += (_, args) =>
                 {
                     selected[capturedIndex] = args.Value;
-                    UpdateCounts();
+                    ApplySort(activeSortIndex, resetPage: false);
                 };
                 var text = new VerticalStackLayout
                 {
@@ -264,9 +269,11 @@ public static class LlmTableImportFlow
                     HorizontalOptions = LayoutOptions.Fill
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
 
-                if (request.ReviewLines != null)
+                var reviewLines = request.ReviewLinesForSelection?.Invoke(row, checkedRows)
+                    ?? request.ReviewLines?.Invoke(row);
+                if (reviewLines != null)
                 {
-                    foreach (var line in request.ReviewLines(row))
+                    foreach (var line in reviewLines)
                     {
                         if (string.IsNullOrWhiteSpace(line.Text)) continue;
                         text.Children.Add((new Label
@@ -321,22 +328,25 @@ public static class LlmTableImportFlow
             UpdateCounts();
         }
 
-        void ApplySort(int sortIndex)
+        void ApplySort(int sortIndex, bool resetPage = true)
         {
+            activeSortIndex = sortIndex;
             displayOrder = Enumerable.Range(0, rows.Count).ToList();
             if (sortIndex >= 0 && sortIndex < request.ReviewSorts.Count)
             {
                 var comparison = request.ReviewSorts[sortIndex].Comparison;
-                displayOrder.Sort((left, right) => comparison(rows[left], rows[right]));
+                var checkedRows = rows.Where((_, index) => selected[index]).ToList();
+                displayOrder.Sort((left, right) => comparison(rows[left], rows[right], checkedRows));
             }
-            pageIndex = 0;
+            if (resetPage) pageIndex = 0;
+            pageIndex = Math.Min(pageIndex, pageCount - 1);
             BuildPage();
         }
 
         previous.Clicked += (_, _) => { if (pageIndex > 0) { pageIndex--; BuildPage(); } };
         next.Clicked += (_, _) => { if (pageIndex + 1 < pageCount) { pageIndex++; BuildPage(); } };
-        checkAll.Clicked += (_, _) => { Array.Fill(selected, true); BuildPage(); };
-        uncheckAll.Clicked += (_, _) => { Array.Fill(selected, false); BuildPage(); };
+        checkAll.Clicked += (_, _) => { Array.Fill(selected, true); ApplySort(activeSortIndex, resetPage: false); };
+        uncheckAll.Clicked += (_, _) => { Array.Fill(selected, false); ApplySort(activeSortIndex, resetPage: false); };
 
         var apply = (new Button { Text = request.ApplyButtonText, CornerRadius = 8 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
