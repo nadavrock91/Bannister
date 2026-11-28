@@ -505,6 +505,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<CompanionLevelImage>();
             await _db!.CreateTableAsync<CompanionDataPoint>();
             await _db!.CreateTableAsync<CompanionInterview>();
+            await _db!.CreateTableAsync<TaskPriorityMetric>();
+            await _db!.CreateTableAsync<TaskMetricEstimate>();
             await _db!.CreateTableAsync<AppSetting>();
             await _db!.CreateTableAsync<ThemePaletteHistory>();
             await _db!.CreateTableAsync<ThemeTemplate>();
@@ -607,6 +609,9 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImage BLOB NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImageFit INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_level_images ADD COLUMN ImageFit INTEGER NOT NULL DEFAULT 0"); } catch { }
+            await _db!.ExecuteAsync(
+                "CREATE UNIQUE INDEX IF NOT EXISTS IX_task_metric_estimate_task_metric " +
+                "ON task_metric_estimates(TaskId, MetricId)");
 
             System.Diagnostics.Debug.WriteLine("✓ All Bannister tables created/verified");
         }
