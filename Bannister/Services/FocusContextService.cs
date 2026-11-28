@@ -20,6 +20,52 @@ public class FocusContextService
             .ToListAsync();
     }
 
+    public async Task<string> BuildLlmContextSectionAsync(
+        string username,
+        bool includeEmptyState)
+    {
+        var points = await GetPointsOrEmptyAsync(username);
+        return BuildLlmContextSection(points, includeEmptyState);
+    }
+
+    public async Task<List<FocusBulletPoint>> GetPointsOrEmptyAsync(string username)
+    {
+        List<FocusBulletPoint> points;
+        try
+        {
+            points = await GetPointsAsync(username);
+        }
+        catch (SQLite.SQLiteException ex) when (
+            ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            points = [];
+        }
+        return points;
+    }
+
+    public static string BuildLlmContextSection(
+        IReadOnlyList<FocusBulletPoint> points,
+        bool includeEmptyState)
+    {
+        if (points.Count == 0 && !includeEmptyState) return "";
+
+        var text = new System.Text.StringBuilder();
+        text.AppendLine("CURRENT FOCUS CONTEXT:");
+        text.AppendLine("These are my current priorities and focus areas, in order:");
+        text.AppendLine();
+        if (points.Count > 0)
+        {
+            for (int index = 0; index < points.Count; index++)
+                text.AppendLine($"{index + 1}. {points[index].Text}");
+        }
+        else
+        {
+            text.AppendLine("(no focus points defined)");
+        }
+        text.AppendLine();
+        return text.ToString();
+    }
+
     public async Task<FocusBulletPoint> AddPointAsync(
         string username, string text, int sortOrder)
     {

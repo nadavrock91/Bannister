@@ -20,6 +20,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private readonly PrivacyModeService _privacyMode;
     private readonly TaskMetricService _taskMetrics;
     private readonly TaskMetricScoringService _metricScoring;
+    private readonly FocusContextService _focusContext;
     
     // UI
     private Label _headerLabel;
@@ -96,7 +97,11 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         _sequenceTaskService = sequenceTaskService;
         _ideasService = ideasService;
         _ideaLogger = Application.Current?.Handler?.MauiContext?.Services.GetService<IdeaLoggerService>();
-        _db = db;
+        var database = db
+            ?? Application.Current?.Handler?.MauiContext?.Services.GetService<DatabaseService>()
+            ?? throw new InvalidOperationException("DatabaseService not available");
+        _db = database;
+        _focusContext = new FocusContextService(database);
         _privacyMode = privacyMode
             ?? Application.Current?.Handler?.MauiContext?.Services
                 .GetService<PrivacyModeService>()
@@ -2169,13 +2174,16 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             metric.Id,
             tasks.Select(task => task.Id));
         var dataPoints = await _taskMetrics.GetDataPointsAsync(_auth.CurrentUsername, metric.Id);
+        string focusContext = await _focusContext.BuildLlmContextSectionAsync(
+            _auth.CurrentUsername,
+            includeEmptyState: false);
         var taskLookup = tasks.ToDictionary(task => task.Id);
         var seen = new HashSet<int>();
 
-        string BuildPrompt(string context)
+        string BuildPrompt(string _)
         {
             var prompt = new System.Text.StringBuilder();
-            prompt.AppendLine("Estimate how each task will affect the following metric. Base the estimates on the metric data points and the supplied context.");
+            prompt.AppendLine("Estimate how each task will affect the following metric. Base the estimates on the metric data points and current focus context when present.");
             prompt.AppendLine();
             prompt.AppendLine($"METRIC: {metric.Name}");
             prompt.AppendLine($"UNIT: {metric.Unit}");
@@ -2185,9 +2193,8 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             prompt.AppendLine();
             AppendMetricDataPoints(prompt, "MEASUREMENTS", TaskMetricDataPointType.Measurement, dataPoints, metric.Unit);
             AppendMetricDataPoints(prompt, "PRACTICES", TaskMetricDataPointType.Practice, dataPoints, metric.Unit);
-            prompt.AppendLine("CONTEXT:");
-            prompt.AppendLine(string.IsNullOrWhiteSpace(context) ? "(none supplied)" : context);
-            prompt.AppendLine();
+            if (!string.IsNullOrWhiteSpace(focusContext))
+                prompt.Append(focusContext);
             prompt.AppendLine("TASKS IN SCOPE:");
             foreach (var task in tasks)
             {
@@ -2207,9 +2214,6 @@ public class TasksPage : Bannister.Views.ModeThemedPage
 
         await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<MetricLlmRow>
         {
-            ContextTitle = $"Context for {metric.Name}",
-            ContextInstructions = "Add any background the LLM should use, such as recent results, baselines, constraints or pasted statistics.",
-            ContextPlaceholder = "Paste recent stats or other context here...",
             BuildPrompt = BuildPrompt,
             CopiedMessage = $"Copied an estimate prompt for {tasks.Count} task(s) in the selected scope. Paste it into your LLM, then return here with the response.",
             PasteTitle = "Paste metric estimates",

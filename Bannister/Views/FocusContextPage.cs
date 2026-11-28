@@ -261,25 +261,12 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
 
     private async Task ExportForLlmAsync()
     {
-        var conn = await _db.GetConnectionAsync();
-        List<FocusBulletPoint> bullets;
-        try
-        {
-            bullets = await conn.Table<FocusBulletPoint>().Where(b => b.Username == _auth.CurrentUsername && b.Status == "active").OrderBy(b => b.SortOrder).ToListAsync();
-        }
-        catch (SQLite.SQLiteException ex) when (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
-        {
-            bullets = new List<FocusBulletPoint>();
-        }
+        var bullets = await _service.GetPointsOrEmptyAsync(_auth.CurrentUsername);
         var challenge = await _challengeService.GetActiveChallengeAsync(_auth.CurrentUsername);
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("CURRENT FOCUS CONTEXT:");
-        sb.AppendLine("These are my current priorities and focus areas, in order:");
-        sb.AppendLine();
-        if (bullets.Count > 0)
-            for (int i = 0; i < bullets.Count; i++) sb.AppendLine($"{i + 1}. {bullets[i].Text}");
-        else sb.AppendLine("(no focus points defined)");
-        sb.AppendLine();
+        sb.Append(FocusContextService.BuildLlmContextSection(
+            bullets,
+            includeEmptyState: true));
 
         if (challenge != null)
         {
