@@ -4,6 +4,9 @@ namespace Bannister.Services;
 
 public class ClipsExperimentService
 {
+    public const double ViralOutlierMedianMultiplier = 3d;
+    public const double ViralOutlierTotalShareThreshold = 0.5d;
+
     private readonly DatabaseService _db;
     private bool _initialized;
 
@@ -315,4 +318,164 @@ public class ClipsExperimentService
 
         return result;
     }
+
+    public async Task<List<ClipsExperimentItemStatistics>> GetExperimentItemStatisticsAsync(
+        string username,
+        int experimentId)
+    {
+        var experimentItems = await GetExperimentItemsAsync(username, experimentId);
+        var posts = await GetPostsAsync(experimentId);
+        var platforms = await GetPlatformsAsync(experimentId);
+        var allPlatformData = await GetPlatformDataForExperimentAsync(experimentId);
+
+        var postsByItem = posts
+            .Where(post => post.ExperimentItemId.HasValue)
+            .GroupBy(post => post.ExperimentItemId!.Value)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        var platformById = platforms.ToDictionary(platform => platform.Id);
+        var dataByPost = allPlatformData
+            .GroupBy(data => data.PostId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+
+        var result = new List<ClipsExperimentItemStatistics>();
+        foreach (var experimentItem in experimentItems
+                     .Where(item => postsByItem.ContainsKey(item.Id))
+                     .OrderByDescending(item => item.StartDate ?? item.CreatedDate))
+        {
+            var itemPosts = postsByItem[experimentItem.Id];
+            var postById = itemPosts.ToDictionary(post => post.Id);
+            var itemData = itemPosts
+                .Where(post => dataByPost.ContainsKey(post.Id))
+                .SelectMany(post => dataByPost[post.Id])
+                .Where(data => platformById.ContainsKey(data.PlatformId))
+                .GroupBy(data => (data.PostId, data.PlatformId))
+                .Select(group => group.OrderByDescending(data => data.UpdatedDate).First())
+                .Where(HasPlatformData)
+                .ToList();
+
+            var platformStatistics = new List<ClipsExperimentPlatformStatistics>();
+            foreach (var platformGroup in itemData
+                         .GroupBy(data => data.PlatformId)
+                         .OrderBy(group => platformById[group.Key].SortOrder)
+                         .ThenBy(group => platformById[group.Key].Name))
+            {
+                var platformData = platformGroup.ToList();
+                var viewData = platformData.Where(data => data.TotalViews.HasValue).ToList();
+                var totalViews = viewData.Sum(data => (long)data.TotalViews!.Value);
+                var outlierPostIds = viewData
+                    .Where(candidate => IsViralOutlier(candidate, viewData, totalViews))
+                    .Select(candidate => candidate.PostId)
+                    .ToHashSet();
+                var outliers = viewData
+                    .Where(data => outlierPostIds.Contains(data.PostId))
+                    .OrderByDescending(data => data.TotalViews)
+                    .Select(data => new ClipsExperimentOutlier(
+                        postById[data.PostId],
+                        data.TotalViews!.Value))
+                    .ToList();
+
+                platformStatistics.Add(new ClipsExperimentPlatformStatistics(
+                    platformById[platformGroup.Key],
+                    CalculatePlatformAggregate(platformData),
+                    outliers,
+                    outliers.Count == 0
+                        ? null
+                        : CalculatePlatformAggregate(
+                            platformData.Where(data => !outlierPostIds.Contains(data.PostId)).ToList())));
+            }
+
+            result.Add(new ClipsExperimentItemStatistics(
+                experimentItem,
+                itemPosts.Count,
+                platformStatistics));
+        }
+
+        return result;
+    }
+
+    private static bool HasPlatformData(ClipsPostPlatformData data) =>
+        data.TotalViews.HasValue ||
+        data.Retention10s.HasValue ||
+        data.Retention20s.HasValue ||
+        data.Retention30s.HasValue;
+
+    private static bool IsViralOutlier(
+        ClipsPostPlatformData candidate,
+        IReadOnlyList<ClipsPostPlatformData> viewData,
+        long totalViews)
+    {
+        var views = candidate.TotalViews!.Value;
+        if (views <= 0) return false;
+
+        var otherViews = viewData
+            .Where(data => data.PostId != candidate.PostId)
+            .Select(data => data.TotalViews!.Value)
+            .OrderBy(value => value)
+            .ToList();
+        var exceedsOtherPostsMedian = otherViews.Count > 0 &&
+                                      views >= ViralOutlierMedianMultiplier * Median(otherViews);
+        var reachesTotalShare = totalViews > 0 &&
+                                views >= ViralOutlierTotalShareThreshold * totalViews;
+        return exceedsOtherPostsMedian || reachesTotalShare;
+    }
+
+    private static ClipsExperimentPlatformAggregate CalculatePlatformAggregate(
+        IReadOnlyList<ClipsPostPlatformData> data)
+    {
+        var views = data
+            .Where(item => item.TotalViews.HasValue)
+            .Select(item => item.TotalViews!.Value)
+            .OrderBy(value => value)
+            .ToList();
+        return new ClipsExperimentPlatformAggregate(
+            data.Select(item => item.PostId).Distinct().Count(),
+            views.Count,
+            views.Sum(value => (long)value),
+            views.Count == 0 ? null : views.Average(),
+            views.Count == 0 ? null : Median(views),
+            views.Count == 0 ? null : views[0],
+            views.Count == 0 ? null : views[^1],
+            AverageRecorded(data.Select(item => item.Retention10s)),
+            AverageRecorded(data.Select(item => item.Retention20s)),
+            AverageRecorded(data.Select(item => item.Retention30s)));
+    }
+
+    private static double? AverageRecorded(IEnumerable<double?> values)
+    {
+        var recorded = values.Where(value => value.HasValue).Select(value => value!.Value).ToList();
+        return recorded.Count == 0 ? null : recorded.Average();
+    }
+
+    private static double Median(IReadOnlyList<int> sortedValues)
+    {
+        var middle = sortedValues.Count / 2;
+        return sortedValues.Count % 2 == 1
+            ? sortedValues[middle]
+            : ((long)sortedValues[middle - 1] + sortedValues[middle]) / 2d;
+    }
 }
+
+public sealed record ClipsExperimentItemStatistics(
+    ClipsExperimentItem Experiment,
+    int PostCount,
+    IReadOnlyList<ClipsExperimentPlatformStatistics> Platforms);
+
+public sealed record ClipsExperimentPlatformStatistics(
+    ClipsExperimentPlatform Platform,
+    ClipsExperimentPlatformAggregate AllPosts,
+    IReadOnlyList<ClipsExperimentOutlier> Outliers,
+    ClipsExperimentPlatformAggregate? ExcludingOutliers);
+
+public sealed record ClipsExperimentPlatformAggregate(
+    int PostsWithData,
+    int PostsWithViews,
+    long TotalViews,
+    double? AverageViews,
+    double? MedianViews,
+    int? MinimumViews,
+    int? MaximumViews,
+    double? AverageRetention10s,
+    double? AverageRetention20s,
+    double? AverageRetention30s);
+
+public sealed record ClipsExperimentOutlier(ClipsPost Post, int Views);

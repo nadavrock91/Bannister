@@ -1368,6 +1368,31 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await DisplayAlert("Copied", "All stats and data points copied to clipboard.", "OK");
         };
 
+        var exportExperimentStats = MakeButton(
+            "Export Experiment Stats",
+            ThemeKey.InfoBackground,
+            ThemeKey.InfoText);
+        exportExperimentStats.Clicked += async (_, _) =>
+        {
+            var statistics = await _service.GetExperimentItemStatisticsAsync(
+                _auth.CurrentUsername,
+                experiment.Id);
+            if (statistics.Count == 0)
+            {
+                await DisplayAlert(
+                    "No Experiment Stats",
+                    "No experiments have posts logged to them.",
+                    "OK");
+                return;
+            }
+
+            await Clipboard.SetTextAsync(BuildExperimentStatsReport(experiment, statistics));
+            await DisplayAlert(
+                "Copied",
+                $"Experiment stats for {statistics.Count} experiment(s) copied to the clipboard.",
+                "OK");
+        };
+
         promptButtons.Children.Add(ideas);
         promptButtons.Children.Add(importIdeas);
         promptButtons.Children.Add(ranking);
@@ -1375,6 +1400,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         promptButtons.Children.Add(exportDataPoints);
         promptButtons.Children.Add(importDataPoints);
         promptButtons.Children.Add(exportAllStats);
+        promptButtons.Children.Add(exportExperimentStats);
         _content.Children.Add(promptButtons);
 
         var editPriority = MakeButton("✏️ Edit Priority Order", ThemeKey.HighlightYellow, ThemeKey.HighlightYellowText);
@@ -2171,6 +2197,126 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         if (!post.ExperimentItemId.HasValue) return null;
         return experimentItems.FirstOrDefault(item => item.Id == post.ExperimentItemId.Value);
     }
+
+    private static string BuildExperimentStatsReport(
+        ClipsExperiment container,
+        IReadOnlyList<ClipsExperimentItemStatistics> statistics)
+    {
+        var report = new StringBuilder();
+        report.AppendLine("AI CLIPS EXPERIMENT STATS");
+        report.AppendLine($"Collection: {container.Name}");
+        report.AppendLine($"Experiments with posts: {statistics.Count}");
+        report.AppendLine();
+
+        foreach (var experimentStats in statistics)
+        {
+            var item = experimentStats.Experiment;
+            report.AppendLine($"=== {item.Title} ===");
+            report.AppendLine($"Description: {(string.IsNullOrWhiteSpace(item.Description) ? "Not provided" : item.Description.Trim())}");
+            report.AppendLine($"Date range: {FormatDateRange(item)}");
+            report.AppendLine($"Status: {FormatExperimentStatus(item)}");
+            report.AppendLine($"Posts: {experimentStats.PostCount}");
+
+            if (experimentStats.Platforms.Count == 0)
+            {
+                report.AppendLine("Platform data: None recorded");
+            }
+            else
+            {
+                foreach (var platformStats in experimentStats.Platforms)
+                {
+                    report.AppendLine();
+                    report.AppendLine($"{platformStats.Platform.Name}:");
+                    AppendPlatformAggregate(report, platformStats.AllPosts, "  ");
+                    if (platformStats.Outliers.Count == 0) continue;
+
+                    report.AppendLine("  Outliers:");
+                    foreach (var outlier in platformStats.Outliers)
+                    {
+                        var postName = string.IsNullOrWhiteSpace(outlier.Post.Title)
+                            ? $"Post #{outlier.Post.Id}"
+                            : outlier.Post.Title.Trim();
+                        report.AppendLine(
+                            $"    - {postName} | {outlier.Post.PostedDate:yyyy-MM-dd} | " +
+                            $"{outlier.Views:N0} views | viral outlier");
+                    }
+
+                    report.AppendLine("  Excluding outliers:");
+                    AppendPlatformAggregate(report, platformStats.ExcludingOutliers!, "    ");
+                }
+            }
+
+            report.AppendLine();
+        }
+
+        report.AppendLine("CROSS-EXPERIMENT SUMMARY");
+        report.AppendLine("Experiment | Posts | Average views per platform excluding outliers | Average 10s retention per platform | Outliers");
+        foreach (var experimentStats in statistics)
+        {
+            var averageViews = experimentStats.Platforms.Count == 0
+                ? "-"
+                : string.Join("; ", experimentStats.Platforms.Select(platform =>
+                {
+                    var aggregate = platform.ExcludingOutliers ?? platform.AllPosts;
+                    return $"{platform.Platform.Name}: {FormatNumber(aggregate.AverageViews)}";
+                }));
+            var averageRetention = experimentStats.Platforms.Count == 0
+                ? "-"
+                : string.Join("; ", experimentStats.Platforms.Select(platform =>
+                    $"{platform.Platform.Name}: {FormatPercent(platform.AllPosts.AverageRetention10s)}"));
+            var outlierCount = experimentStats.Platforms.Sum(platform => platform.Outliers.Count);
+            var title = experimentStats.Experiment.Title.Replace("|", "/").Trim();
+            report.AppendLine(
+                $"{title} | {experimentStats.PostCount} | {averageViews} | {averageRetention} | {outlierCount}");
+        }
+
+        return report.ToString().TrimEnd();
+    }
+
+    private static void AppendPlatformAggregate(
+        StringBuilder report,
+        ClipsExperimentPlatformAggregate aggregate,
+        string indent)
+    {
+        report.AppendLine($"{indent}Posts with data: {aggregate.PostsWithData}");
+        if (aggregate.PostsWithViews == 0)
+        {
+            report.AppendLine($"{indent}Views: Not recorded");
+        }
+        else
+        {
+            report.AppendLine(
+                $"{indent}Views ({aggregate.PostsWithViews} posts): total {aggregate.TotalViews:N0}; " +
+                $"average {FormatNumber(aggregate.AverageViews)}; median {FormatNumber(aggregate.MedianViews)}; " +
+                $"min {aggregate.MinimumViews:N0}; max {aggregate.MaximumViews:N0}");
+        }
+
+        report.AppendLine(
+            $"{indent}Average retention: 10s {FormatPercent(aggregate.AverageRetention10s)}; " +
+            $"20s {FormatPercent(aggregate.AverageRetention20s)}; " +
+            $"30s {FormatPercent(aggregate.AverageRetention30s)}");
+    }
+
+    private static string FormatExperimentStatus(ClipsExperimentItem item)
+    {
+        var today = DateTime.Today;
+        if (item.IsRun || (item.EndDate.HasValue && item.EndDate.Value.Date < today))
+            return "Completed";
+        if (item.StartDate.HasValue && item.EndDate.HasValue &&
+            item.StartDate.Value.Date <= today && item.EndDate.Value.Date >= today)
+            return "Currently running";
+        if (item.IsQueued)
+            return "Queued";
+        if (item.StartDate.HasValue && item.StartDate.Value.Date > today)
+            return "Scheduled";
+        return "Not yet run";
+    }
+
+    private static string FormatNumber(double? value) =>
+        value.HasValue ? value.Value.ToString("N2").TrimEnd('0').TrimEnd('.') : "-";
+
+    private static string FormatPercent(double? value) =>
+        value.HasValue ? $"{value.Value:0.##}%" : "-";
 
     private static string FormatDateRange(ClipsExperimentItem item)
     {
