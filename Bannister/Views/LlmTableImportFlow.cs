@@ -185,36 +185,82 @@ public static class LlmTableImportFlow
         LlmTableImportRequest<T> request,
         IReadOnlyList<T> rows)
     {
+        const int pageSize = 50;
         var completion = new TaskCompletionSource<IReadOnlyList<T>?>();
         var host = EnsureOverlayHost(page);
         var overlay = (new Grid()).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
-        var choices = new List<(T Row, CheckBox Check)>();
+        var selected = Enumerable.Repeat(true, rows.Count).ToArray();
+        int pageIndex = 0;
+        int pageCount = Math.Max(1, (int)Math.Ceiling(rows.Count / (double)pageSize));
         var list = new VerticalStackLayout { Spacing = 6 };
+        var pageLabel = (new Label { VerticalOptions = LayoutOptions.Center })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var checkedLabel = (new Label { VerticalOptions = LayoutOptions.Center })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
 
-        foreach (var row in rows)
+        var previous = (new Button { Text = "Previous", CornerRadius = 6, FontSize = 11 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.DisabledButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var next = (new Button { Text = "Next", CornerRadius = 6, FontSize = 11 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var checkAll = (new Button { Text = "Check all", CornerRadius = 6, FontSize = 11 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var uncheckAll = (new Button { Text = "Uncheck all", CornerRadius = 6, FontSize = 11 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.DisabledButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+
+        void UpdateCounts()
         {
-            var check = new CheckBox { IsChecked = true, VerticalOptions = LayoutOptions.Start };
-            choices.Add((row, check));
-            var text = new VerticalStackLayout { Spacing = 2 };
-            text.Children.Add((new Label
-            {
-                Text = request.ReviewPrimaryText(row),
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
-            string secondary = request.ReviewSecondaryText?.Invoke(row) ?? "";
-            if (!string.IsNullOrWhiteSpace(secondary))
-                text.Children.Add((new Label { Text = secondary, FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
-                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-
-            list.Children.Add((new Frame
-            {
-                Padding = 8,
-                CornerRadius = 6,
-                Content = new HorizontalStackLayout { Spacing = 8, Children = { check, text } }
-            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface)
-              .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator));
+            pageLabel.Text = $"Page {pageIndex + 1} of {pageCount}";
+            checkedLabel.Text = $"{selected.Count(value => value)} of {rows.Count} checked";
+            previous.IsEnabled = pageIndex > 0;
+            next.IsEnabled = pageIndex + 1 < pageCount;
         }
+
+        void BuildPage()
+        {
+            list.Children.Clear();
+            int start = pageIndex * pageSize;
+            int end = Math.Min(start + pageSize, rows.Count);
+            for (int index = start; index < end; index++)
+            {
+                int capturedIndex = index;
+                T row = rows[index];
+                var check = new CheckBox { IsChecked = selected[index], VerticalOptions = LayoutOptions.Start };
+                check.CheckedChanged += (_, args) =>
+                {
+                    selected[capturedIndex] = args.Value;
+                    UpdateCounts();
+                };
+                var text = new VerticalStackLayout { Spacing = 2 };
+                text.Children.Add((new Label
+                {
+                    Text = request.ReviewPrimaryText(row),
+                    FontAttributes = FontAttributes.Bold,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                string secondary = request.ReviewSecondaryText?.Invoke(row) ?? "";
+                if (!string.IsNullOrWhiteSpace(secondary))
+                    text.Children.Add((new Label { Text = secondary, FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
+                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+
+                list.Children.Add((new Frame
+                {
+                    Padding = 8,
+                    CornerRadius = 6,
+                    Content = new HorizontalStackLayout { Spacing = 8, Children = { check, text } }
+                }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface)
+                  .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator));
+            }
+            UpdateCounts();
+        }
+
+        previous.Clicked += (_, _) => { if (pageIndex > 0) { pageIndex--; BuildPage(); } };
+        next.Clicked += (_, _) => { if (pageIndex + 1 < pageCount) { pageIndex++; BuildPage(); } };
+        checkAll.Clicked += (_, _) => { Array.Fill(selected, true); BuildPage(); };
+        uncheckAll.Clicked += (_, _) => { Array.Fill(selected, false); BuildPage(); };
 
         var apply = (new Button { Text = request.ApplyButtonText, CornerRadius = 8 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
@@ -228,7 +274,7 @@ public static class LlmTableImportFlow
             host.Children.Remove(overlay);
             completion.TrySetResult(result);
         }
-        apply.Clicked += (_, _) => Finish(choices.Where(choice => choice.Check.IsChecked).Select(choice => choice.Row).ToList());
+        apply.Clicked += (_, _) => Finish(rows.Where((_, index) => selected[index]).ToList());
         cancel.Clicked += (_, _) => Finish(null);
 
         var card = (new Frame
@@ -249,7 +295,19 @@ public static class LlmTableImportFlow
                         .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                     (new Label { Text = "Untick any rows you do not want to save.", FontSize = 12 })
                         .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                    new FlexLayout
+                    {
+                        Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                        AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+                        Children = { checkAll, uncheckAll, checkedLabel }
+                    },
                     new ScrollView { MaximumHeightRequest = 500, Content = list },
+                    new FlexLayout
+                    {
+                        Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                        AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+                        Children = { previous, pageLabel, next }
+                    },
                     new HorizontalStackLayout
                     {
                         Spacing = 8,
@@ -260,6 +318,7 @@ public static class LlmTableImportFlow
             }
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
           .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator);
+        BuildPage();
         overlay.Children.Add(card);
         host.Children.Add(overlay);
         return await completion.Task;

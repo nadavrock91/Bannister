@@ -25,6 +25,7 @@ public sealed class TaskMetricService(DatabaseService database)
         {
             await connection.CreateTableAsync<TaskPriorityMetric>();
             await connection.CreateTableAsync<TaskMetricEstimate>();
+            await connection.CreateTableAsync<TaskMetricDataPoint>();
             await connection.ExecuteAsync(
                 "CREATE UNIQUE INDEX IF NOT EXISTS IX_task_metric_estimate_task_metric " +
                 "ON task_metric_estimates(TaskId, MetricId)");
@@ -73,8 +74,43 @@ public sealed class TaskMetricService(DatabaseService database)
         await connection.RunInTransactionAsync(db =>
         {
             db.Execute("DELETE FROM task_metric_estimates WHERE MetricId = ?", metric.Id);
+            db.Execute("DELETE FROM task_metric_data_points WHERE MetricId = ?", metric.Id);
             db.Delete(metric);
         });
+    }
+
+    public async Task<List<TaskMetricDataPoint>> GetDataPointsAsync(string username, int metricId)
+    {
+        var connection = await ConnectionAsync();
+        var points = await connection.Table<TaskMetricDataPoint>()
+            .Where(point => point.Username == username && point.MetricId == metricId)
+            .ToListAsync();
+        return points
+            .OrderByDescending(point => point.Date)
+            .ThenByDescending(point => point.UpdatedAt)
+            .ToList();
+    }
+
+    public async Task SaveDataPointAsync(TaskMetricDataPoint point)
+    {
+        var connection = await ConnectionAsync();
+        point.Date = point.Date.Date;
+        point.UpdatedAt = DateTime.UtcNow;
+        if (point.Id == 0)
+        {
+            point.CreatedAt = point.UpdatedAt;
+            await connection.InsertAsync(point);
+        }
+        else
+        {
+            await connection.UpdateAsync(point);
+        }
+    }
+
+    public async Task DeleteDataPointAsync(int dataPointId)
+    {
+        var connection = await ConnectionAsync();
+        await connection.DeleteAsync<TaskMetricDataPoint>(dataPointId);
     }
 
     public static IReadOnlyList<string> GetCategories(TaskPriorityMetric metric)

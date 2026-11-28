@@ -49,6 +49,26 @@ public sealed class TaskMetricEstimate
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 
+[Table("task_metric_data_points")]
+public sealed class TaskMetricDataPoint
+{
+    [PrimaryKey, AutoIncrement]
+    public int Id { get; set; }
+
+    [Indexed]
+    public string Username { get; set; } = "";
+
+    [Indexed]
+    public int MetricId { get; set; }
+
+    public DateTime Date { get; set; } = DateTime.Today;
+    public string Type { get; set; } = TaskMetricDataPointType.Measurement;
+    public double? NumericValue { get; set; }
+    public string Text { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
 public static class TaskMetricDirection
 {
     public const string Higher = "higher";
@@ -65,4 +85,10 @@ public static class TaskMetricEstimateSource
 {
     public const string Manual = "manual";
     public const string Llm = "llm";
+}
+
+public static class TaskMetricDataPointType
+{
+    public const string Measurement = "Measurement";
+    public const string Practice = "Practice";
 }

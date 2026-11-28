@@ -141,6 +141,9 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
         {
             var edit = CreateButton("Edit", ThemeKey.InfoButtonBackground);
             edit.Clicked += (_, _) => Edit(metric);
+            var dataPoints = CreateButton("Data points", ThemeKey.InfoButtonBackground);
+            dataPoints.Clicked += async (_, _) => await Navigation.PushAsync(
+                new TaskMetricDataPointsPage(_username, metric, _metrics));
             var delete = CreateButton("Delete", ThemeKey.ErrorButtonBackground);
             delete.Clicked += async (_, _) => await DeleteAsync(metric);
             string direction = metric.Direction == TaskMetricDirection.Lower ? "lower is better" : "higher is better";
@@ -158,7 +161,7 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
                         CardLabel(metric.Name + (metric.IsActive ? "" : " (inactive)"), 15, true),
                         CardLabel($"{metric.Unit} · {direction} · {formula}", 11),
                         CardLabel(string.IsNullOrWhiteSpace(categories) ? "No categories" : categories, 11),
-                        new HorizontalStackLayout { Spacing = 6, Children = { edit, delete } }
+                        new HorizontalStackLayout { Spacing = 6, Children = { dataPoints, edit, delete } }
                     }
                 }
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
@@ -232,7 +235,7 @@ public sealed class TaskMetricManagementPage : ModeThemedPage
     {
         bool confirm = await DisplayAlert(
             "Delete metric?",
-            $"Delete '{metric.Name}' and all of its task estimates?",
+            $"Delete '{metric.Name}', its data points, and all of its task estimates?",
             "Delete",
             "Cancel");
         if (!confirm) return;

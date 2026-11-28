@@ -66,6 +66,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private string _selectedCategory = "All";
     private bool _showingCompleted = false;
     private bool _topCandidatesExpanded = false;
+    private bool _topCandidatesSortByMetric;
     private TaskItem? _selectedTask = null;
     private List<TaskItem> _currentTasks = new();
     private string _searchText = "";
@@ -359,6 +360,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             Preferences.Default.Set(MetricPreferenceKey(), _activeMetric?.Id ?? 0);
             _estimateWithLlmBtn.IsEnabled = _activeMetric != null;
             await RefreshTasksAsync();
+            await RefreshChallengeWidgetAsync(processWeekEnd: false);
             if (_selectedTask != null) ShowDetail(_selectedTask);
         };
 
@@ -1269,6 +1271,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                 Normalize(_metricReasonEditor.Text),
                 TaskMetricEstimateSource.Manual));
         await RefreshTasksAsync();
+        await RefreshChallengeWidgetAsync(processWeekEnd: false);
         ShowDetail(_selectedTask);
     }
 
@@ -1279,6 +1282,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         if (!confirm) return;
         await _taskMetrics.DeleteEstimateAsync(estimate.Id);
         await RefreshTasksAsync();
+        await RefreshChallengeWidgetAsync(processWeekEnd: false);
         ShowDetail(_selectedTask);
     }
 
@@ -1517,9 +1521,39 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             .Where(t => t.IsTopCandidate &&
                    string.Equals(t.Category, challenge.FocusCategory, StringComparison.OrdinalIgnoreCase) &&
                    !committedTaskIds.Contains(t.Id))
-            .OrderByDescending(t => t.Priority)
-            .ThenBy(t => t.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        var candidateEstimates = _activeMetric == null
+            ? new Dictionary<int, TaskMetricEstimate>()
+            : await _taskMetrics.GetEstimatesAsync(
+                _auth.CurrentUsername,
+                _activeMetric.Id,
+                topCandidates.Select(task => task.Id));
+
+        if (_topCandidatesSortByMetric && _activeMetric != null)
+        {
+            topCandidates = topCandidates
+                .Select(task => new
+                {
+                    Task = task,
+                    Score = TaskMetricService.AppliesTo(_activeMetric, task) &&
+                            candidateEstimates.TryGetValue(task.Id, out var estimate)
+                        ? _metricScoring.Calculate(_activeMetric, estimate)
+                        : null
+                })
+                .OrderByDescending(item => item.Score.HasValue)
+                .ThenByDescending(item => item.Score)
+                .ThenBy(item => item.Task.Title, StringComparer.OrdinalIgnoreCase)
+                .Select(item => item.Task)
+                .ToList();
+        }
+        else
+        {
+            topCandidates = topCandidates
+                .OrderByDescending(task => task.Priority)
+                .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
 
         if (topCandidates.Count > 0)
         {
@@ -1541,7 +1575,27 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             };
             headerLabel.GestureRecognizers.Add(headerTap);
 
-            _topCandidatesList.Children.Add(headerLabel);
+            var sortMetric = (new Button
+            {
+                Text = _topCandidatesSortByMetric ? "Sort: Metric Priority" : "Sort: Priority",
+                FontSize = 9,
+                CornerRadius = 4,
+                HeightRequest = 26,
+                Padding = new Thickness(7, 0),
+                IsVisible = _activeMetric != null
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+              .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            sortMetric.Clicked += async (_, _) =>
+            {
+                _topCandidatesSortByMetric = !_topCandidatesSortByMetric;
+                await RefreshChallengeWidgetAsync(processWeekEnd: false);
+            };
+
+            _topCandidatesList.Children.Add(new HorizontalStackLayout
+            {
+                Spacing = 8,
+                Children = { headerLabel, sortMetric }
+            });
 
             if (_topCandidatesExpanded)
             {
@@ -1557,6 +1611,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                         Padding = new Thickness(4, 2)
                     }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningBackground);
 
+                    var taskText = new VerticalStackLayout { Spacing = 1 };
                     var lbl = (new Label
                     {
                         Text = task.Priority > 0
@@ -1566,8 +1621,23 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                         VerticalOptions = LayoutOptions.Center,
                         LineBreakMode = LineBreakMode.WordWrap
                     }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3);
-                    Grid.SetColumn(lbl, 0);
-                    row.Children.Add(lbl);
+                    taskText.Children.Add(lbl);
+                    string metricText = "";
+                    if (_activeMetric != null &&
+                        TaskMetricService.AppliesTo(_activeMetric, task) &&
+                        candidateEstimates.TryGetValue(task.Id, out var estimate))
+                    {
+                        double? score = _metricScoring.Calculate(_activeMetric, estimate);
+                        metricText = $"Impact {estimate.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {_activeMetric.Unit} | Odds {(estimate.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}% | Metric Priority {FormatMetricScore(score)}";
+                    }
+                    taskText.Children.Add((new Label
+                    {
+                        Text = metricText,
+                        FontSize = 9,
+                        LineBreakMode = LineBreakMode.WordWrap
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
+                    Grid.SetColumn(taskText, 0);
+                    row.Children.Add(taskText);
 
                     var actionsStack = new HorizontalStackLayout { Spacing = 0 };
 
@@ -2081,26 +2151,31 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         }
 
         var metric = _activeMetric;
-        var tasks = (await _tasks.GetActiveTasksAsync(_auth.CurrentUsername))
+        var eligibleTasks = (await _tasks.GetActiveTasksAsync(_auth.CurrentUsername))
             .Where(task => TaskMetricService.AppliesTo(metric, task))
+            .OrderBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (tasks.Count == 0)
+        if (eligibleTasks.Count == 0)
         {
             await DisplayAlert("No tasks", "There are no active tasks in this metric's categories.", "OK");
             return;
         }
 
+        var tasks = await ChooseMetricEstimateScopeAsync(metric, eligibleTasks);
+        if (tasks == null || tasks.Count == 0) return;
+
         var existing = await _taskMetrics.GetEstimatesAsync(
             _auth.CurrentUsername,
             metric.Id,
             tasks.Select(task => task.Id));
+        var dataPoints = await _taskMetrics.GetDataPointsAsync(_auth.CurrentUsername, metric.Id);
         var taskLookup = tasks.ToDictionary(task => task.Id);
         var seen = new HashSet<int>();
 
         string BuildPrompt(string context)
         {
             var prompt = new System.Text.StringBuilder();
-            prompt.AppendLine("Estimate how each task will affect the following metric.");
+            prompt.AppendLine("Estimate how each task will affect the following metric. Base the estimates on the metric data points and the supplied context.");
             prompt.AppendLine();
             prompt.AppendLine($"METRIC: {metric.Name}");
             prompt.AppendLine($"UNIT: {metric.Unit}");
@@ -2108,10 +2183,12 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             prompt.AppendLine($"DESCRIPTION: {metric.Description}");
             prompt.AppendLine($"EFFORT UNIT: {(string.IsNullOrWhiteSpace(metric.EffortUnit) ? "unspecified" : metric.EffortUnit)}");
             prompt.AppendLine();
+            AppendMetricDataPoints(prompt, "MEASUREMENTS", TaskMetricDataPointType.Measurement, dataPoints, metric.Unit);
+            AppendMetricDataPoints(prompt, "PRACTICES", TaskMetricDataPointType.Practice, dataPoints, metric.Unit);
             prompt.AppendLine("CONTEXT:");
             prompt.AppendLine(string.IsNullOrWhiteSpace(context) ? "(none supplied)" : context);
             prompt.AppendLine();
-            prompt.AppendLine("ACTIVE TASKS:");
+            prompt.AppendLine("TASKS IN SCOPE:");
             foreach (var task in tasks)
             {
                 string notes = string.IsNullOrWhiteSpace(task.Notes) ? "" : $" | Notes: {task.Notes.Trim()}";
@@ -2121,10 +2198,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                 prompt.AppendLine($"- ID:{task.Id} | {task.Title}{notes}{estimate}");
             }
             prompt.AppendLine();
-            prompt.AppendLine("Return exactly one row per task in this format, with no markdown table:");
+            prompt.AppendLine("Use the data points and context as evidence. Return exactly one row per task and nothing else, in this format:");
             prompt.AppendLine("ID|IMPACT|SUCCESS_PERCENT|EFFORT|REASON");
             prompt.AppendLine("EFFORT may be empty. IMPACT is the signed change in the metric's unit.");
-            prompt.AppendLine("Do not add, remove, duplicate, or change IDs. Use numbers only for IMPACT, SUCCESS_PERCENT and EFFORT.");
+            prompt.AppendLine("Do not add, remove, duplicate, or change IDs. Use numbers only for IMPACT, SUCCESS_PERCENT and EFFORT. Do not use markdown or add commentary.");
             return prompt.ToString();
         }
 
@@ -2134,36 +2211,45 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             ContextInstructions = "Add any background the LLM should use, such as recent results, baselines, constraints or pasted statistics.",
             ContextPlaceholder = "Paste recent stats or other context here...",
             BuildPrompt = BuildPrompt,
-            CopiedMessage = $"Copied an estimate prompt for {tasks.Count} active task(s). Paste it into your LLM, then return here with the response.",
+            CopiedMessage = $"Copied an estimate prompt for {tasks.Count} task(s) in the selected scope. Paste it into your LLM, then return here with the response.",
             PasteTitle = "Paste metric estimates",
             PasteInstructions = "Expected format: ID|IMPACT|SUCCESS_PERCENT|EFFORT|REASON. The entire response is validated before review.",
-            Parse = text => LlmTableImportFlow.ParsePipeRows<MetricLlmRow>(text, (parts, lineNumber) =>
+            Parse = text =>
             {
-                string idText = parts[0].Trim();
-                if (idText.Equals("ID", StringComparison.OrdinalIgnoreCase)) return new(false);
-                if (!int.TryParse(idText, out int taskId))
-                    return new(true, Error: $"Line {lineNumber}: '{idText}' is not a valid task ID.");
-                if (parts.Length != 5)
-                    return new(true, Error: $"Line {lineNumber}: task {taskId} must have exactly five fields.");
-                if (!taskLookup.TryGetValue(taskId, out var task))
-                    return new(true, Error: $"Line {lineNumber}: task ID {taskId} is unknown or outside this metric's categories.");
-                if (!seen.Add(taskId))
-                    return new(true, Error: $"Line {lineNumber}: task ID {taskId} appears more than once.");
-                if (!TryNumber(parts[1].Trim(), out double impact) || !double.IsFinite(impact))
-                    return new(true, Error: $"Line {lineNumber}: task {taskId} has an invalid impact.");
-                if (!TryNumber(parts[2].Trim(), out double success) || !double.IsFinite(success) || success < 0 || success > 100)
-                    return new(true, Error: $"Line {lineNumber}: task {taskId} success must be from 0 to 100.");
-
-                double? effort = null;
-                string effortText = parts[3].Trim();
-                if (effortText.Length > 0)
+                seen.Clear();
+                var parsed = LlmTableImportFlow.ParsePipeRows<MetricLlmRow>(text, (parts, lineNumber) =>
                 {
-                    if (!TryNumber(effortText, out double parsedEffort) || !double.IsFinite(parsedEffort) || parsedEffort <= 0)
-                        return new(true, Error: $"Line {lineNumber}: task {taskId} effort must be positive or empty.");
-                    effort = parsedEffort;
-                }
-                return new(true, new MetricLlmRow(taskId, task.Title, impact, success, effort, parts[4].Trim()));
-            }),
+                    string idText = parts[0].Trim();
+                    if (idText.Equals("ID", StringComparison.OrdinalIgnoreCase)) return new(false);
+                    if (!int.TryParse(idText, out int taskId))
+                        return new(true, Error: $"Line {lineNumber}: '{idText}' is not a valid task ID.");
+                    if (parts.Length != 5)
+                        return new(true, Error: $"Line {lineNumber}: task {taskId} must have exactly five fields.");
+                    if (!taskLookup.TryGetValue(taskId, out var task))
+                        return new(true, Error: $"Line {lineNumber}: task ID {taskId} is unknown or outside the selected scope.");
+                    if (!seen.Add(taskId))
+                        return new(true, Error: $"Line {lineNumber}: task ID {taskId} appears more than once.");
+                    if (!TryNumber(parts[1].Trim(), out double impact) || !double.IsFinite(impact))
+                        return new(true, Error: $"Line {lineNumber}: task {taskId} has an invalid impact.");
+                    if (!TryNumber(parts[2].Trim(), out double success) || !double.IsFinite(success) || success < 0 || success > 100)
+                        return new(true, Error: $"Line {lineNumber}: task {taskId} success must be from 0 to 100.");
+
+                    double? effort = null;
+                    string effortText = parts[3].Trim();
+                    if (effortText.Length > 0)
+                    {
+                        if (!TryNumber(effortText, out double parsedEffort) || !double.IsFinite(parsedEffort) || parsedEffort <= 0)
+                            return new(true, Error: $"Line {lineNumber}: task {taskId} effort must be positive or empty.");
+                        effort = parsedEffort;
+                    }
+                    return new(true, new MetricLlmRow(taskId, task.Title, impact, success, effort, parts[4].Trim()));
+                });
+                var errors = parsed.Errors.ToList();
+                var missing = taskLookup.Keys.Except(parsed.Rows.Select(row => row.TaskId)).ToList();
+                if (missing.Count > 0)
+                    errors.Add($"The response omitted {missing.Count} task ID(s): {string.Join(", ", missing.Take(20))}{(missing.Count > 20 ? ", ..." : "")}.");
+                return new LlmTableParseResult<MetricLlmRow>(parsed.Rows, errors);
+            },
             ShowReview = true,
             ReviewTitle = $"Review {metric.Name} estimates",
             ReviewPrimaryText = row => $"{row.Title} — score {FormatMetricScore(_metricScoring.Calculate(metric, new TaskMetricEstimate
@@ -2172,7 +2258,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                 SuccessProbability = row.SuccessPercent / 100d,
                 EstimatedEffort = row.Effort
             }))}",
-            ReviewSecondaryText = row => $"Impact {row.Impact:0.####} {metric.Unit}; success {row.SuccessPercent:0.##}%; effort {(row.Effort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "blank")}\n{row.Reason}",
+            ReviewSecondaryText = row => BuildMetricReviewText(metric, row, existing),
             ApplyButtonText = "Save checked estimates",
             ApplyAsync = async rows =>
             {
@@ -2188,9 +2274,162 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                         TaskMetricEstimateSource.Llm)).ToList());
                 await DisplayAlert("Estimates saved", $"Saved {rows.Count} estimate(s) for {metric.Name}.", "OK");
                 await RefreshTasksAsync();
+                await RefreshChallengeWidgetAsync(processWeekEnd: false);
                 if (_selectedTask != null) ShowDetail(_selectedTask);
             }
         });
+    }
+
+    private static void AppendMetricDataPoints(
+        System.Text.StringBuilder prompt,
+        string heading,
+        string type,
+        IReadOnlyList<TaskMetricDataPoint> dataPoints,
+        string unit)
+    {
+        prompt.AppendLine($"DATA POINTS - {heading} (newest first):");
+        var matching = dataPoints.Where(point => point.Type == type).ToList();
+        if (matching.Count == 0)
+        {
+            prompt.AppendLine("(none)");
+        }
+        else
+        {
+            foreach (var point in matching)
+            {
+                string value = point.NumericValue.HasValue
+                    ? $" | Value: {point.NumericValue.Value.ToString("0.####", CultureInfo.InvariantCulture)} {unit}"
+                    : "";
+                string text = point.Text.ReplaceLineEndings(" ").Trim();
+                prompt.AppendLine($"- {point.Date:yyyy-MM-dd}{value} | {text}");
+            }
+        }
+        prompt.AppendLine();
+    }
+
+    private static string BuildMetricReviewText(
+        TaskPriorityMetric metric,
+        MetricLlmRow row,
+        IReadOnlyDictionary<int, TaskMetricEstimate> existing)
+    {
+        string effort = row.Effort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "blank";
+        string text = $"NEW: impact {row.Impact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit}; odds {row.SuccessPercent.ToString("0.##", CultureInfo.InvariantCulture)}%; effort {effort}\nNEW REASON: {row.Reason}";
+        if (!existing.TryGetValue(row.TaskId, out var current)) return text;
+
+        string currentEffort = current.EstimatedEffort?.ToString("0.####", CultureInfo.InvariantCulture) ?? "blank";
+        return text + $"\nWILL OVERRIDE CURRENT: impact {current.EstimatedImpact.ToString("0.####", CultureInfo.InvariantCulture)} {metric.Unit}; odds {(current.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}%; effort {currentEffort}\nCURRENT REASON: {current.Reason}";
+    }
+
+    private async Task<List<TaskItem>?> ChooseMetricEstimateScopeAsync(
+        TaskPriorityMetric metric,
+        List<TaskItem> eligibleTasks)
+    {
+        var categories = TaskMetricService.GetCategories(metric);
+        var options = new List<string> { "One specific task" };
+        options.AddRange(categories.Select(category => $"Category: {category}"));
+        options.Add("All tasks in metric categories");
+        string? choice = await DisplayActionSheet("Estimate scope", "Cancel", null, options.ToArray());
+        if (string.IsNullOrWhiteSpace(choice) || choice == "Cancel") return null;
+        if (choice == "One specific task")
+        {
+            var selected = await ShowMetricTaskPickerAsync(eligibleTasks);
+            return selected == null ? null : [selected];
+        }
+        if (choice == "All tasks in metric categories") return eligibleTasks;
+
+        const string prefix = "Category: ";
+        if (!choice.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        string category = choice[prefix.Length..];
+        return eligibleTasks
+            .Where(task => string.Equals(task.Category, category, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    private async Task<TaskItem?> ShowMetricTaskPickerAsync(IReadOnlyList<TaskItem> tasks)
+    {
+        var completion = new TaskCompletionSource<TaskItem?>();
+        var host = EnsureOverlayHost();
+        var overlay = (new Grid()).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
+        var list = new VerticalStackLayout { Spacing = 5 };
+        var search = (new Entry { Placeholder = "Search title, notes or category..." })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
+
+        void Finish(TaskItem? result)
+        {
+            host.Children.Remove(overlay);
+            completion.TrySetResult(result);
+        }
+
+        void Rebuild(string searchText)
+        {
+            list.Children.Clear();
+            string query = searchText.ReplaceLineEndings("\n").Trim();
+            var filtered = tasks.Where(task => query.Length == 0 ||
+                task.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (task.Notes ?? "").Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                task.Category.Contains(query, StringComparison.OrdinalIgnoreCase));
+            foreach (var task in filtered)
+            {
+                var button = (new Button
+                {
+                    Text = $"{task.Title} ({task.Category})",
+                    HorizontalOptions = LayoutOptions.Fill,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface)
+                  .ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
+                button.Clicked += (_, _) => Finish(task);
+                list.Children.Add(button);
+            }
+            if (list.Children.Count == 0)
+                list.Children.Add((new Label { Text = "No matching tasks." })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        }
+
+        search.TextChanged += (_, args) => Rebuild(args.NewTextValue ?? "");
+        var cancel = (new Button { Text = "Cancel", CornerRadius = 8 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.DisabledButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        cancel.Clicked += (_, _) => Finish(null);
+        var card = (new Frame
+        {
+            CornerRadius = 12,
+            Padding = 20,
+            MaximumWidthRequest = 700,
+            MaximumHeightRequest = 700,
+            HorizontalOptions = LayoutOptions.Fill,
+            VerticalOptions = LayoutOptions.Center,
+            Margin = new Thickness(20),
+            Content = new VerticalStackLayout
+            {
+                Spacing = 10,
+                Children =
+                {
+                    (new Label { Text = "Choose one task", FontSize = 18, FontAttributes = FontAttributes.Bold })
+                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                    search,
+                    new ScrollView { MaximumHeightRequest = 500, Content = list },
+                    cancel
+                }
+            }
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+          .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
+        Rebuild("");
+        overlay.Children.Add(card);
+        host.Children.Add(overlay);
+        return await completion.Task;
+    }
+
+    private Grid EnsureOverlayHost()
+    {
+        if (Content is Grid grid) return grid;
+        var existing = Content;
+        var host = new Grid();
+        Content = null;
+        if (existing != null) host.Children.Add(existing);
+        Content = host;
+        return host;
     }
 
     private async Task ConsultLlmForPrioritizationAsync()
@@ -2271,7 +2510,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             CopiedMessage = $"Exported {allFocusTasks.Count} tasks from {challenge.FocusCategory}.\n\nPaste into Claude/ChatGPT, then copy the response and come back to apply priorities.",
             PasteTitle = "Paste LLM Prioritization Result",
             PasteInstructions = "Paste the full response. Bannister will parse the PRIORITY TABLE and update task priorities.",
-            PasteAcceptText = "Apply Priorities",
+            PasteAcceptText = "Review Priorities",
             NoRowsMessage = "Could not find any lines matching the expected format:\nID|PRIORITY|PICK_THIS_WEEK|REASON\n\nMake sure the LLM included the PRIORITY TABLE.",
             Parse = text => LlmTableImportFlow.ParsePipeRows<PriorityLlmRow>(text, (parts, _) =>
             {
@@ -2284,8 +2523,11 @@ public class TasksPage : Bannister.Views.ModeThemedPage
                 string reason = parts.Length > 3 ? parts[3].Trim() : "";
                 return new(true, new PriorityLlmRow(taskId, task.Title, priority, pick, reason));
             }),
-            ShowReview = false,
+            ShowReview = true,
+            ReviewTitle = "Review task priorities",
             ReviewPrimaryText = row => row.Title,
+            ReviewSecondaryText = row => $"Priority {row.Priority}; pick this week: {(row.PickThisWeek ? "YES" : "NO")}\n{row.Reason}",
+            ApplyButtonText = "Apply checked priorities",
             ApplyAsync = ApplyPrioritizationRowsAsync
         });
     }

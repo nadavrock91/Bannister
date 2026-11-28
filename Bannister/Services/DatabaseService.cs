@@ -507,6 +507,7 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<CompanionInterview>();
             await _db!.CreateTableAsync<TaskPriorityMetric>();
             await _db!.CreateTableAsync<TaskMetricEstimate>();
+            await _db!.CreateTableAsync<TaskMetricDataPoint>();
             await _db!.CreateTableAsync<AppSetting>();
             await _db!.CreateTableAsync<ThemePaletteHistory>();
             await _db!.CreateTableAsync<ThemeTemplate>();
