@@ -24,6 +24,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private readonly HashSet<string> _expandedExperimentSections = new();
     private readonly HashSet<int> _selectedPostIds = new();
     private Button? _assignSelectedPostsButton;
+    private VerticalStackLayout? _experimentSummaryContainer;
     private bool _postSelectionMode;
     private string _activeTab = "Posts";
     private bool _busy;
@@ -107,6 +108,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var experiment = await _service.GetActiveExperimentAsync();
         _platforms = experiment != null ? await _service.GetPlatformsAsync(experiment.Id) : new();
         _content.Children.Clear();
+        _experimentSummaryContainer = null;
 
         if (experiment == null)
         {
@@ -142,6 +144,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 .GroupBy(data => data.PostId)
                 .ToDictionary(group => group.Key, group => group.ToList());
             BuildActiveItemBanner(activeItem);
+            var experimentStatistics = await _service.GetExperimentItemStatisticsAsync(
+                _auth.CurrentUsername,
+                experiment.Id);
+            BuildExperimentSummaryTable(postsTabExperimentItems, experimentStatistics);
             BuildNewPostSection(experiment, postsTabExperimentItems);
             BuildPostsSection(
                 experiment,
@@ -195,6 +201,175 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .ThenByDescending(item => item.CreatedDate)
             .ToList();
     }
+
+    private void BuildExperimentSummaryTable(
+        IReadOnlyList<ClipsExperimentItem> experimentItems,
+        IReadOnlyList<ClipsExperimentItemStatistics> statistics,
+        VerticalStackLayout? existingContainer = null)
+    {
+        var container = existingContainer ?? new VerticalStackLayout { Spacing = 4 };
+        container.Children.Clear();
+        if (existingContainer == null)
+        {
+            _experimentSummaryContainer = container;
+            _content.Children.Add(container);
+        }
+        container.Children.Add((new Label
+        {
+            Text = "Experiment Summary",
+            FontSize = 16,
+            FontAttributes = FontAttributes.Bold,
+            Margin = new Thickness(0, 12, 0, 4)
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+
+        var visibleIds = experimentItems.Select(item => item.Id).ToHashSet();
+        var statisticsByExperiment = statistics
+            .Where(item => visibleIds.Contains(item.Experiment.Id))
+            .ToDictionary(item => item.Experiment.Id);
+        var platforms = statisticsByExperiment.Values
+            .SelectMany(item => item.Platforms)
+            .Select(item => item.Platform)
+            .GroupBy(platform => platform.Id)
+            .Select(group => group.First())
+            .OrderBy(platform => platform.SortOrder)
+            .ThenBy(platform => platform.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var summaryRows = experimentItems
+            .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
+            .ThenByDescending(item => item.StartDate ?? item.EndDate)
+            .ThenByDescending(item => item.CreatedDate)
+            .Select(item =>
+            {
+                statisticsByExperiment.TryGetValue(item.Id, out var itemStatistics);
+                var platformStats = itemStatistics?.Platforms
+                    .ToDictionary(platform => platform.Platform.Id)
+                    ?? new Dictionary<int, ClipsExperimentPlatformStatistics>();
+                var platformsWithViews = platformStats.Values
+                    .Where(platform => platform.AllPosts.PostsWithViews > 0)
+                    .ToList();
+                long? totalViews = platformsWithViews.Count == 0
+                    ? null
+                    : platformsWithViews.Sum(platform => platform.AllPosts.TotalViews);
+                double? averageViews = totalViews.HasValue && itemStatistics?.PostCount > 0
+                    ? totalViews.Value / (double)itemStatistics.PostCount
+                    : null;
+                var retentionValues = platformStats.Values
+                    .Where(platform => platform.AllPosts.AverageRetention10s.HasValue)
+                    .Select(platform => platform.AllPosts.AverageRetention10s!.Value)
+                    .ToList();
+                return new ExperimentSummaryRow(
+                    item,
+                    itemStatistics?.PostCount ?? 0,
+                    totalViews,
+                    averageViews,
+                    retentionValues.Count == 0 ? null : retentionValues.Average(),
+                    platformStats,
+                    platformStats.Values.Any(platform => platform.Outliers.Count > 0));
+            })
+            .ToList();
+
+        var headers = new List<string>
+        {
+            "Experiment",
+            "Dates",
+            "Posts",
+            "Total views",
+            "Avg views per post",
+            "Avg 10s retention"
+        };
+        foreach (var platform in platforms)
+        {
+            headers.Add($"{platform.Name} views");
+            headers.Add($"{platform.Name} 10s");
+        }
+
+        var rows = summaryRows.Select(row =>
+        {
+            var values = new List<string>
+            {
+                row.HasOutlier ? $"{row.Experiment.Title} · outlier" : row.Experiment.Title,
+                FormatDateRange(row.Experiment),
+                row.PostCount.ToString(CultureInfo.InvariantCulture),
+                FormatGridNumber(row.TotalViews),
+                FormatGridNumber(row.AverageViewsPerPost),
+                FormatGridPercent(row.AverageRetention10s)
+            };
+            foreach (var platform in platforms)
+            {
+                row.Platforms.TryGetValue(platform.Id, out var platformStatistics);
+                values.Add(platformStatistics?.AllPosts.PostsWithViews > 0
+                    ? platformStatistics.AllPosts.TotalViews.ToString("N0")
+                    : "");
+                values.Add(FormatGridPercent(platformStatistics?.AllPosts.AverageRetention10s));
+            }
+            return values;
+        }).ToList();
+
+        var builder = DataGridView.Create(headers, rows)
+            .WithHeaderStyle(
+                AppColors.Get(ThemeKey.ButtonPrimaryBackground),
+                AppColors.Get(ThemeKey.ButtonPrimaryText))
+            .WithAlternateRowColor(AppColors.Get(ThemeKey.RowAltBackground))
+            .WithColumnWidths(90, 240)
+            .WithCellPadding(7)
+            .WithFontSize(12, 12)
+            .WithPageSize(15)
+            .WithSortableTextColumn("Experiment", index => summaryRows[index].Experiment.Title)
+            .WithSortableDateColumn("Dates", index =>
+                summaryRows[index].Experiment.StartDate ?? summaryRows[index].Experiment.EndDate)
+            .WithSortableNumberColumn("Posts", index => summaryRows[index].PostCount)
+            .WithSortableNumberColumn("Total views", index => summaryRows[index].TotalViews)
+            .WithSortableNumberColumn("Avg views per post", index => summaryRows[index].AverageViewsPerPost)
+            .WithSortableNumberColumn("Avg 10s retention", index => summaryRows[index].AverageRetention10s);
+        foreach (var platform in platforms)
+        {
+            var platformId = platform.Id;
+            builder.WithSortableNumberColumn($"{platform.Name} views", index =>
+                summaryRows[index].Platforms.TryGetValue(platformId, out var value) &&
+                value.AllPosts.PostsWithViews > 0
+                    ? value.AllPosts.TotalViews
+                    : null);
+            builder.WithSortableNumberColumn($"{platform.Name} 10s", index =>
+                summaryRows[index].Platforms.TryGetValue(platformId, out var value)
+                    ? value.AllPosts.AverageRetention10s
+                    : null);
+        }
+
+        var dataGrid = builder.Build();
+        container.Children.Add(new ScrollView
+        {
+            Orientation = ScrollOrientation.Horizontal,
+            HorizontalOptions = LayoutOptions.Fill,
+            Content = dataGrid.GridView
+        });
+    }
+
+    private async Task RefreshExperimentSummaryAsync()
+    {
+        if (_experimentSummaryContainer == null || _activeTab != "Posts") return;
+        var experiment = await _service.GetActiveExperimentAsync();
+        if (experiment == null) return;
+        var experimentItems = await _service.GetExperimentItemsAsync(
+            _auth.CurrentUsername,
+            experiment.Id);
+        var activeItem = await _service.GetActiveExperimentItemAsync(
+            _auth.CurrentUsername,
+            experiment.Id);
+        var visibleItems = GetPostsTabExperimentItems(experimentItems, activeItem);
+        var statistics = await _service.GetExperimentItemStatisticsAsync(
+            _auth.CurrentUsername,
+            experiment.Id);
+        BuildExperimentSummaryTable(visibleItems, statistics, _experimentSummaryContainer);
+    }
+
+    private static string FormatGridNumber(double? value) =>
+        value.HasValue ? value.Value.ToString("N1").TrimEnd('0').TrimEnd('.') : "";
+
+    private static string FormatGridNumber(long? value) =>
+        value.HasValue ? value.Value.ToString("N0") : "";
+
+    private static string FormatGridPercent(double? value) =>
+        value.HasValue ? $"{value.Value:0.#}%" : "";
 
     private void BuildCreateExperimentSection()
     {
@@ -529,23 +704,26 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                         new ColumnDefinition(GridLength.Star)
                     },
                     ColumnSpacing = 12,
-                    Margin = new Thickness(0, 10, 0, 0)
+                    Margin = new Thickness(0, 14, 0, 8)
                 };
                 dateRow.Add((new Label
                 {
                     Text = FormatDateRange(experimentItem),
-                    FontSize = 12,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3), 0, 0);
+                    FontSize = 16,
+                    FontAttributes = FontAttributes.Bold,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1), 0, 0);
                 if (statParts.Count > 0)
                 {
                     dateRow.Add((new Label
                     {
                         Text = string.Join("  ·  ", statParts),
-                        FontSize = 12,
+                        FontSize = 16,
                         FontAttributes = FontAttributes.Bold,
-                        VerticalOptions = LayoutOptions.Center
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3), 1, 0);
+                        VerticalOptions = LayoutOptions.Center,
+                        HorizontalOptions = LayoutOptions.Fill,
+                        LineBreakMode = LineBreakMode.WordWrap
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1), 1, 0);
                 }
                 _content.Children.Add(dateRow);
             }
@@ -718,6 +896,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     existingId = data.Id;
                 }
                 finally { _busy = false; }
+                await RefreshExperimentSummaryAsync();
             }
 
             r10.TextChanged += async (_, _) => await AutoSaveAsync();
@@ -800,17 +979,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
 
         var completion = new TaskCompletionSource<ClipsExperimentItem?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var overlay = (new Grid
-        {
-            Margin = new Thickness(-20),
-            ZIndex = 100
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
-        Grid.SetRow(overlay, 0);
-        Grid.SetRowSpan(overlay, 4);
+        ViewportPopupHandle? popup = null;
 
         void Complete(ClipsExperimentItem? selectedItem)
         {
-            _root.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(selectedItem);
         }
 
@@ -878,38 +1051,26 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         cancel.Clicked += (_, _) => Complete(null);
-        var cardContent = new VerticalStackLayout
+        var header = (new Label
         {
-            Spacing = 10,
-            Children =
-            {
-                (new Label
-                {
-                    Text = "Assign Experiment",
-                    FontSize = 18,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                new ScrollView
-                {
-                    MaximumHeightRequest = 420,
-                    Content = items
-                },
-                cancel
-            }
+            Text = "Assign Experiment",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel }
         };
-        overlay.Children.Add((new Frame
-        {
-            Content = cardContent,
-            Padding = 18,
-            CornerRadius = 12,
-            MaximumWidthRequest = 520,
-            MaximumHeightRequest = 600,
-            Margin = new Thickness(20),
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Center,
-            HasShadow = true
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground));
-        _root.Children.Add(overlay);
+        popup = ViewportPopup.Show(
+            this,
+            items,
+            actions,
+            header,
+            maximumWidth: 520,
+            maximumHeight: 600);
         return await completion.Task;
     }
 
@@ -1803,9 +1964,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await applyStepsAsync(importedSteps);
         };
 
-        return new HorizontalStackLayout
+        return new FlexLayout
         {
-            Spacing = 8,
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
             Children = { define, import }
         };
     }
@@ -1888,7 +2050,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             CreateExperimentItemFields(item);
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        var overlay = CreateDimmedOverlay();
+        ViewportPopupHandle? popup = null;
         var (noDatesYet, noDatesRow, dateFields) = CreateOptionalDateFields(
             start,
             end,
@@ -1896,7 +2058,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         void Complete(bool saved)
         {
-            _root.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(saved);
         }
 
@@ -1975,27 +2137,34 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Spacing = 10,
             Children =
             {
-                (new Label
-                {
-                    Text = "Edit Experiment",
-                    FontSize = 18,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
                 title,
                 CreateFieldLabel("Steps in process"),
                 steps,
                 stepsLlmButtons,
                 noDatesRow,
-                dateFields,
-                new HorizontalStackLayout
-                {
-                    Spacing = 8,
-                    Children = { save, cancel }
-                }
+                dateFields
             }
         };
-        overlay.Children.Add(CreateOverlayCard(form, 620, 620));
-        _root.Children.Add(overlay);
+        var header = (new Label
+        {
+            Text = "Edit Experiment",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, save }
+        };
+        popup = ViewportPopup.Show(
+            this,
+            form,
+            actions,
+            header,
+            maximumWidth: 720,
+            maximumHeight: 760);
         bool saved = await completion.Task;
         if (saved) await RefreshAsync();
     }
@@ -2114,7 +2283,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private async Task<string?> ShowLlmPasteOverlayAsync(string title)
     {
         var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var overlay = CreateDimmedOverlay();
+        ViewportPopupHandle? popup = null;
         var editor = (new Editor
         {
             Placeholder = "Paste the LLM response here...",
@@ -2124,7 +2293,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         void Complete(string? result)
         {
-            _root.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(result);
         }
 
@@ -2136,19 +2305,26 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         cancel.Clicked += (_, _) => Complete(null);
-        var buttons = new HorizontalStackLayout { Spacing = 8, Children = { import, cancel } };
-        var content = new VerticalStackLayout
+        var header = (new Label
         {
-            Spacing = 12,
-            Children =
-            {
-                (new Label { Text = title, FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                editor,
-                buttons
-            }
+            Text = title,
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, import }
         };
-        overlay.Children.Add(CreateOverlayCard(content, 680, 620));
-        _root.Children.Add(overlay);
+        popup = ViewportPopup.Show(
+            this,
+            editor,
+            actions,
+            header,
+            maximumWidth: 680,
+            maximumHeight: 620);
         return await completion.Task;
     }
 
@@ -2158,7 +2334,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         List<ClipsExperimentItem> existingItems)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var overlay = CreateDimmedOverlay();
+        ViewportPopupHandle? popup = null;
         var cards = new VerticalStackLayout { Padding = new Thickness(4), Spacing = 10 };
         var remaining = ideas.Count;
         var nextSortOrder = existingItems.Count == 0 ? 0 : existingItems.Max(item => item.SortOrder) + 1;
@@ -2196,7 +2372,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 remaining--;
                 if (remaining == 0)
                 {
-                    _root.Children.Remove(overlay);
+                    popup?.Close();
                     completion.TrySetResult();
                 }
             }
@@ -2215,24 +2391,26 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             cards.Children.Add(approvalCard);
         }
 
-        var content = new VerticalStackLayout
+        var header = (new Label
         {
-            Spacing = 10,
-            Children =
-            {
-                (new Label { Text = "Approve Experiment Ideas", FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                new ScrollView { MaximumHeightRequest = 560, Content = cards }
-            }
-        };
-        overlay.Children.Add(CreateOverlayCard(content, 720, 680));
-        _root.Children.Add(overlay);
+            Text = "Approve Experiment Ideas",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        popup = ViewportPopup.Show(
+            this,
+            cards,
+            header: header,
+            maximumWidth: 720,
+            maximumHeight: 680);
         await completion.Task;
     }
 
     private async Task<bool> ShowPriorityApprovalAsync(List<ParsedPriorityItem> ranking)
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var overlay = CreateDimmedOverlay();
+        ViewportPopupHandle? popup = null;
         var list = new VerticalStackLayout { Padding = new Thickness(4), Spacing = 10 };
         void RenderRanking()
         {
@@ -2290,25 +2468,33 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         void Complete(bool approved)
         {
-            _root.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(approved);
         }
         var approve = MakeButton("Approve New Order", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
         approve.Clicked += (_, _) => Complete(true);
         var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         cancel.Clicked += (_, _) => Complete(false);
-        var content = new VerticalStackLayout
+        var header = (new Label
         {
-            Spacing = 10,
-            Children =
-            {
-                (new Label { Text = "Proposed Priority Order", FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                new ScrollView { MaximumHeightRequest = 500, Content = list },
-                new HorizontalStackLayout { Spacing = 8, Children = { approve, cancel } }
-            }
+            Text = "Proposed Priority Order",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, approve }
         };
-        overlay.Children.Add(CreateOverlayCard(content, 720, 680));
-        _root.Children.Add(overlay);
+        popup = ViewportPopup.Show(
+            this,
+            list,
+            actions,
+            header,
+            maximumWidth: 720,
+            maximumHeight: 680);
         return await completion.Task;
     }
 
@@ -2406,31 +2592,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private static string DecodeLlmValue(string value)
         => value.Replace("\\n", "\n").Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
-
-    private Grid CreateDimmedOverlay()
-    {
-        var overlay = (new Grid
-        {
-            Margin = new Thickness(-20),
-            ZIndex = 100
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
-        Grid.SetRow(overlay, 0);
-        Grid.SetRowSpan(overlay, 4);
-        return overlay;
-    }
-
-    private static Frame CreateOverlayCard(View content, double maximumWidth, double maximumHeight)
-        => (new Frame(){
-            Content = content,
-            Padding = 18,
-            CornerRadius = 12,
-            MaximumWidthRequest = maximumWidth,
-            MaximumHeightRequest = maximumHeight,
-            Margin = new Thickness(20),
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Center,
-            HasShadow = true
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
 
     private static string BuildExperimentIdeasPrompt(
         List<ClipsPost> posts,
@@ -2847,6 +3008,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     }
 
     private static bool IsComplete(ClipsPost post) => false;
+
+    private sealed record ExperimentSummaryRow(
+        ClipsExperimentItem Experiment,
+        int PostCount,
+        long? TotalViews,
+        double? AverageViewsPerPost,
+        double? AverageRetention10s,
+        IReadOnlyDictionary<int, ClipsExperimentPlatformStatistics> Platforms,
+        bool HasOutlier);
 
     private sealed class ParsedExperimentIdea
     {

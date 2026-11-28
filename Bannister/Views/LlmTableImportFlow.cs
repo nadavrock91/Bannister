@@ -141,8 +141,7 @@ public static class LlmTableImportFlow
         string acceptText)
     {
         var completion = new TaskCompletionSource<string?>();
-        var host = EnsureOverlayHost(page);
-        var overlay = (new Grid()).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
+        ViewportPopupHandle? popup = null;
         var editor = (new Editor
         {
             AutoSize = EditorAutoSizeOption.Disabled,
@@ -161,43 +160,46 @@ public static class LlmTableImportFlow
 
         void Finish(string? value)
         {
-            host.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(value);
         }
 
         accept.Clicked += (_, _) => Finish((editor.Text ?? "").ReplaceLineEndings("\n"));
         cancel.Clicked += (_, _) => Finish(null);
 
-        var card = (new Frame
+        var header = new VerticalStackLayout
         {
-            CornerRadius = 12,
-            Padding = 20,
-            MaximumWidthRequest = 700,
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Center,
-            Margin = new Thickness(20),
-            Content = new VerticalStackLayout
+            Spacing = 8,
+            Children =
             {
-                Spacing = 10,
-                Children =
+                (new Label
                 {
-                    (new Label { Text = title, FontSize = 18, FontAttributes = FontAttributes.Bold })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
-                    (new Label { Text = instructions, FontSize = 12, LineBreakMode = LineBreakMode.WordWrap })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
-                    editor,
-                    new HorizontalStackLayout
-                    {
-                        Spacing = 8,
-                        HorizontalOptions = LayoutOptions.End,
-                        Children = { cancel, accept }
-                    }
-                }
+                    Text = title,
+                    FontSize = 18,
+                    FontAttributes = FontAttributes.Bold,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                (new Label
+                {
+                    Text = instructions,
+                    FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2)
             }
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
-          .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator);
-        overlay.Children.Add(card);
-        host.Children.Add(overlay);
+        };
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, accept }
+        };
+        popup = ViewportPopup.Show(
+            page,
+            editor,
+            actions,
+            header,
+            maximumWidth: 700,
+            maximumHeight: 700);
         return await completion.Task;
     }
 
@@ -208,9 +210,7 @@ public static class LlmTableImportFlow
     {
         const int pageSize = 50;
         var completion = new TaskCompletionSource<IReadOnlyList<T>?>();
-        var host = EnsureOverlayHost(page);
-        var overlay = (new Grid { Padding = new Thickness(20) })
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
+        ViewportPopupHandle? popup = null;
         var selected = Enumerable.Repeat(true, rows.Count).ToArray();
         var displayOrder = Enumerable.Range(0, rows.Count).ToList();
         int pageIndex = 0;
@@ -369,7 +369,7 @@ public static class LlmTableImportFlow
 
         void Finish(IReadOnlyList<T>? result)
         {
-            host.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(result);
         }
         apply.Clicked += (_, _) => Finish(rows.Where((_, index) => selected[index]).ToList());
@@ -405,22 +405,6 @@ public static class LlmTableImportFlow
             sortPicker.SelectedIndexChanged += (_, _) => ApplySort(sortPicker.SelectedIndex);
         }
 
-        var cardContent = new Grid
-        {
-            RowDefinitions =
-            {
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Star),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto)
-            },
-            RowSpacing = 10,
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Fill
-        };
         var title = (new Label
         {
             Text = request.ReviewTitle,
@@ -442,13 +426,6 @@ public static class LlmTableImportFlow
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
             Children = { checkAll, uncheckAll, checkedLabel }
         };
-        var rowsScroll = new ScrollView
-        {
-            Orientation = ScrollOrientation.Vertical,
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Fill,
-            Content = list
-        };
         var pagingControls = new FlexLayout
         {
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
@@ -461,47 +438,25 @@ public static class LlmTableImportFlow
             JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
             Children = { cancel, apply }
         };
-
-        void AddToCard(View view, int row)
+        var header = new VerticalStackLayout
         {
-            Grid.SetRow(view, row);
-            cardContent.Children.Add(view);
-        }
-        AddToCard(title, 0);
-        AddToCard(instructions, 1);
-        AddToCard(sortRow, 2);
-        AddToCard(selectionControls, 3);
-        AddToCard(rowsScroll, 4);
-        AddToCard(pagingControls, 5);
-        AddToCard(actionControls, 6);
-
-        var card = (new Frame
+            Spacing = 10,
+            Children = { title, instructions, sortRow, selectionControls }
+        };
+        var footer = new VerticalStackLayout
         {
-            CornerRadius = 12,
-            Padding = 20,
-            MaximumWidthRequest = 900,
-            MaximumHeightRequest = 760,
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Fill,
-            Content = cardContent
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
-          .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator);
+            Spacing = 8,
+            Children = { pagingControls, actionControls }
+        };
         if (request.ReviewSorts.Count > 0) ApplySort(0);
         else BuildPage();
-        overlay.Children.Add(card);
-        host.Children.Add(overlay);
+        popup = ViewportPopup.Show(
+            page,
+            list,
+            footer,
+            header,
+            maximumWidth: 900,
+            maximumHeight: 760);
         return await completion.Task;
-    }
-
-    private static Grid EnsureOverlayHost(ModeThemedPage page)
-    {
-        if (page.Content is Grid grid) return grid;
-
-        var existing = page.Content;
-        var host = new Grid();
-        page.Content = null;
-        if (existing != null) host.Children.Add(existing);
-        page.Content = host;
-        return host;
     }
 }
