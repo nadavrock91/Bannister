@@ -311,7 +311,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         var location = await _lastCalculated.GetAsync(_auth.CurrentUsername);
         if (location == null) { _lastCalculatedButton.IsVisible = false; return; }
         var game = await _games.GetGameAsync(_auth.CurrentUsername, location.GameId);
-        _lastCalculatedButton.Text = $"↩ Last: {game?.DisplayName ?? location.GameId} / {location.Category}";
+        _lastCalculatedButton.Text = location.GetButtonText(game?.DisplayName ?? location.GameId);
         _lastCalculatedButton.IsVisible = true;
     }
 
@@ -325,9 +325,9 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             await DisplayAlert("Last calculated", "The saved game no longer exists.", "OK");
             return;
         }
-        string route = $"activitygrid?gameId={Uri.EscapeDataString(location.GameId)}" +
-            $"&targetCategory={Uri.EscapeDataString(location.Category)}&targetActivityId={location.ActivityId}";
-        await Shell.Current.GoToAsync(route);
+        await _lastCalculated.NavigateAsync(
+            location,
+            () => NavigateToGameWithCatchUpAsync(game));
     }
 
     private async Task CycleDisplayModeAsync()

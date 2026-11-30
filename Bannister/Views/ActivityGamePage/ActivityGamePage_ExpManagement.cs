@@ -135,6 +135,7 @@ public partial class ActivityGamePage
 
         if (totalAwards > 0)
         {
+            await SaveLastAutoAwardAsync();
             System.Diagnostics.Debug.WriteLine($"[AUTO-AWARD] Applied {totalAwards} retroactive auto-award(s)");
             string bonusMessage = bonusDetails.Count > 0
                 ? $"\n\n{string.Join("\n", bonusDetails)}"

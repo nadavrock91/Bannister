@@ -4,10 +4,26 @@ namespace Bannister.Services;
 
 public sealed class LastCalculatedLocation
 {
+    public const string AutoAwardKind = "AutoAward";
+
     public string GameId { get; set; } = "";
     public string Category { get; set; } = "";
     public int ActivityId { get; set; }
     public DateTime CalculatedAtUtc { get; set; }
+    public string? Kind { get; set; }
+
+    public bool OpensGameLanding => string.Equals(Kind, AutoAwardKind, StringComparison.Ordinal);
+
+    public string GetButtonText(string gameDisplayName) =>
+        $"↩ Last: {gameDisplayName} / {(OpensGameLanding ? "Auto" : Category)}";
+
+    public string GetActivityGridRoute()
+    {
+        string route = $"activitygrid?gameId={Uri.EscapeDataString(GameId)}";
+        return OpensGameLanding
+            ? route
+            : route + $"&targetCategory={Uri.EscapeDataString(Category)}&targetActivityId={ActivityId}";
+    }
 }
 
 public sealed class LastCalculatedLocationService
@@ -25,6 +41,21 @@ public sealed class LastCalculatedLocationService
             ActivityId = activityId,
             CalculatedAtUtc = DateTime.UtcNow
         }));
+
+    public Task SaveAutoAwardAsync(string username, string gameId) =>
+        _settings.SetAsync(username, SettingKey, JsonSerializer.Serialize(new LastCalculatedLocation
+        {
+            GameId = gameId,
+            Category = "Auto",
+            ActivityId = 0,
+            CalculatedAtUtc = DateTime.UtcNow,
+            Kind = LastCalculatedLocation.AutoAwardKind
+        }));
+
+    public Task NavigateAsync(LastCalculatedLocation location, Func<Task> openGameLanding) =>
+        location.OpensGameLanding
+            ? openGameLanding()
+            : Shell.Current.GoToAsync(location.GetActivityGridRoute());
 
     public async Task<LastCalculatedLocation?> GetAsync(string username)
     {

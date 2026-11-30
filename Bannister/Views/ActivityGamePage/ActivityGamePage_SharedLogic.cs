@@ -463,6 +463,7 @@ public partial class ActivityGamePage
                         }
                     }
 
+                    await SaveLastCalculatedAsync(activity);
                     await RefreshExpAsync();
                     await RefreshActivitiesAsync();
 

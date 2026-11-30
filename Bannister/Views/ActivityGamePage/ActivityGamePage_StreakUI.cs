@@ -581,6 +581,7 @@ public partial class ActivityGamePage
             attemptVM.CurrentLevel,
             dayLabel);
 
+        await SaveLastCalculatedAsync(activity);
         await RefreshExpAsync();
         await RefreshActivitiesAsync();
         await LoadChartDataAsync();

@@ -19,12 +19,19 @@ public partial class ActivityGamePage
         await UpdateLastCalculatedButtonAsync();
     }
 
+    private async Task SaveLastAutoAwardAsync()
+    {
+        if (_game == null) return;
+        await _lastCalculated.SaveAutoAwardAsync(_auth.CurrentUsername, _game.GameId);
+        await UpdateLastCalculatedButtonAsync();
+    }
+
     private async Task UpdateLastCalculatedButtonAsync()
     {
         var location = await _lastCalculated.GetAsync(_auth.CurrentUsername);
         if (location == null) { btnLastCalculated.IsVisible = false; return; }
         var game = await _games.GetGameAsync(_auth.CurrentUsername, location.GameId);
-        btnLastCalculated.Text = $"↩ Last: {game?.DisplayName ?? location.GameId} / {location.Category}";
+        btnLastCalculated.Text = location.GetButtonText(game?.DisplayName ?? location.GameId);
         btnLastCalculated.IsVisible = true;
     }
 
@@ -39,11 +46,12 @@ public partial class ActivityGamePage
             return;
         }
 
-        if (_game == null || !string.Equals(_game.GameId, location.GameId, StringComparison.OrdinalIgnoreCase))
+        if (location.OpensGameLanding ||
+            _game == null || !string.Equals(_game.GameId, location.GameId, StringComparison.OrdinalIgnoreCase))
         {
-            string route = $"activitygrid?gameId={Uri.EscapeDataString(location.GameId)}" +
-                $"&targetCategory={Uri.EscapeDataString(location.Category)}&targetActivityId={location.ActivityId}";
-            await Shell.Current.GoToAsync(route);
+            await _lastCalculated.NavigateAsync(
+                location,
+                () => Shell.Current.GoToAsync(location.GetActivityGridRoute()));
             return;
         }
 
