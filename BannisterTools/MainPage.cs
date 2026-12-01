@@ -575,10 +575,9 @@ public class MainPage : ContentPage
             _devWorkflowService,
             compact: true,
             showAlert: (title, message) => DisplayAlert(title, message, "OK"));
-        var page = new ContentPage
+        var page = new ModeThemedPage
         {
             Title = "Dev Workflow",
-            BackgroundColor = Color.FromArgb("#2D1B6B"),
             Content = view
         };
         page.ToolbarItems.Add(new ToolbarItem

@@ -38,6 +38,8 @@
     <Compile Include="..\Bannister\Services\ModeTheme.cs" Link="Services\ModeTheme.cs" />
     <Compile Include="..\Bannister\Services\ThemePaletteMigration.cs" Link="Services\ThemePaletteMigration.cs" />
     <Compile Include="..\Bannister\Services\AppColors.cs" Link="Services\AppColors.cs" />
+    <Compile Include="..\Bannister\Services\AuthService.cs" Link="Services\AuthService.cs" />
+    <Compile Include="..\Bannister\Services\ModeThemePublisher.cs" Link="Services\ModeThemePublisher.cs" />
     <Compile Include="..\Bannister\Services\TimedPopupService.cs" Link="Services\TimedPopupService.cs" />
     <Compile Include="..\Bannister\Services\DailyDeadlineService.cs" Link="Services\DailyDeadlineService.cs" />
     <Compile Include="..\Bannister\Services\DailyDeadlineViewHelper.cs" Link="Services\DailyDeadlineViewHelper.cs" />
@@ -51,6 +53,8 @@
     <Compile Include="..\Bannister\Views\DailyDeadlinesView.cs" Link="Views\DailyDeadlinesView.cs" />
     <Compile Include="..\Bannister\Views\DevWorkflowView.cs" Link="Views\DevWorkflowView.cs" />
     <Compile Include="..\Bannister\Views\DevWorkflowEditorView.cs" Link="Views\DevWorkflowEditorView.cs" />
+    <Compile Include="..\Bannister\Views\ModeThemedPage.cs" Link="Views\ModeThemedPage.cs" />
+    <Compile Include="..\Bannister\Views\ViewportPopup.cs" Link="Views\ViewportPopup.cs" />
     <Compile Include="..\Bannister\Security\PasswordHasher.cs" Link="Security\PasswordHasher.cs" />
     <None Include="..\Bannister\Services\SyncService.cs" Link="Services\SyncService.cs" />
   </ItemGroup>

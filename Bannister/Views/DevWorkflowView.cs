@@ -13,12 +13,15 @@ public class DevWorkflowView : ContentView
     private readonly ScrollView _runScroll;
     private List<DevWorkflow> _workflows = new();
     private List<DevWorkflowStep> _steps = new();
-    private List<DevProgrammingConstraint> _constraints = new();
+    private List<DevGlobalProgrammingConstraint> _globalConstraints = new();
+    private List<DevProjectProgrammingConstraint> _selectedProjectConstraints = new();
     private List<DevWorkflowProject> _projects = new();
+    private Dictionary<int, int> _projectConstraintCounts = new();
     private readonly Dictionary<int, string> _projectFolders = new();
     private DevWorkflow? _selected;
     private DevWorkflowProject? _selectedProject;
     private string _projectFolder = "";
+    private string _migrationNotice = "";
     private readonly Dictionary<int, StepChecklistState> _runStates = new();
 
     private sealed class StepChecklistState
@@ -44,6 +47,14 @@ public class DevWorkflowView : ContentView
     public async Task ActivateAsync()
     {
         await _service.InitAsync();
+        var migration = await _service.EnsureConstraintMigrationAsync(Username);
+        if (migration.Performed)
+        {
+            _migrationNotice =
+                $"Programming constraints migrated: copied {migration.GlobalConstraintCount} constraint(s) " +
+                $"to Global constraints and {migration.ProjectConstraintCount} project constraint(s) across " +
+                $"{migration.ProjectCount} existing project(s).";
+        }
         _workflows = await _service.GetWorkflowsAsync(Username);
         int? lastId = await _service.GetLastUsedWorkflowIdAsync();
         _selected = lastId.HasValue ? _workflows.FirstOrDefault(x => x.Id == lastId) : null;
@@ -63,10 +74,14 @@ public class DevWorkflowView : ContentView
         _workflows = await _service.GetWorkflowsAsync(Username);
         if (_selected != null) _selected = _workflows.FirstOrDefault(x => x.Id == _selected.Id);
         _steps = _selected == null ? new() : await _service.GetStepsAsync(Username, _selected.Id);
-        _constraints = await _service.GetConstraintsAsync(Username);
+        _globalConstraints = await _service.GetGlobalConstraintsAsync(Username);
         _projects = await _service.GetProjectsAsync(Username);
+        _projectConstraintCounts = await _service.GetProjectConstraintCountsAsync(Username);
         if (_selectedProject != null)
             _selectedProject = _projects.FirstOrDefault(x => x.Id == _selectedProject.Id);
+        _selectedProjectConstraints = _selectedProject == null
+            ? new()
+            : await _service.GetProjectConstraintsAsync(Username, _selectedProject.Id);
         _projectFolders.Clear();
         foreach (var project in _projects)
             _projectFolders[project.Id] = await _service.GetProjectFolderAsync(project.Id);
@@ -80,6 +95,15 @@ public class DevWorkflowView : ContentView
     {
         _content.Children.Clear(); _content.Padding = _compact ? 8 : 16;
         _content.Children.Add((new Label { Text = "Dev Workflow", FontSize = _compact ? 21 : 26, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, _compact ? ThemeKey.HighlightVioletText : ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
+        if (!string.IsNullOrWhiteSpace(_migrationNotice))
+        {
+            _content.Children.Add((new Label
+            {
+                Text = _migrationNotice,
+                FontSize = 12,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+        }
         BuildHeader();
         if (_selected != null)
         {
@@ -128,6 +152,7 @@ public class DevWorkflowView : ContentView
                 if (picker.SelectedItem is not DevWorkflowProject project || project.Id == _selectedProject?.Id) return;
                 _selectedProject = project;
                 _projectFolder = _projectFolders.TryGetValue(project.Id, out var path) ? path : "";
+                _selectedProjectConstraints = await _service.GetProjectConstraintsAsync(Username, project.Id);
                 ResetRunState();
                 await _service.SetLastUsedProjectIdAsync(project.Id);
                 BuildRunUI();
@@ -233,51 +258,81 @@ public class DevWorkflowView : ContentView
     {
         var toggle = Button("⋮ Settings / Constraints", ThemeKey.NeutralDarkButton);
         var panel = new VerticalStackLayout { Spacing = 10, IsVisible = false }; toggle.Clicked += (_, _) => panel.IsVisible = !panel.IsVisible;
-        panel.Children.Add(BuildProjects()); panel.Children.Add(BuildConstraints()); panel.Children.Add(BuildOverrideLog());
+        panel.Children.Add(BuildProjects()); panel.Children.Add(BuildGlobalConstraints()); panel.Children.Add(BuildOverrideLog());
         _content.Children.Add(toggle); _content.Children.Add(panel);
     }
 
     private View BuildProjects()
     {
         var stack = new VerticalStackLayout { Spacing = 7 };
-        stack.Children.Add(new Label { Text = "Projects", FontSize = 17, FontAttributes = FontAttributes.Bold });
+        stack.Children.Add((new Label { Text = "Projects", FontSize = 17, FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         foreach (var project in _projects)
         {
             string path = _projectFolders.TryGetValue(project.Id, out var saved) ? saved : "";
             var item = new VerticalStackLayout { Spacing = 4 };
-            item.Children.Add(new Label { Text = project.Name, FontSize = 14, FontAttributes = FontAttributes.Bold });
+            item.Children.Add((new Label { Text = project.Name, FontSize = 14, FontAttributes = FontAttributes.Bold })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
             item.Children.Add((new Label
             {
                 Text = string.IsNullOrWhiteSpace(path) ? "Not set on this machine" : path,
                 FontSize = 11, LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
-            var actions = new HorizontalStackLayout { Spacing = 4 };
+            var actions = new FlexLayout
+            {
+                Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center
+            };
             var folder = Small(string.IsNullOrWhiteSpace(path) ? "Set Folder" : "Change Folder", ThemeKey.SecondaryButtonBackground);
             folder.Clicked += async (_, _) => await SetProjectFolderAndRefreshAsync(project);
+            int constraintCount = _projectConstraintCounts.TryGetValue(project.Id, out int count) ? count : 0;
+            var constraints = Small($"Constraints ({constraintCount})", ThemeKey.ButtonPrimaryBackground);
+            constraints.Clicked += async (_, _) => await ShowProjectConstraintsAsync(project);
             var rename = Small("Rename"); rename.Clicked += async (_, _) => await RenameProjectAsync(project);
             var delete = Small("Delete", ThemeKey.ErrorButtonBackground); delete.Clicked += async (_, _) => await DeleteProjectAsync(project);
-            actions.Children.Add(folder); actions.Children.Add(rename); actions.Children.Add(delete);
+            foreach (var action in new[] { folder, constraints, rename, delete })
+            {
+                action.Margin = new Thickness(2);
+                actions.Children.Add(action);
+            }
             item.Children.Add(actions); stack.Children.Add(item);
         }
         var add = Button("Add Project", ThemeKey.SuccessButtonBackground); add.Clicked += async (_, _) => await AddProjectAsync(); stack.Children.Add(add);
         return Card(stack);
     }
 
-    private View BuildConstraints()
+    private View BuildGlobalConstraints()
     {
-        var stack = new VerticalStackLayout { Spacing = 6 }; stack.Children.Add(new Label { Text = "Programming Constraints", FontSize = 17, FontAttributes = FontAttributes.Bold });
-        foreach (var item in _constraints)
+        var stack = new VerticalStackLayout { Spacing = 6 };
+        stack.Children.Add((new Label { Text = "Global constraints", FontSize = 17, FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        stack.Children.Add((new Label
+        {
+            Text = "Defaults offered when a new project is created. Existing projects keep their own copies.",
+            FontSize = 11,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+        foreach (var item in _globalConstraints)
         {
             var row = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
-            row.Add(new Label { Text = item.Text, FontSize = 12, VerticalOptions = LayoutOptions.Center }, 0, 0);
-            var controls = new HorizontalStackLayout { Spacing = 2 }; int index = _constraints.IndexOf(item);
-            var edit = Small("Edit"); edit.Clicked += async (_, _) => { var text = await PromptAsync("Edit Constraint", "One-line constraint", item.Text); if (string.IsNullOrWhiteSpace(text)) return; item.Text = text.Trim(); await _service.SaveConstraintAsync(item); await RefreshAsync(); };
-            var up = Small("↑"); var down = Small("↓"); up.IsEnabled = index > 0; down.IsEnabled = index < _constraints.Count - 1; up.Clicked += async (_, _) => await SwapConstraintsAsync(index, index - 1); down.Clicked += async (_, _) => await SwapConstraintsAsync(index, index + 1);
-            var delete = Small("×", ThemeKey.ErrorButtonBackground); delete.Clicked += async (_, _) => { await _service.DeleteConstraintAsync(item); await RefreshAsync(); };
+            row.Add((new Label
+            {
+                Text = item.Text,
+                FontSize = 12,
+                VerticalOptions = LayoutOptions.Center,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
+            var controls = new HorizontalStackLayout { Spacing = 2 }; int index = _globalConstraints.IndexOf(item);
+            var edit = Small("Edit"); edit.Clicked += async (_, _) => await EditGlobalConstraintAsync(item);
+            var up = Small("↑"); var down = Small("↓"); up.IsEnabled = index > 0; down.IsEnabled = index < _globalConstraints.Count - 1; up.Clicked += async (_, _) => await SwapGlobalConstraintsAsync(index, index - 1); down.Clicked += async (_, _) => await SwapGlobalConstraintsAsync(index, index + 1);
+            var delete = Small("×", ThemeKey.ErrorButtonBackground); delete.Clicked += async (_, _) => { await _service.DeleteGlobalConstraintAsync(item); await RefreshAsync(); };
             controls.Children.Add(edit); controls.Children.Add(up); controls.Children.Add(down); controls.Children.Add(delete); row.Add(controls, 1, 0); stack.Children.Add(row);
         }
-        var entry = new Entry { Placeholder = "One programming constraint" }; var add = Button("Add", ThemeKey.SuccessButtonBackground); add.Clicked += async (_, _) => { if (string.IsNullOrWhiteSpace(entry.Text)) return; await _service.SaveConstraintAsync(new DevProgrammingConstraint { Username = Username, Text = entry.Text.Trim(), SortOrder = _constraints.Count }); await RefreshAsync(); };
-        var copy = Button("Copy all", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(ConstraintBlock());
+        var entry = ThemedEntry("One global programming constraint");
+        var add = Button("Add", ThemeKey.SuccessButtonBackground);
+        add.Clicked += async (_, _) => await AddGlobalConstraintAsync(entry);
+        var copy = Button("Copy all", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(GlobalConstraintBlock());
         stack.Children.Add(entry); stack.Children.Add(new HorizontalStackLayout { Spacing = 5, Children = { add, copy } }); return Card(stack);
     }
 
@@ -408,21 +463,445 @@ public class DevWorkflowView : ContentView
         });
 
     private void ResetRunState() => _runStates.Clear();
-    private string ConstraintBlock() => string.Join(Environment.NewLine, _constraints.Select(x => x.Text));
-    private async Task SwapConstraintsAsync(int a, int b) { (_constraints[a].SortOrder, _constraints[b].SortOrder) = (_constraints[b].SortOrder, _constraints[a].SortOrder); await _service.SaveConstraintAsync(_constraints[a]); await _service.SaveConstraintAsync(_constraints[b]); await RefreshAsync(); }
+    private string ConstraintBlock() => string.Join(
+        Environment.NewLine,
+        _selectedProjectConstraints.Select(x => x.Text));
+
+    private string GlobalConstraintBlock() => string.Join(
+        Environment.NewLine,
+        _globalConstraints.Select(x => x.Text));
+
+    private async Task EditGlobalConstraintAsync(DevGlobalProgrammingConstraint item)
+    {
+        string? text = await ShowTextPromptAsync(
+            "Edit global constraint", "One-line constraint", item.Text);
+        if (string.IsNullOrWhiteSpace(text)) return;
+        item.Text = text.Trim();
+        await _service.SaveGlobalConstraintAsync(item);
+        await RefreshAsync();
+    }
+
+    private async Task SwapGlobalConstraintsAsync(int first, int second)
+    {
+        (_globalConstraints[first].SortOrder, _globalConstraints[second].SortOrder) =
+            (_globalConstraints[second].SortOrder, _globalConstraints[first].SortOrder);
+        await _service.SaveGlobalConstraintAsync(_globalConstraints[first]);
+        await _service.SaveGlobalConstraintAsync(_globalConstraints[second]);
+        await RefreshAsync();
+    }
+
+    private async Task AddGlobalConstraintAsync(Entry entry)
+    {
+        string text = entry.Text?.Trim() ?? "";
+        if (text.Length == 0) return;
+        HashSet<int> projectIds = new();
+        if (_projects.Count > 0)
+        {
+            var selected = await ShowCheckboxSelectionAsync(
+                "Add global constraint",
+                "Also add a separate copy to any existing projects selected below. " +
+                "Projects are unticked by default.",
+                _projects.Select(project => (project.Id, project.Name)).ToList(),
+                false,
+                "Add constraint");
+            if (selected == null) return;
+            projectIds = selected;
+        }
+        await _service.AddGlobalConstraintAsync(new DevGlobalProgrammingConstraint
+        {
+            Username = Username,
+            Text = text,
+            SortOrder = _globalConstraints.Count == 0 ? 0 : _globalConstraints.Max(x => x.SortOrder) + 1
+        }, projectIds);
+        entry.Text = "";
+        await RefreshAsync();
+    }
 
     private async Task AddProjectAsync()
     {
-        string? name = await PromptAsync("Add Project", "Project name", "");
-        if (string.IsNullOrWhiteSpace(name)) return;
-        var project = new DevWorkflowProject { Username = Username, Name = name.Trim(), SortOrder = _projects.Count };
-        await _service.SaveProjectAsync(project);
+        var definition = await ShowNewProjectPopupAsync();
+        if (definition == null) return;
+        var project = new DevWorkflowProject
+        {
+            Username = Username,
+            Name = definition.Value.Name,
+            SortOrder = _projects.Count
+        };
+        await _service.CreateProjectWithConstraintsAsync(project, definition.Value.GlobalConstraintIds);
         _selectedProject = project;
         ResetRunState();
         await _service.SetLastUsedProjectIdAsync(project.Id);
         await _service.PickAndSaveProjectFolderAsync(project.Id);
         await RefreshAsync();
     }
+
+    private async Task<(string Name, HashSet<int> GlobalConstraintIds)?> ShowNewProjectPopupAsync()
+    {
+        var page = PopupHostPage();
+        if (page == null) return null;
+        var result = new TaskCompletionSource<(string Name, HashSet<int> GlobalConstraintIds)?>();
+        var name = ThemedEntry("Project name");
+        var checks = _globalConstraints.ToDictionary(
+            constraint => constraint.Id,
+            _ => (CheckBox)(new CheckBox { IsChecked = true })
+                .ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText));
+        var content = new VerticalStackLayout { Spacing = 8 };
+        content.Children.Add((new Label
+        {
+            Text = "Project name",
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        content.Children.Add(name);
+        content.Children.Add((new Label
+        {
+            Text = "Starting constraints",
+            FontSize = 14,
+            FontAttributes = FontAttributes.Bold,
+            Margin = new Thickness(0, 6, 0, 0)
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        content.Children.Add((new Label
+        {
+            Text = "Untick any global defaults this project should not copy.",
+            FontSize = 11,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        if (_globalConstraints.Count == 0)
+        {
+            content.Children.Add((new Label { Text = "No global constraints yet.", FontSize = 12 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        }
+        foreach (var constraint in _globalConstraints)
+            content.Children.Add(CheckboxRow(checks[constraint.Id], constraint.Text));
+
+        var create = Button("Create project", ThemeKey.SuccessButtonBackground);
+        create.IsEnabled = false;
+        name.TextChanged += (_, _) => create.IsEnabled = !string.IsNullOrWhiteSpace(name.Text);
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        var footer = PopupButtons(create, cancel);
+        var header = PopupHeader("Add project");
+        ViewportPopupHandle? popup = null;
+        void Complete((string Name, HashSet<int> GlobalConstraintIds)? value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        create.Clicked += (_, _) =>
+        {
+            string projectName = name.Text?.Trim() ?? "";
+            if (projectName.Length == 0) return;
+            Complete((projectName, checks.Where(pair => pair.Value.IsChecked)
+                .Select(pair => pair.Key).ToHashSet()));
+        };
+        cancel.Clicked += (_, _) => Complete(null);
+        popup = ViewportPopup.Show(page, content, footer, header, maximumWidth: 680, maximumHeight: 700);
+        name.Focus();
+        return await result.Task;
+    }
+
+    private async Task ShowProjectConstraintsAsync(DevWorkflowProject project)
+    {
+        var page = PopupHostPage();
+        if (page == null) return;
+        var closed = new TaskCompletionSource<bool>();
+        var rows = new VerticalStackLayout { Spacing = 6 };
+        var status = (new Label { FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var addEntry = ThemedEntry("One project-specific programming constraint");
+        var add = Button("Add", ThemeKey.SuccessButtonBackground);
+        var addFromGlobal = Button("Add from global", ThemeKey.ButtonPrimaryBackground);
+        var body = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                (new Label
+                {
+                    Text = "Only this project's ordered constraints are appended by Wrap & Copy.",
+                    FontSize = 11,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                rows,
+                status,
+                addEntry,
+                PopupButtons(add, addFromGlobal)
+            }
+        };
+
+        async Task ReloadRowsAsync()
+        {
+            var constraints = await _service.GetProjectConstraintsAsync(Username, project.Id);
+            rows.Children.Clear();
+            status.Text = constraints.Count == 0 ? "No constraints for this project." : "";
+            for (int index = 0; index < constraints.Count; index++)
+            {
+                var constraint = constraints[index];
+                int capturedIndex = index;
+                var row = new Grid
+                {
+                    ColumnDefinitions =
+                    {
+                        new ColumnDefinition(GridLength.Star),
+                        new ColumnDefinition(GridLength.Auto)
+                    },
+                    ColumnSpacing = 5
+                };
+                row.Add((new Label
+                {
+                    Text = constraint.Text,
+                    FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap,
+                    VerticalOptions = LayoutOptions.Center
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+                var controls = new HorizontalStackLayout { Spacing = 2 };
+                var edit = Small("Edit");
+                edit.Clicked += async (_, _) =>
+                {
+                    string? value = await ShowTextPromptAsync(
+                        "Edit project constraint", "One-line constraint", constraint.Text);
+                    if (string.IsNullOrWhiteSpace(value)) return;
+                    constraint.Text = value.Trim();
+                    await _service.SaveProjectConstraintAsync(constraint);
+                    await ReloadRowsAsync();
+                };
+                var up = Small("↑");
+                up.IsEnabled = capturedIndex > 0;
+                up.Clicked += async (_, _) =>
+                {
+                    var other = constraints[capturedIndex - 1];
+                    (constraint.SortOrder, other.SortOrder) = (other.SortOrder, constraint.SortOrder);
+                    await _service.SaveProjectConstraintAsync(constraint);
+                    await _service.SaveProjectConstraintAsync(other);
+                    await ReloadRowsAsync();
+                };
+                var down = Small("↓");
+                down.IsEnabled = capturedIndex < constraints.Count - 1;
+                down.Clicked += async (_, _) =>
+                {
+                    var other = constraints[capturedIndex + 1];
+                    (constraint.SortOrder, other.SortOrder) = (other.SortOrder, constraint.SortOrder);
+                    await _service.SaveProjectConstraintAsync(constraint);
+                    await _service.SaveProjectConstraintAsync(other);
+                    await ReloadRowsAsync();
+                };
+                var delete = Small("×", ThemeKey.ErrorButtonBackground);
+                delete.Clicked += async (_, _) =>
+                {
+                    await _service.DeleteProjectConstraintAsync(constraint);
+                    await ReloadRowsAsync();
+                };
+                controls.Children.Add(edit);
+                controls.Children.Add(up);
+                controls.Children.Add(down);
+                controls.Children.Add(delete);
+                row.Add(controls, 1, 0);
+                rows.Children.Add(row);
+            }
+        }
+
+        add.Clicked += async (_, _) =>
+        {
+            string value = addEntry.Text?.Trim() ?? "";
+            if (value.Length == 0) return;
+            var constraints = await _service.GetProjectConstraintsAsync(Username, project.Id);
+            await _service.SaveProjectConstraintAsync(new DevProjectProgrammingConstraint
+            {
+                Username = Username,
+                ProjectId = project.Id,
+                Text = value,
+                SortOrder = constraints.Count == 0 ? 0 : constraints.Max(x => x.SortOrder) + 1
+            });
+            addEntry.Text = "";
+            await ReloadRowsAsync();
+        };
+        addFromGlobal.Clicked += async (_, _) =>
+        {
+            var constraints = await _service.GetProjectConstraintsAsync(Username, project.Id);
+            var existing = constraints.Select(item => item.Text.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var available = _globalConstraints
+                .Where(item => !existing.Contains(item.Text.Trim()))
+                .Select(item => (item.Id, item.Text))
+                .ToList();
+            if (available.Count == 0)
+            {
+                status.Text = "All global constraints are already in this project.";
+                return;
+            }
+            var selected = await ShowCheckboxSelectionAsync(
+                "Add from global",
+                "Select global constraints to copy into this project.",
+                available,
+                false,
+                "Add selected");
+            if (selected == null || selected.Count == 0) return;
+            await _service.AddGlobalConstraintsToProjectAsync(Username, project.Id, selected);
+            await ReloadRowsAsync();
+        };
+
+        var close = Button("Close", ThemeKey.SecondaryButtonBackground);
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) =>
+        {
+            if (!closed.TrySetResult(true)) return;
+            popup?.Close();
+        };
+        await ReloadRowsAsync();
+        popup = ViewportPopup.Show(
+            page,
+            body,
+            PopupButtons(close),
+            PopupHeader($"{project.Name} constraints"),
+            maximumWidth: 820,
+            maximumHeight: 760);
+        await closed.Task;
+        await RefreshAsync();
+    }
+
+    private async Task<HashSet<int>?> ShowCheckboxSelectionAsync(
+        string title,
+        string description,
+        IReadOnlyList<(int Id, string Text)> items,
+        bool initiallyChecked,
+        string confirmText)
+    {
+        var page = PopupHostPage();
+        if (page == null) return null;
+        var result = new TaskCompletionSource<HashSet<int>?>();
+        var checks = items.ToDictionary(
+            item => item.Id,
+            _ => (CheckBox)(new CheckBox { IsChecked = initiallyChecked })
+                .ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText));
+        var content = new VerticalStackLayout { Spacing = 7 };
+        content.Children.Add((new Label
+        {
+            Text = description,
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        foreach (var item in items)
+            content.Children.Add(CheckboxRow(checks[item.Id], item.Text));
+
+        var confirm = Button(confirmText, ThemeKey.SuccessButtonBackground);
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        void Complete(HashSet<int>? value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        confirm.Clicked += (_, _) => Complete(checks
+            .Where(pair => pair.Value.IsChecked)
+            .Select(pair => pair.Key)
+            .ToHashSet());
+        cancel.Clicked += (_, _) => Complete(null);
+        popup = ViewportPopup.Show(
+            page,
+            content,
+            PopupButtons(confirm, cancel),
+            PopupHeader(title),
+            maximumWidth: 720,
+            maximumHeight: 720);
+        return await result.Task;
+    }
+
+    private async Task<string?> ShowTextPromptAsync(string title, string description, string initialValue)
+    {
+        var page = PopupHostPage();
+        if (page == null) return null;
+        var result = new TaskCompletionSource<string?>();
+        var entry = ThemedEntry(description);
+        entry.Text = initialValue;
+        var content = new VerticalStackLayout
+        {
+            Spacing = 7,
+            Children =
+            {
+                (new Label
+                {
+                    Text = description,
+                    FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                entry
+            }
+        };
+        var save = Button("Save", ThemeKey.SuccessButtonBackground);
+        save.IsEnabled = !string.IsNullOrWhiteSpace(initialValue);
+        entry.TextChanged += (_, _) => save.IsEnabled = !string.IsNullOrWhiteSpace(entry.Text);
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        void Complete(string? value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        save.Clicked += (_, _) => Complete(entry.Text?.Trim());
+        cancel.Clicked += (_, _) => Complete(null);
+        popup = ViewportPopup.Show(
+            page,
+            content,
+            PopupButtons(save, cancel),
+            PopupHeader(title),
+            maximumWidth: 620,
+            maximumHeight: 420);
+        entry.Focus();
+        return await result.Task;
+    }
+
+    private static View CheckboxRow(CheckBox checkBox, string text)
+    {
+        var row = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Star)
+            },
+            ColumnSpacing = 6
+        };
+        row.Add(checkBox, 0, 0);
+        row.Add((new Label
+        {
+            Text = text,
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap,
+            VerticalOptions = LayoutOptions.Center
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1, 0);
+        return row;
+    }
+
+    private static Label PopupHeader(string text) =>
+        (new Label
+        {
+            Text = text,
+            FontSize = 20,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+
+    private static FlexLayout PopupButtons(params Button[] buttons)
+    {
+        var row = new FlexLayout
+        {
+            Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center
+        };
+        foreach (var button in buttons)
+        {
+            button.Margin = new Thickness(3);
+            row.Children.Add(button);
+        }
+        return row;
+    }
+
+    private static Entry ThemedEntry(string placeholder) =>
+        (new Entry { Placeholder = placeholder })
+        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+        .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+        .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
 
     private async Task RenameProjectAsync(DevWorkflowProject project)
     {
@@ -460,7 +939,14 @@ public class DevWorkflowView : ContentView
         message.StartsWith("No folder set for ", StringComparison.OrdinalIgnoreCase) ||
         message.StartsWith("Repo folder does not exist", StringComparison.OrdinalIgnoreCase);
 
-    private Page? HostPage() => Application.Current?.Windows.FirstOrDefault()?.Page;
+    private Page? HostPage()
+    {
+        for (Element? element = this; element != null; element = element.Parent)
+            if (element is Page page) return page;
+        return Application.Current?.Windows.FirstOrDefault()?.Page;
+    }
+
+    private ModeThemedPage? PopupHostPage() => HostPage() as ModeThemedPage;
     private async Task<string?> PromptAsync(string title, string message, string initial) => HostPage() == null ? null : await HostPage()!.DisplayPromptAsync(title, message, "Save", "Cancel", initialValue: initial);
     private async Task AlertAsync(string title, string message) { if (_showAlert != null) await _showAlert(title, message); else if (HostPage() != null) await HostPage()!.DisplayAlert(title, message, "OK"); }
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);

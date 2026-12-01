@@ -531,6 +531,9 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<DevWorkflow>();
             await _db!.CreateTableAsync<DevWorkflowStep>();
             await _db!.CreateTableAsync<DevProgrammingConstraint>();
+            await _db!.CreateTableAsync<DevGlobalProgrammingConstraint>();
+            await _db!.CreateTableAsync<DevProjectProgrammingConstraint>();
+            await _db!.CreateTableAsync<DevConstraintMigration>();
             await _db!.CreateTableAsync<DevWorkflowOverride>();
             await _db!.CreateTableAsync<DevWorkflowDeviceSetting>();
             await _db!.CreateTableAsync<DevWorkflowProject>();

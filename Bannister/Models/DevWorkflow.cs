@@ -36,6 +36,35 @@ public class DevProgrammingConstraint
     public int SortOrder { get; set; }
 }
 
+[Table("dev_global_programming_constraints")]
+public class DevGlobalProgrammingConstraint
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    public string Text { get; set; } = "";
+    public int SortOrder { get; set; }
+}
+
+[Table("dev_project_programming_constraints")]
+public class DevProjectProgrammingConstraint
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    public string Text { get; set; } = "";
+    public int SortOrder { get; set; }
+}
+
+[Table("dev_constraint_migrations")]
+public class DevConstraintMigration
+{
+    [PrimaryKey] public string Username { get; set; } = "";
+    public DateTime CompletedAt { get; set; } = DateTime.UtcNow;
+    public int LegacyConstraintCount { get; set; }
+    public int ProjectCount { get; set; }
+    public int ProjectConstraintCount { get; set; }
+}
+
 [Table("dev_workflow_overrides")]
 public class DevWorkflowOverride
 {

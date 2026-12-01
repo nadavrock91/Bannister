@@ -3,6 +3,12 @@ using Bannister.Models;
 
 namespace Bannister.Services;
 
+public sealed record DevConstraintMigrationResult(
+    bool Performed,
+    int GlobalConstraintCount,
+    int ProjectCount,
+    int ProjectConstraintCount);
+
 public class DevWorkflowService
 {
     private readonly DatabaseService _db;
@@ -17,6 +23,9 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflow>();
         await conn.CreateTableAsync<DevWorkflowStep>();
         await conn.CreateTableAsync<DevProgrammingConstraint>();
+        await conn.CreateTableAsync<DevGlobalProgrammingConstraint>();
+        await conn.CreateTableAsync<DevProjectProgrammingConstraint>();
+        await conn.CreateTableAsync<DevConstraintMigration>();
         await conn.CreateTableAsync<DevWorkflowOverride>();
         await conn.CreateTableAsync<DevWorkflowDeviceSetting>();
         await conn.CreateTableAsync<DevWorkflowProject>();
@@ -67,21 +76,221 @@ public class DevWorkflowService
     public async Task DeleteStepAsync(DevWorkflowStep item)
     { await InitAsync(); var conn = await _db.GetConnectionAsync(); await conn.DeleteAsync(item); }
 
-    public async Task<List<DevProgrammingConstraint>> GetConstraintsAsync(string username)
+    public async Task<DevConstraintMigrationResult> EnsureConstraintMigrationAsync(string username)
     {
-        await InitAsync(); var conn = await _db.GetConnectionAsync();
-        return await conn.Table<DevProgrammingConstraint>().Where(x => x.Username == username)
+        await InitAsync();
+        await MigrateLegacyRepoAsync(username);
+        var conn = await _db.GetConnectionAsync();
+        var completed = await conn.Table<DevConstraintMigration>()
+            .Where(x => x.Username == username).FirstOrDefaultAsync();
+        if (completed != null)
+            return new(false, completed.LegacyConstraintCount, completed.ProjectCount,
+                completed.ProjectConstraintCount);
+
+        bool performed = false;
+        int globalCount = 0;
+        int projectCount = 0;
+        int projectConstraintCount = 0;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var existingMarker = db.Table<DevConstraintMigration>()
+                .FirstOrDefault(x => x.Username == username);
+            if (existingMarker != null)
+            {
+                globalCount = existingMarker.LegacyConstraintCount;
+                projectCount = existingMarker.ProjectCount;
+                projectConstraintCount = existingMarker.ProjectConstraintCount;
+                return;
+            }
+
+            var legacy = db.Table<DevProgrammingConstraint>()
+                .Where(x => x.Username == username)
+                .ToList()
+                .OrderBy(x => x.SortOrder)
+                .ThenBy(x => x.Id)
+                .ToList();
+            var projects = db.Table<DevWorkflowProject>()
+                .Where(x => x.Username == username)
+                .ToList();
+            foreach (var constraint in legacy)
+            {
+                db.Insert(new DevGlobalProgrammingConstraint
+                {
+                    Username = username,
+                    Text = constraint.Text,
+                    SortOrder = constraint.SortOrder
+                });
+            }
+            foreach (var project in projects)
+            {
+                foreach (var constraint in legacy)
+                {
+                    db.Insert(new DevProjectProgrammingConstraint
+                    {
+                        Username = username,
+                        ProjectId = project.Id,
+                        Text = constraint.Text,
+                        SortOrder = constraint.SortOrder
+                    });
+                }
+            }
+
+            globalCount = legacy.Count;
+            projectCount = projects.Count;
+            projectConstraintCount = legacy.Count * projects.Count;
+            db.Insert(new DevConstraintMigration
+            {
+                Username = username,
+                CompletedAt = DateTime.UtcNow,
+                LegacyConstraintCount = globalCount,
+                ProjectCount = projectCount,
+                ProjectConstraintCount = projectConstraintCount
+            });
+            performed = true;
+        });
+        return new(performed, globalCount, projectCount, projectConstraintCount);
+    }
+
+    public async Task<List<DevGlobalProgrammingConstraint>> GetGlobalConstraintsAsync(string username)
+    {
+        await EnsureConstraintMigrationAsync(username);
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevGlobalProgrammingConstraint>().Where(x => x.Username == username)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
     }
 
-    public async Task SaveConstraintAsync(DevProgrammingConstraint item)
+    public async Task SaveGlobalConstraintAsync(DevGlobalProgrammingConstraint item)
     {
-        await InitAsync(); var conn = await _db.GetConnectionAsync();
+        await EnsureConstraintMigrationAsync(item.Username); var conn = await _db.GetConnectionAsync();
         if (item.Id == 0) await conn.InsertAsync(item); else await conn.UpdateAsync(item);
     }
 
-    public async Task DeleteConstraintAsync(DevProgrammingConstraint item)
+    public async Task DeleteGlobalConstraintAsync(DevGlobalProgrammingConstraint item)
     { await InitAsync(); var conn = await _db.GetConnectionAsync(); await conn.DeleteAsync(item); }
+
+    public async Task<List<DevProjectProgrammingConstraint>> GetProjectConstraintsAsync(
+        string username, int projectId)
+    {
+        await EnsureConstraintMigrationAsync(username); var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevProjectProgrammingConstraint>()
+            .Where(x => x.Username == username && x.ProjectId == projectId)
+            .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
+    }
+
+    public async Task SaveProjectConstraintAsync(DevProjectProgrammingConstraint item)
+    {
+        await EnsureConstraintMigrationAsync(item.Username); var conn = await _db.GetConnectionAsync();
+        if (item.Id == 0) await conn.InsertAsync(item); else await conn.UpdateAsync(item);
+    }
+
+    public async Task DeleteProjectConstraintAsync(DevProjectProgrammingConstraint item)
+    { await InitAsync(); var conn = await _db.GetConnectionAsync(); await conn.DeleteAsync(item); }
+
+    public async Task<Dictionary<int, int>> GetProjectConstraintCountsAsync(string username)
+    {
+        await EnsureConstraintMigrationAsync(username); var conn = await _db.GetConnectionAsync();
+        var rows = await conn.Table<DevProjectProgrammingConstraint>()
+            .Where(x => x.Username == username).ToListAsync();
+        return rows.GroupBy(x => x.ProjectId).ToDictionary(group => group.Key, group => group.Count());
+    }
+
+    public async Task<DevWorkflowProject> CreateProjectWithConstraintsAsync(
+        DevWorkflowProject project, IReadOnlyCollection<int> globalConstraintIds)
+    {
+        await EnsureConstraintMigrationAsync(project.Username); var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            db.Insert(project);
+            var selectedIds = globalConstraintIds.ToHashSet();
+            var globals = db.Table<DevGlobalProgrammingConstraint>()
+                .Where(x => x.Username == project.Username)
+                .ToList()
+                .Where(x => selectedIds.Contains(x.Id))
+                .OrderBy(x => x.SortOrder)
+                .ThenBy(x => x.Id)
+                .ToList();
+            for (int index = 0; index < globals.Count; index++)
+            {
+                db.Insert(new DevProjectProgrammingConstraint
+                {
+                    Username = project.Username,
+                    ProjectId = project.Id,
+                    Text = globals[index].Text,
+                    SortOrder = index
+                });
+            }
+        });
+        return project;
+    }
+
+    public async Task AddGlobalConstraintAsync(
+        DevGlobalProgrammingConstraint constraint, IReadOnlyCollection<int> projectIds)
+    {
+        await EnsureConstraintMigrationAsync(constraint.Username); var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            db.Insert(constraint);
+            foreach (int projectId in projectIds.Distinct())
+            {
+                bool projectExists = db.Table<DevWorkflowProject>()
+                    .Where(x => x.Id == projectId && x.Username == constraint.Username)
+                    .Count() > 0;
+                if (!projectExists) continue;
+                bool alreadyExists = db.Table<DevProjectProgrammingConstraint>()
+                    .Where(x => x.Username == constraint.Username && x.ProjectId == projectId &&
+                                x.Text == constraint.Text)
+                    .Count() > 0;
+                if (alreadyExists) continue;
+                var projectConstraints = db.Table<DevProjectProgrammingConstraint>()
+                    .Where(x => x.Username == constraint.Username && x.ProjectId == projectId)
+                    .ToList();
+                int sortOrder = projectConstraints.Count == 0
+                    ? 0
+                    : projectConstraints.Max(x => x.SortOrder) + 1;
+                db.Insert(new DevProjectProgrammingConstraint
+                {
+                    Username = constraint.Username,
+                    ProjectId = projectId,
+                    Text = constraint.Text,
+                    SortOrder = sortOrder
+                });
+            }
+        });
+    }
+
+    public async Task AddGlobalConstraintsToProjectAsync(
+        string username, int projectId, IReadOnlyCollection<int> globalConstraintIds)
+    {
+        await EnsureConstraintMigrationAsync(username); var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var selectedIds = globalConstraintIds.ToHashSet();
+            var globals = db.Table<DevGlobalProgrammingConstraint>()
+                .Where(x => x.Username == username)
+                .ToList()
+                .Where(x => selectedIds.Contains(x.Id))
+                .OrderBy(x => x.SortOrder)
+                .ThenBy(x => x.Id)
+                .ToList();
+            var existing = db.Table<DevProjectProgrammingConstraint>()
+                .Where(x => x.Username == username && x.ProjectId == projectId)
+                .ToList();
+            int nextOrder = existing.Count == 0 ? 0 : existing.Max(x => x.SortOrder) + 1;
+            var existingText = existing.Select(x => x.Text.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var global in globals)
+            {
+                if (!existingText.Add(global.Text.Trim())) continue;
+                db.Insert(new DevProjectProgrammingConstraint
+                {
+                    Username = username,
+                    ProjectId = projectId,
+                    Text = global.Text,
+                    SortOrder = nextOrder++
+                });
+            }
+        });
+    }
 
     public async Task SaveOverrideAsync(DevWorkflowOverride item)
     { await InitAsync(); var conn = await _db.GetConnectionAsync(); await conn.InsertAsync(item); }
@@ -112,10 +321,16 @@ public class DevWorkflowService
     public async Task DeleteProjectAsync(DevWorkflowProject project)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
-        foreach (var folder in await conn.Table<DevWorkflowProjectFolder>()
-                     .Where(x => x.ProjectId == project.Id).ToListAsync())
-            await conn.DeleteAsync(folder);
-        await conn.DeleteAsync(project);
+        await conn.RunInTransactionAsync(db =>
+        {
+            foreach (var folder in db.Table<DevWorkflowProjectFolder>()
+                         .Where(x => x.ProjectId == project.Id).ToList())
+                db.Delete(folder);
+            foreach (var constraint in db.Table<DevProjectProgrammingConstraint>()
+                         .Where(x => x.ProjectId == project.Id).ToList())
+                db.Delete(constraint);
+            db.Delete(project);
+        });
         if (await GetLastUsedProjectIdAsync() == project.Id)
             await SetLastUsedProjectIdAsync(null);
     }
