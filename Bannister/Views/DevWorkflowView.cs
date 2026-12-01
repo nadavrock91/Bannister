@@ -636,17 +636,29 @@ public class DevWorkflowView : ContentView
             ? new List<string> { normalized.Trim() }
             : nonEmptyLines;
 
-        var allGlobals = await _service.GetAllGlobalConstraintsAsync(Username);
+        var activeGlobals = await _service.GetGlobalConstraintsAsync(Username);
+        var archivedGlobals = await _service.GetArchivedGlobalConstraintsAsync(Username);
+        var allGlobals = activeGlobals.Concat(archivedGlobals).ToList();
         var existing = allGlobals
-            .Select(item => DevWorkflowService.NormalizeConstraintText(item.Text))
-            .ToHashSet(StringComparer.Ordinal);
+            .Where(item => DevWorkflowService.NormalizeConstraintText(item.Text).Length > 0)
+            .GroupBy(item => DevWorkflowService.NormalizeConstraintText(item.Text))
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+        var requestedKeys = new HashSet<string>(StringComparer.Ordinal);
         var additions = new List<string>();
-        var duplicates = new List<string>();
+        var activeDuplicates = new List<string>();
+        var archivedDuplicates = new List<string>();
+        var repeatedInput = new List<string>();
         foreach (string text in requested)
         {
             string key = DevWorkflowService.NormalizeConstraintText(text);
             if (key.Length == 0) continue;
-            if (!existing.Add(key)) duplicates.Add(text);
+            if (existing.TryGetValue(key, out var matches))
+            {
+                if (matches.Any(item => item.IsArchived != true)) activeDuplicates.Add(text);
+                else archivedDuplicates.Add(text);
+                continue;
+            }
+            if (!requestedKeys.Add(key)) repeatedInput.Add(text);
             else additions.Add(text);
         }
 
@@ -678,10 +690,20 @@ public class DevWorkflowView : ContentView
         await RefreshAsync();
         var report = new List<string>();
         if (additions.Count > 0) report.Add($"Added {additions.Count} global constraint(s).");
-        if (duplicates.Count > 0)
+        if (activeDuplicates.Count > 0)
         {
-            report.Add($"Skipped {duplicates.Count} duplicate(s):");
-            report.AddRange(duplicates.Select(text => $"• {text}"));
+            report.Add("Already exists in Global constraints:");
+            report.AddRange(activeDuplicates.Select(text => $"• {text}"));
+        }
+        if (archivedDuplicates.Count > 0)
+        {
+            report.Add("Already exists in Archived — restore it instead:");
+            report.AddRange(archivedDuplicates.Select(text => $"• {text}"));
+        }
+        if (repeatedInput.Count > 0)
+        {
+            report.Add("Repeated in this input:");
+            report.AddRange(repeatedInput.Select(text => $"• {text}"));
         }
         if (report.Count == 0) report.Add("No constraints were added.");
         await ShowMessageAsync("Global constraints", string.Join("\n", report));
@@ -1038,15 +1060,55 @@ public class DevWorkflowView : ContentView
                 ? new List<string> { normalized.Trim() }
                 : lines;
             var enabledIds = await _service.GetEnabledGlobalConstraintIdsAsync(Username, project.Id);
+            var activeGlobals = await _service.GetGlobalConstraintsAsync(Username);
+            var archivedGlobals = await _service.GetArchivedGlobalConstraintsAsync(Username);
+            var activeProjectOnly = await _service.GetProjectOnlyConstraintsAsync(Username, project.Id);
+            var archivedProjectOnly = await _service.GetArchivedProjectOnlyConstraintsAsync(
+                Username, project.Id);
+            var activeGlobalKeys = activeGlobals
+                .Select(item => DevWorkflowService.NormalizeConstraintText(item.Text))
+                .ToHashSet(StringComparer.Ordinal);
+            var archivedGlobalKeys = archivedGlobals
+                .Select(item => DevWorkflowService.NormalizeConstraintText(item.Text))
+                .ToHashSet(StringComparer.Ordinal);
+            var activeProjectKeys = activeProjectOnly
+                .Select(item => DevWorkflowService.NormalizeConstraintText(item.Text))
+                .ToHashSet(StringComparer.Ordinal);
+            var archivedProjectKeys = archivedProjectOnly
+                .Select(item => DevWorkflowService.NormalizeConstraintText(item.Text))
+                .ToHashSet(StringComparer.Ordinal);
+            var inputKeys = new HashSet<string>(StringComparer.Ordinal);
             var added = new List<string>();
             var switchedOn = new List<string>();
             var alreadyOn = new List<string>();
+            var activeDuplicates = new List<string>();
+            var archivedDuplicates = new List<string>();
+            var repeatedInput = new List<string>();
             foreach (string value in requested)
             {
+                string key = DevWorkflowService.NormalizeConstraintText(value);
+                if (key.Length == 0) continue;
+                if (activeProjectKeys.Contains(key) && !activeGlobalKeys.Contains(key))
+                {
+                    activeDuplicates.Add(value);
+                    continue;
+                }
+                if (!activeGlobalKeys.Contains(key) &&
+                    (archivedGlobalKeys.Contains(key) || archivedProjectKeys.Contains(key)))
+                {
+                    archivedDuplicates.Add(value);
+                    continue;
+                }
+                if (!inputKeys.Add(key))
+                {
+                    repeatedInput.Add(value);
+                    continue;
+                }
                 var save = await _service.AddProjectOnlyConstraintAsync(Username, project.Id, value);
                 if (!save.ConvertedToGlobal)
                 {
                     added.Add(value);
+                    activeProjectKeys.Add(key);
                     continue;
                 }
                 if (save.GlobalConstraint != null && enabledIds.Add(save.GlobalConstraint.Id))
@@ -1069,6 +1131,21 @@ public class DevWorkflowView : ContentView
             {
                 report.Add("Already switched on:");
                 report.AddRange(alreadyOn.Select(text => $"• {text}"));
+            }
+            if (activeDuplicates.Count > 0)
+            {
+                report.Add("Already exists for this project:");
+                report.AddRange(activeDuplicates.Select(text => $"• {text}"));
+            }
+            if (archivedDuplicates.Count > 0)
+            {
+                report.Add("Already exists in Archived — restore it instead:");
+                report.AddRange(archivedDuplicates.Select(text => $"• {text}"));
+            }
+            if (repeatedInput.Count > 0)
+            {
+                report.Add("Repeated in this input:");
+                report.AddRange(repeatedInput.Select(text => $"• {text}"));
             }
             status.Text = string.Join("\n", report);
             addEntry.Text = "";

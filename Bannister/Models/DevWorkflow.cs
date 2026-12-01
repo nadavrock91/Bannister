@@ -43,7 +43,7 @@ public class DevGlobalProgrammingConstraint
     [Indexed] public string Username { get; set; } = "";
     public string Text { get; set; } = "";
     public int SortOrder { get; set; }
-    public bool IsArchived { get; set; }
+    public bool? IsArchived { get; set; } = false;
 }
 
 [Table("dev_project_programming_constraints")]
@@ -82,7 +82,7 @@ public class DevProjectOnlyConstraint
     [Indexed] public string Username { get; set; } = "";
     [Indexed] public int ProjectId { get; set; }
     public string Text { get; set; } = "";
-    public bool IsArchived { get; set; }
+    public bool? IsArchived { get; set; } = false;
 }
 
 [Table("dev_project_constraint_order")]
