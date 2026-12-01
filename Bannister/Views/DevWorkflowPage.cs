@@ -12,8 +12,7 @@ public class DevWorkflowPage : Bannister.Views.ModeThemedPage
 
         _view = new DevWorkflowView(
             () => auth.CurrentUsername,
-            service,
-            showAlert: (title, message) => DisplayAlert(title, message, "OK"));
+            service);
         Content = _view;
     }
 

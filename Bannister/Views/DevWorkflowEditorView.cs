@@ -227,12 +227,58 @@ public class DevWorkflowEditorView : ContentView
     private async Task DeleteAsync()
     {
         if (_source == null) return;
-        var page = Application.Current?.Windows.FirstOrDefault()?.Page;
-        if (page == null || !await page.DisplayAlert(
-                "Delete Workflow", $"Delete '{_source.Name}'?", "Delete", "Cancel")) return;
+        if (!await ConfirmDeleteAsync()) return;
         await _service.DeleteWorkflowAsync(_source);
         await _service.SetLastUsedWorkflowIdAsync(null);
         if (Deleted != null) await Deleted.Invoke();
+    }
+
+    private async Task<bool> ConfirmDeleteAsync()
+    {
+        ModeThemedPage? page = null;
+        for (Element? element = this; element != null; element = element.Parent)
+        {
+            if (element is not ModeThemedPage themedPage) continue;
+            page = themedPage;
+            break;
+        }
+        if (page == null) return false;
+        var result = new TaskCompletionSource<bool>();
+        var message = (new Label
+        {
+            Text = $"Delete '{_source!.Name}'?",
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var title = (new Label
+        {
+            Text = "Delete Workflow",
+            FontSize = 20,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var delete = Button("Delete", ThemeKey.ErrorButtonBackground);
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        var buttons = new FlexLayout
+        {
+            Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center
+        };
+        buttons.Children.Add(delete);
+        buttons.Children.Add(cancel);
+        ViewportPopupHandle? popup = null;
+        void Complete(bool value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        delete.Clicked += (_, _) => Complete(true);
+        cancel.Clicked += (_, _) => Complete(false);
+        popup = ViewportPopup.Show(
+            page, message, buttons, title, maximumWidth: 620, maximumHeight: 420);
+        return await result.Task;
     }
 
     private void Move(int from, int to)

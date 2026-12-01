@@ -573,8 +573,7 @@ public class MainPage : ContentPage
         var view = new DevWorkflowView(
             () => _username,
             _devWorkflowService,
-            compact: true,
-            showAlert: (title, message) => DisplayAlert(title, message, "OK"));
+            compact: true);
         var page = new ModeThemedPage
         {
             Title = "Dev Workflow",

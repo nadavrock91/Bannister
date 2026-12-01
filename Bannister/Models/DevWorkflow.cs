@@ -65,6 +65,46 @@ public class DevConstraintMigration
     public int ProjectConstraintCount { get; set; }
 }
 
+[Table("dev_project_global_constraints")]
+public class DevProjectGlobalConstraint
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    [Indexed] public int GlobalConstraintId { get; set; }
+}
+
+[Table("dev_project_only_constraints")]
+public class DevProjectOnlyConstraint
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    public string Text { get; set; } = "";
+}
+
+[Table("dev_project_constraint_order")]
+public class DevProjectConstraintOrder
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    public string ConstraintKind { get; set; } = "";
+    public int ConstraintId { get; set; }
+    public int SortOrder { get; set; }
+}
+
+[Table("dev_constraint_model_migrations")]
+public class DevConstraintModelMigration
+{
+    [PrimaryKey] public string Username { get; set; } = "";
+    public DateTime CompletedAt { get; set; } = DateTime.UtcNow;
+    public int ProjectCount { get; set; }
+    public int GlobalLinkCount { get; set; }
+    public int ProjectOnlyCount { get; set; }
+    public string ReportText { get; set; } = "";
+}
+
 [Table("dev_workflow_overrides")]
 public class DevWorkflowOverride
 {
