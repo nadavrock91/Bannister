@@ -168,7 +168,7 @@ internal static partial class WebsiteWorkflowProvider
             Register(name,[],async (page,site,journal,values) =>
             {
                 var message = values.GetValueOrDefault("commit") ?? site.PendingCommitMessage;
-                if (name == "Recover legacy commit" && journal.Get("legacyRecoveryChoice") == null)
+                if (name == "Recover legacy commit" && journal.Get("recoveryResult") == null && journal.Get("legacyRecoveryChoice") == null)
                     await journal.SetAsync("legacyRecoveryChoice",await ChooseRecoveryAsync(page,site.EffectiveFolder));
                 if (name != "Deploy")
                 {
@@ -181,6 +181,7 @@ internal static partial class WebsiteWorkflowProvider
                     try { await DeployAsync(page,websites(),site,journal); }
                     catch (Exception ex) when (name == "Deploy" && journal.Get("deployment") == null)
                     {
+                        site.PendingTaskTitle = values.GetValueOrDefault("title") ?? site.PendingTaskTitle;
                         return new() { ["deployError"] = ex.Message, ["diagnosisPrompt"] = BuildDeployErrorPrompt(site,ex.Message) };
                     }
                 }

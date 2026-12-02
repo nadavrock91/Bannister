@@ -10,7 +10,7 @@ internal static partial class WebsiteWorkflowProvider
 {
     public static void Register(DevWorkflowService service, Func<WebsiteProjectService> websites, Func<OwnerModeService> owner)
     {
-        RegisterTaskActions(service, websites);
+        RegisterTaskActions(service, websites, owner);
         void Parser(string name, string[] outputs, Func<string, Dictionary<string,string>> parse) =>
             service.Register(new("Website Builder", name, name, true, [], outputs,
                 (_, _, text) => Task.FromResult(parse(text.ReplaceLineEndings("\n")))));
@@ -43,6 +43,8 @@ internal static partial class WebsiteWorkflowProvider
         void Prompt(string name, Func<WebsiteProject,string> build) =>
             service.Register(new("Website Builder", name, name, false, [], ["prompt"], async (run, _, _) =>
             {
+                if (name == "Stuck timeline" && !await owner().IsUnlockedAsync())
+                    throw new InvalidOperationException("Unlock owner mode first.");
                 if (run.HostKey != "Website Builder" || !int.TryParse(run.HostRecordId, out int id))
                     throw new InvalidOperationException("Open this workflow from Website Builder.");
                 var site = await websites().GetByIdAsync(id);
@@ -54,8 +56,111 @@ internal static partial class WebsiteWorkflowProvider
         Prompt("Vision refinement", site => string.Format(VisionRefinementPromptTemplate, site.Title, site.VisionRaw));
         Prompt("QA exploration", site => BuildQAExplorationPrompt(site) + BuildConstraintsBlock(site));
         Prompt("Next single task", site => BuildNextTaskPrompt(site) + BuildConstraintsBlock(site));
+        Prompt("Stuck timeline", StuckPrompt);
+        Prompt("QA template", site => {
+            var url = !string.IsNullOrWhiteSpace(site.SiteUrl) ? site.SiteUrl :
+                !string.IsNullOrWhiteSpace(site.Title) ? "https://" + site.Title : "";
+            return (url.Length == 0 ? "" : $"SITE TO TEST: {url}\n\n") + DefaultQAPromptTemplate + BuildConstraintsBlock(site);
+        });
         RegisterRelease(service, websites, owner);
     }
+
+    private static string StuckPrompt(WebsiteProject project)
+    {
+        var taskLines = (project.CompletedTaskTitles ?? "")
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+
+        var commitLines = (project.CommitStatements ?? "")
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+
+        if (taskLines.Count == 0 && commitLines.Count == 0)
+        {
+            throw new InvalidOperationException("No tasks or commits logged yet.");
+        }
+
+        // Merge and interleave by date descending
+        var merged = new List<(DateTime Date, string Type, string Text)>();
+
+        foreach (var line in taskLines)
+        {
+            var parsed = TryParseDatedLine(line);
+            merged.Add((parsed.Date, "TASK", parsed.Text));
+        }
+
+        foreach (var line in commitLines)
+        {
+            var parsed = TryParseDatedLine(line);
+            merged.Add((parsed.Date, "COMMIT", parsed.Text));
+        }
+
+        // Stable sort: newest first, within same date preserve original order
+        merged = merged
+            .Select((item, idx) => (item, idx))
+            .OrderByDescending(x => x.item.Date)
+            .ThenBy(x => x.idx)
+            .Select(x => x.item)
+            .ToList();
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("You are analyzing a software development workflow for signs of being stuck.");
+        sb.AppendLine("Below is an interleaved timeline of TASK completions (website building QA tasks) and COMMIT statements (actual code changes to the Website Builder page itself — the orchestration tool).");
+        sb.AppendLine();
+        sb.AppendLine("CRITICAL: A COMMIT entry means the development tooling itself was changed. When you see a COMMIT, the workflow may have been unblocked or restructured. Do NOT treat tasks before and after a tooling COMMIT as part of the same stuck pattern. Evaluate each segment between COMMITs independently.");
+        sb.AppendLine();
+        sb.AppendLine($"PROJECT: {project.Title}");
+        sb.AppendLine($"PROGRESS: {project.TaskCount} of {project.TaskTarget} tasks completed");
+        sb.AppendLine();
+
+        var vision = GetProjectVisionContext(project);
+        sb.AppendLine("VISION:");
+        sb.AppendLine(vision);
+        sb.AppendLine();
+
+        sb.AppendLine("TIMELINE (newest first):");
+        sb.AppendLine("─────────────────────────────────────────");
+
+        foreach (var entry in merged)
+        {
+            var dateStr = entry.Date == DateTime.MinValue ? "????" : entry.Date.ToString("yyyy-MM-dd");
+            sb.AppendLine($"[{entry.Type}] {dateStr}: {entry.Text}");
+        }
+
+        sb.AppendLine("─────────────────────────────────────────");
+        sb.AppendLine();
+        sb.AppendLine("ANALYSIS REQUEST:");
+        sb.AppendLine("1. Identify any repeated patterns suggesting the workflow is stuck (same items appearing across multiple tasks, recurring failures, circular fixes).");
+        sb.AppendLine("2. For each stuck pattern found, note whether a COMMIT entry after it may have resolved it.");
+        sb.AppendLine("3. Rate current stuck risk: LOW / MEDIUM / HIGH with explanation.");
+        sb.AppendLine("4. If stuck, suggest what category of change (tooling commit vs QA task vs architecture) is most likely to unblock progress.");
+        sb.AppendLine();
+        sb.AppendLine("RESPONSE FORMAT:");
+        sb.AppendLine("After your analysis, output a JSON block wrapped in ```json fences with EXACTLY this shape:");
+        sb.AppendLine("```json");
+        sb.AppendLine("{");
+        sb.AppendLine("  \"Rating\": \"LOW|MEDIUM|HIGH\",");
+        sb.AppendLine("  \"Summary\": \"One or two sentence summary of current workflow health.\",");
+        sb.AppendLine("  \"Patterns\": [");
+        sb.AppendLine("    { \"Name\": \"Short pattern name\", \"Status\": \"ACTIVE|RESOLVED|EMERGING\", \"Detail\": \"Brief explanation\" }");
+        sb.AppendLine("  ]");
+        sb.AppendLine("}");
+        sb.AppendLine("```");
+        return sb.ToString();
+    }
+    private static (DateTime Date, string Text) TryParseDatedLine(string line)
+    {
+        // Expected format: "yyyy-MM-dd: text"
+        if (line.Length >= 11 && line[4] == '-' && line[7] == '-' && line[10] == ':')
+        {
+            var dateStr = line[..10];
+            var text = line.Length > 12 ? line[12..].Trim() : "";
+            if (DateTime.TryParseExact(dateStr, "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var d))
+                return (d, text);
+        }
+        return (DateTime.MinValue, line);
+    }
+
 
     internal static string BuildCleanupPrompt(WebsiteProject project, string taskTitle, string codexPrompt, HashSet<string> blockedItems)
     {

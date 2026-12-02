@@ -247,7 +247,9 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy");
+        var host = _run?.HostKey ?? _selected?.DefaultHostKey;
+        bool unavailableHost = host == "Website Builder" && !_service.Handlers.Keys.Any(k => k.StartsWith(host + "/", StringComparison.Ordinal));
+        bool extended = unavailableHost || step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy");
         checkBox.IsEnabled = !extended;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
@@ -258,7 +260,7 @@ public class DevWorkflowView : ContentView
             LineBreakMode = LineBreakMode.WordWrap, VerticalOptions = LayoutOptions.Center
         }, 1, 0);
         var headingActions = new HorizontalStackLayout { Spacing = 4 };
-        if (step.StepType is "Check" or "Wrap & Copy")
+        if (!unavailableHost && step.StepType is ("Check" or "Wrap & Copy"))
         {
             var run = Small(string.IsNullOrWhiteSpace(state.Message) ? "Run" : "Re-run", ThemeKey.HighlightVioletText);
             run.IsEnabled = !state.Skipped;
@@ -270,12 +272,12 @@ public class DevWorkflowView : ContentView
             headingActions.Children.Add(run);
         }
         string? handlerKey = step.StepType == "Paste & Apply" ? step.Parser : step.StepType;
-        bool missing = extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
+        bool missing = unavailableHost || extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
             !_service.Handlers.ContainsKey(handlerKey ?? "");
         if (extended && !state.Done && !state.Skipped)
         {
             if (missing)
-                stack.Children.Add((new Label { Text = $"This step needs {handlerKey?.Split('/')[0]} — open it in Bannister" })
+                stack.Children.Add((new Label { Text = $"This step needs {(unavailableHost ? host : handlerKey?.Split('/')[0])} — open it in Bannister" })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
             else
             {
@@ -305,7 +307,7 @@ public class DevWorkflowView : ContentView
             stack.Children.Add((new Label { Text = state.Message, FontSize = 12, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, state.Done ? ThemeKey.SuccessText : ThemeKey.ErrorText, ThemeKey.PageText3, classifyPageText: true));
 
         var actions = new HorizontalStackLayout { Spacing = 5 };
-        if (step.StepType == "Copy" && !state.Done && !state.Skipped)
+        if (!unavailableHost && step.StepType == "Copy" && !state.Done && !state.Skipped)
         {
             var copy = Small("Copy", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await GuardRunAsync(() => CopyAndCompleteAsync(step)); actions.Children.Add(copy);
         }
@@ -676,7 +678,8 @@ public class DevWorkflowView : ContentView
     {
         BeginRun();
         var target = rejected ? step.RejectedNext : step.ApprovedNext;
-        if (IsFinished(step) && int.TryParse(target, out int number))
+        if (IsFinished(step) && target == "end") _run!.CurrentStepId = 0;
+        else if (IsFinished(step) && int.TryParse(target, out int number))
         {
             if (number < 1 || number > _steps.Count) throw new InvalidOperationException("Transition target is outside this run.");
             var next = _steps[number - 1];
@@ -686,7 +689,9 @@ public class DevWorkflowView : ContentView
         else if (IsFinished(step) && _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)))
             _run!.CurrentStepId = _steps.Skip(step.SortOrder + 1).FirstOrDefault()?.Id ?? 0;
         else _run!.CurrentStepId = _steps.FirstOrDefault(x => !IsFinished(x))?.Id ?? 0;
+        if (_run!.CurrentStepId == 0 && _run.HostKey == "Website Builder") _run.Ended = DateTime.UtcNow;
         await PersistAsync(apply);
+        if (_run.Ended != null) await RefreshAsync();
     }
 
     private async Task EvaluateAsync(DevWorkflowStep step)

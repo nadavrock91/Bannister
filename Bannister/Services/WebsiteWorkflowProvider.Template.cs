@@ -40,6 +40,36 @@ internal static partial class WebsiteWorkflowProvider
         db.Insert(new DevWorkflowStep { Username = workflow.Username, WorkflowId = workflow.Id, SortOrder = insertion,
             StepType = "Copy", InputName = "diagnosisPrompt", Text = "Copy deployment diagnosis prompt", ApprovedNext = (deploy+1).ToString() });
     }
+    internal static void InstallWebsiteUtilities(SQLite.SQLiteConnection db, DevWorkflow workflow)
+    {
+        var steps = db.Table<DevWorkflowStep>().Where(s => s.WorkflowId == workflow.Id).OrderBy(s => s.SortOrder).ThenBy(s => s.Id).ToList();
+        var terminal = steps.FirstOrDefault(s => s.Text == "Website workflow finished");
+        int end = steps.Count + 1;
+        // Keep existing transition numbers intact. The terminal explicitly finishes before the utility entries.
+        if (terminal != null) { terminal.ApprovedNext = "end"; db.Update(terminal); }
+        void Add(string name, string type, string? input = null, string? next = null)
+        {
+            db.Insert(new DevWorkflowStep { WorkflowId = workflow.Id, Username = workflow.Username, SortOrder = end++ - 1,
+                Text = name, StepType = type, InputName = input, Parser = type == "Paste & Apply" ? "Website Builder/" + name : null,
+                ApprovedNext = next });
+        }
+        Add("QA template","Website Builder/QA template");
+        Add("Copy QA template","Copy","prompt");
+        var saveReport = end.ToString();
+        Add("Save QA report","Paste & Apply",next:"end");
+        Add("Stuck timeline","Website Builder/Stuck timeline");
+        int import = steps.FindIndex(s => s.Parser == "Website Builder/Import stuck analysis");
+        Add("Copy timeline","Copy","prompt", import < 0 ? "end" : (import+1).ToString());
+        Add("Investigate stuck","Website Builder/Investigate stuck");
+        Add("Copy investigation","Copy","prompt","end");
+        Add("QA exploration","Website Builder/QA exploration");
+        Add("Copy exploration prompt","Copy","prompt",saveReport);
+        Add("Update summary","Website Builder/Update summary");
+        Add("Copy summary prompt","Copy","prompt","end");
+        Add("Vision refinement","Website Builder/Vision refinement");
+        Add("Copy vision prompt","Copy","prompt","end");
+    }
+
     internal static List<DevWorkflowStep> TemplateSteps()
     {
         const string provider = "Website Builder/";

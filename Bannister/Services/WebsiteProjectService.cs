@@ -6,11 +6,6 @@ namespace Bannister.Services;
 public class WebsiteProjectService
 {
     private readonly DatabaseService _db;
-    private static readonly JsonSerializerOptions QueuedTasksJsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
-
     public DevWorkflowService Dev { get; }
 
     public WebsiteProjectService(DatabaseService db, DevWorkflowService dev)
@@ -65,20 +60,6 @@ public class WebsiteProjectService
         change(site);
         site.UpdatedAt = DateTime.UtcNow;
         db.Update(site);
-    }
-
-    internal async Task SaveVerificationAsync(WebsiteProject project, IReadOnlyDictionary<string,string> values)
-    {
-        EnsureWritable();
-        var conn = await _db.GetConnectionAsync();
-        await conn.RunInTransactionAsync(db =>
-        {
-            var current = db.Get<WebsiteProject>(project.Id);
-            if (current.Username != project.Username) throw new InvalidOperationException("Website owner changed.");
-            WebsiteWorkflowProvider.ApplyVerification(current,values);
-            current.UpdatedAt = DateTime.UtcNow;
-            db.Update(current);
-        });
     }
 
     public bool IsReadOnly => _db.IsReadOnly;
@@ -139,6 +120,8 @@ public class WebsiteProjectService
                 var stored = db.Get<WebsiteProject>(project.Id);
                 if ((stored.DevLinkVersion ?? 0) != (project.DevLinkVersion ?? 0))
                     throw new InvalidOperationException("The Dev Workflow link changed. Reload the website project.");
+                project.MigratedWorkflowRunId = stored.MigratedWorkflowRunId;
+                project.PendingWorkflowMigrationReport = stored.PendingWorkflowMigrationReport;
                 db.Update(project);
             });
         }
@@ -167,13 +150,19 @@ public class WebsiteProjectService
             if (stored.Username != site.Username || stored.DevProjectId.GetValueOrDefault() <= 0 ||
                 stored.DevProjectId != site.DevProjectId) throw new InvalidOperationException("Link the website project first.");
             string key = $"website/{site.Id}/project/{stored.DevProjectId}";
-            workflow = db.Table<DevWorkflow>().FirstOrDefault(w => w.Username == site.Username && w.HostTemplateKey == key);
+            workflow = db.Table<DevWorkflow>().FirstOrDefault(w => w.Username == site.Username && (w.HostTemplateKey == key || w.HostTemplateKey == key + "/runner"));
             if (workflow != null)
             {
                 WebsiteWorkflowProvider.UpgradeReleaseSteps(db,workflow);
+                if (workflow.HostTemplateKey == key)
+                {
+                    WebsiteWorkflowProvider.InstallWebsiteUtilities(db,workflow);
+                    workflow.HostTemplateKey = key + "/runner";
+                    db.Update(workflow);
+                }
                 return;
             }
-            workflow = new DevWorkflow { Username = site.Username, Name = "Website task", HostTemplateKey = key,
+            workflow = new DevWorkflow { Username = site.Username, Name = "Website task", HostTemplateKey = key + "/runner",
                 DefaultHostKey = "Website Builder", DefaultHostRecordId = site.Id.ToString(),
                 SortOrder = db.Table<DevWorkflow>().Count(w => w.Username == site.Username) };
             db.Insert(workflow);
@@ -183,8 +172,88 @@ public class WebsiteProjectService
                 step.WorkflowId = workflow.Id;
                 db.Insert(step);
             }
+            WebsiteWorkflowProvider.InstallWebsiteUtilities(db,workflow);
         });
         return workflow!;
+    }
+
+    internal async Task<DevWorkflowRun?> PrepareWebsiteRunAsync(WebsiteProject site, DevWorkflow workflow,
+        bool start, string? action = null)
+    {
+        EnsureWritable();
+        var conn = await _db.GetConnectionAsync();
+        DevWorkflowRun? run = null;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var stored = db.Get<WebsiteProject>(site.Id);
+            if (stored.Username != site.Username || stored.DevProjectId != site.DevProjectId ||
+                stored.DevProjectId.GetValueOrDefault() <= 0) throw new InvalidOperationException("Website link changed.");
+            int projectId = stored.DevProjectId.Value;
+            run = db.Table<DevWorkflowRun>().FirstOrDefault(r => r.Username == stored.Username &&
+                r.ProjectId == projectId && r.WorkflowId == workflow.Id && r.Ended == null);
+            bool migrating = stored.WorkflowState != 0 && stored.MigratedWorkflowRunId == null;
+            if (run != null)
+            {
+                if (run.HostKey != "Website Builder" || run.HostRecordId != site.Id.ToString())
+                    throw new InvalidOperationException("The active run belongs to a different host.");
+                if (migrating && !start)
+                    throw new InvalidOperationException("Migration is pending. Open the active Dev Workflow run and finish or reset it first. The legacy work has been preserved.");
+                return;
+            }
+            if (!start && !migrating) return;
+            var steps = db.Table<DevWorkflowStep>().Where(s => s.WorkflowId == workflow.Id && s.Username == site.Username)
+                .OrderBy(s => s.SortOrder).ThenBy(s => s.Id).ToList();
+            DevWorkflowStep Find(string name) => steps.FirstOrDefault(s => s.StepType == "Website Builder/" + name ||
+                s.Parser == "Website Builder/" + name) ?? throw new InvalidOperationException($"Restore the {name} step in the Website task editor.");
+            var step = steps.First();
+            var outputs = new Dictionary<string,string>();
+            var checkpoints = new Dictionary<string,string>();
+            if (migrating)
+            {
+                outputs = new() { ["title"] = stored.PendingTaskTitle ?? "", ["prompt"] = stored.PendingCodexPrompt ?? "",
+                    ["commit"] = stored.PendingCommitMessage ?? "", ["credit"] = Math.Max(1,stored.PendingBatchSize).ToString(),
+                    ["picks"] = stored.PendingPickedItemsJson ?? "", ["queuedTasks"] = stored.QueuedTasksJson ?? "",
+                    ["queueIndex"] = stored.QueuedTasksIndex.ToString() };
+                checkpoints = JsonSerializer.Deserialize<Dictionary<string,string>>(stored.LegacyReleaseJson ?? "{}")!;
+                step = stored.WorkflowState switch
+                {
+                    1 => Find("Import plan"),
+                    2 => steps.Single(s => s.StepType == "Copy" && s.InputName == "prompt" &&
+                        s.ApprovedNext == (steps.IndexOf(Find("Commit message"))+1).ToString()),
+                    3 => Find("Commit and push"),
+                    4 => Find("Verify deployment"),
+                    _ => throw new InvalidOperationException("Unknown legacy workflow state.")
+                };
+                if (stored.WorkflowState == 3)
+                {
+                    step.StepType = "Website Builder/Recover legacy commit";
+                    step.Text = "Recover commit, push and deployment";
+                }
+                if (stored.WorkflowState == 4) checkpoints.TryAdd("deployment","Previously advanced to deployment verification");
+            }
+            else if (action != null) step = Find(action);
+            run = new DevWorkflowRun { Username = stored.Username, WorkflowId = workflow.Id, ProjectId = projectId,
+                HostKey = "Website Builder", HostRecordId = site.Id.ToString(), CurrentStepId = step.Id,
+                Started = DateTime.UtcNow, Updated = DateTime.UtcNow, StepsJson = JsonSerializer.Serialize(steps),
+                OutputsJson = JsonSerializer.Serialize(outputs), CheckpointsJson = JsonSerializer.Serialize(checkpoints) };
+            db.Insert(run);
+            if (migrating)
+            {
+                stored.MigratedWorkflowRunId = run.Id;
+                stored.PendingWorkflowMigrationReport = $"{stored.Title}: migrated to {step.Text}. Task: {stored.PendingTaskTitle}. " +
+                    $"Credit {outputs["credit"]}, queue index {outputs["queueIndex"]}. Saved prompt, commit message, picks and {checkpoints.Count} release checkpoints.";
+                db.Update(stored);
+            }
+        });
+        return run;
+    }
+
+    internal async Task AcknowledgeWorkflowReportAsync(WebsiteProject site)
+    {
+        EnsureWritable();
+        await (await _db.GetConnectionAsync()).ExecuteAsync(
+            "UPDATE website_projects SET PendingWorkflowMigrationReport = NULL WHERE Id = ? AND MigratedWorkflowRunId = ?",
+            site.Id,site.MigratedWorkflowRunId);
     }
 
     private async Task ResolveLinkAsync(WebsiteProject site)
@@ -379,38 +448,6 @@ public class WebsiteProjectService
         return true;
     }
 
-    public async Task<bool> SetPendingPickedItemsAsync(int projectId, string json)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-        project.PendingPickedItemsJson = json ?? "";
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> AppendBatchVerificationAsync(int projectId, string entryJson)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-
-        var history = new List<string>();
-        if (!string.IsNullOrWhiteSpace(project.BatchVerificationHistoryJson))
-        {
-            try
-            {
-                history = System.Text.Json.JsonSerializer.Deserialize<List<string>>(project.BatchVerificationHistoryJson) ?? new();
-            }
-            catch { }
-        }
-
-        history.Insert(0, entryJson);
-        project.BatchVerificationHistoryJson = System.Text.Json.JsonSerializer.Serialize(history);
-        await SaveAsync(project);
-        return true;
-    }
-
     public async Task<HashSet<string>> GetBlockedQAItemsAsync(int projectId)
     {
         var project = await GetByIdAsync(projectId);
@@ -432,50 +469,6 @@ public class WebsiteProjectService
         if (project == null) return false;
 
         project.BlockedQAItemsJson = System.Text.Json.JsonSerializer.Serialize(blockedTitles.ToList());
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetActiveMissingAsync(int projectId, string title, string detail)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-
-        SetFocus(project, title, detail);
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> IncrementMissingTaskCountAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-
-        project.ActiveMissingTaskCount++;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetActiveMissingQAReportAsync(int projectId, string report)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-
-        SetFocusProgress(project, report);
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> ClearActiveMissingAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-
-        ClearFocus(project);
         await SaveAsync(project);
         return true;
     }
@@ -529,21 +522,6 @@ public class WebsiteProjectService
         return true;
     }
 
-    public async Task<bool> PrependCommitStatementAsync(int projectId, string statement)
-    {
-        EnsureWritable();
-        if (string.IsNullOrWhiteSpace(statement))
-            return false;
-
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        RecordStatement(project, statement);
-        await SaveAsync(project);
-        return true;
-    }
-
     public async Task<bool> SetCommitStatementsAsync(int projectId, string statements)
     {
         EnsureWritable();
@@ -562,297 +540,6 @@ public class WebsiteProjectService
         return project?.CommitStatements ?? "";
     }
 
-    public async Task<bool> SetStuckAnalysisAsync(int projectId, string json)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null) return false;
-
-        SetAnalysis(project, json);
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> PrependTaskTitleAsync(int projectId, string title)
-    {
-        EnsureWritable();
-        if (string.IsNullOrWhiteSpace(title))
-            return false;
-
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        var entry = $"{DateTime.Today:yyyy-MM-dd}: {title.Trim()}";
-        project.CompletedTaskTitles = string.IsNullOrWhiteSpace(project.CompletedTaskTitles)
-            ? entry
-            : $"{entry}\n{project.CompletedTaskTitles}";
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetWorkflowStateAsync(int projectId, int state)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        if (project.WorkflowState == 4 && state == 3) project.LegacyReleaseJson = null;
-        project.WorkflowState = state;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetPendingTaskTitleAsync(int projectId, string title)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        project.PendingTaskTitle = title;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetPendingCodexPromptAsync(int projectId, string prompt)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        project.PendingCodexPrompt = prompt;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetPendingCommitMessageAsync(int projectId, string message)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        project.PendingCommitMessage = message;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetLatestQAReportAsync(int projectId, string? report)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        var trimmedReport = (report ?? "").Trim();
-        project.LatestQAReport = trimmedReport;
-        project.LatestQAReportCapturedAt = string.IsNullOrWhiteSpace(trimmedReport)
-            ? null
-            : DateTime.UtcNow;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> SetQueuedTasksAsync(int projectId, List<WebsiteQueuedTask> tasks, int startingIndex)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        var normalized = NormalizeQueuedTasks(tasks);
-        project.QueuedTasksJson = normalized.Count == 0
-            ? ""
-            : JsonSerializer.Serialize(normalized, QueuedTasksJsonOptions);
-        project.QueuedTasksIndex = normalized.Count == 0
-            ? 0
-            : Math.Clamp(startingIndex, 0, normalized.Count - 1);
-
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<List<WebsiteQueuedTask>> GetQueuedTasksAsync(int projectId)
-    {
-        var project = await GetByIdAsync(projectId);
-        return DeserializeQueuedTasks(project?.QueuedTasksJson);
-    }
-
-    public async Task<bool> AdvanceQueueIndexAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        var queue = DeserializeQueuedTasks(project.QueuedTasksJson);
-        if (queue.Count == 0)
-        {
-            project.QueuedTasksJson = "";
-            project.QueuedTasksIndex = 0;
-            await SaveAsync(project);
-            return false;
-        }
-
-        project.QueuedTasksIndex++;
-        await SaveAsync(project);
-        return project.QueuedTasksIndex < queue.Count;
-    }
-
-    public async Task<bool> UpdateQueuedTaskAsync(int projectId, int index, string title, string codexPrompt)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        var queue = DeserializeQueuedTasks(project.QueuedTasksJson);
-        if (index < 0 || index >= queue.Count)
-            return false;
-
-        var cleanTitle = title.Trim();
-        var cleanPrompt = codexPrompt.Trim();
-        if (string.IsNullOrWhiteSpace(cleanTitle) || string.IsNullOrWhiteSpace(cleanPrompt))
-            return false;
-
-        queue[index] = new WebsiteQueuedTask(cleanTitle, cleanPrompt);
-        project.QueuedTasksJson = JsonSerializer.Serialize(queue, QueuedTasksJsonOptions);
-
-        if (index == project.QueuedTasksIndex)
-        {
-            project.PendingTaskTitle = cleanTitle;
-            project.PendingCodexPrompt = cleanPrompt;
-        }
-
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> ClearQueueAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        project.QueuedTasksJson = "";
-        project.QueuedTasksIndex = 0;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> LoadNextQueuedTaskAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        var queue = DeserializeQueuedTasks(project.QueuedTasksJson);
-        if (queue.Count == 0 || project.QueuedTasksIndex < 0 || project.QueuedTasksIndex >= queue.Count)
-            return false;
-
-        var nextTask = queue[project.QueuedTasksIndex];
-        project.PendingTaskTitle = nextTask.Title;
-        project.PendingCodexPrompt = nextTask.CodexPrompt;
-        project.PendingCommitMessage = "";
-        project.WorkflowState = 2;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> ClearLatestQAReportAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        project.LatestQAReport = "";
-        project.LatestQAReportCapturedAt = null;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> AdvanceToWaitingForLLMAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null || project.WorkflowState != 0)
-            return false;
-
-        project.WorkflowState = 1;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> AdvanceToReadyToExecuteAsync(int projectId, string taskTitle, string codexPrompt, int pendingBatchSize = 1)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null || project.WorkflowState != 1)
-            return false;
-
-        project.PendingTaskTitle = taskTitle;
-        project.PendingCodexPrompt = codexPrompt;
-        project.PendingCommitMessage = "";
-        project.PendingBatchSize = Math.Max(1, pendingBatchSize);
-        project.WorkflowState = 2;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> AdvanceToReadyToCommitAsync(int projectId, string commitMessage)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null || project.WorkflowState != 2)
-            return false;
-
-        project.PendingCommitMessage = commitMessage;
-        project.LegacyReleaseJson = null;
-        project.WorkflowState = 3;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> ResetWorkflowAsync(int projectId)
-    {
-        EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null)
-            return false;
-
-        project.PendingTaskTitle = "";
-        project.PendingCodexPrompt = "";
-        project.PendingCommitMessage = "";
-        project.PendingBatchSize = 1;
-        project.QueuedTasksJson = "";
-        project.QueuedTasksIndex = 0;
-        project.WorkflowState = 0;
-        await SaveAsync(project);
-        return true;
-    }
-
-    public async Task<bool> CompleteWorkflowAsync(int projectId, string taskTitle)
-    {
-        EnsureWritable();
-        var conn = await _db.GetConnectionAsync();
-        bool completed = false;
-        await conn.RunInTransactionAsync(db =>
-        {
-            var project = db.Get<WebsiteProject>(projectId);
-            if (project.WorkflowState is not (3 or 4)) return;
-            ApplyCompletion(project, taskTitle, project.PendingBatchSize);
-            db.Update(project);
-            completed = true;
-        });
-        return completed;
-    }
-
     internal static void ApplyCompletion(WebsiteProject project, string taskTitle, int credit)
     {
         if (!string.IsNullOrWhiteSpace(taskTitle))
@@ -867,58 +554,9 @@ public class WebsiteProjectService
         if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle)) project.ActiveMissingTaskCount++;
         project.TaskCount += incrementBy;
         project.TasksSinceSummaryUpdate += incrementBy;
-        project.PendingTaskTitle = "";
-        project.PendingCodexPrompt = "";
-        project.PendingCommitMessage = "";
-        project.PendingBatchSize = 1;
         project.LatestQAReport = "";
-        project.PendingPickedItemsJson = "";
         project.LatestQAReportCapturedAt = null;
-        project.WorkflowState = 0;
-        project.LegacyReleaseJson = null;
         project.UpdatedAt = DateTime.UtcNow;
     }
 
-    internal async Task SaveLegacyReleaseAsync(WebsiteProject snapshot,string json)
-    {
-        EnsureWritable();
-        var conn = await _db.GetConnectionAsync();
-        await conn.RunInTransactionAsync(db =>
-        {
-            var row = db.Get<WebsiteProject>(snapshot.Id);
-            if (row.WorkflowState != 3 || row.LegacyReleaseJson != snapshot.LegacyReleaseJson)
-                throw new InvalidOperationException("Release state changed. Reopen this project.");
-            row.LegacyReleaseJson = json;
-            row.UpdatedAt = DateTime.UtcNow;
-            db.Update(row);
-        });
-        snapshot.LegacyReleaseJson = json;
-    }
-
-    private static List<WebsiteQueuedTask> NormalizeQueuedTasks(IEnumerable<WebsiteQueuedTask>? tasks)
-    {
-        if (tasks == null)
-            return new List<WebsiteQueuedTask>();
-
-        return tasks
-            .Select(task => new WebsiteQueuedTask(task.Title.Trim(), task.CodexPrompt.Trim()))
-            .Where(task => !string.IsNullOrWhiteSpace(task.Title) && !string.IsNullOrWhiteSpace(task.CodexPrompt))
-            .ToList();
-    }
-
-    private static List<WebsiteQueuedTask> DeserializeQueuedTasks(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json))
-            return new List<WebsiteQueuedTask>();
-
-        try
-        {
-            var tasks = JsonSerializer.Deserialize<List<WebsiteQueuedTask>>(json, QueuedTasksJsonOptions);
-            return NormalizeQueuedTasks(tasks);
-        }
-        catch
-        {
-            return new List<WebsiteQueuedTask>();
-        }
-    }
 }

@@ -11,20 +11,46 @@ internal static partial class WebsiteWorkflowProvider
         public string Title => Body.Split('\n')[0].Trim();
     }
 
-    private static void RegisterTaskActions(DevWorkflowService service, Func<WebsiteProjectService> websites)
+    private static void RegisterTaskActions(DevWorkflowService service, Func<WebsiteProjectService> websites, Func<OwnerModeService> owner)
     {
         void Action(string name, bool paste, string[] inputs, string[] outputs,
             Func<WebsiteProject, IReadOnlyDictionary<string,string>, string, Dictionary<string,string>> prepare,
             Action<WebsiteProject,IReadOnlyDictionary<string,string>>? apply = null)
         {
             service.Register(new DevRunHandler("Website Builder", name, name, paste, inputs, outputs,
-                async (run, values, text) => prepare(await SiteAsync(websites(), run), values, text.ReplaceLineEndings("\n")))
+                async (run, values, text) => {
+                    if (name is ("Import stuck analysis" or "Record commit statement") && !await owner().IsUnlockedAsync())
+                        throw new InvalidOperationException("Unlock owner mode first.");
+                    return prepare(await SiteAsync(websites(), run), values, text.ReplaceLineEndings("\n"));
+                })
             {
                 UseAlternateNext = name == "Clean plan" ? values => values["cleanup"] == "EMPTY" : null,
                 ApplyApproved = apply == null ? null : (db, run, values) =>
                     websites().ApplyRunChange(db, run, site => apply(site, values))
             });
         }
+        Action("Save QA report", true, [], ["report"], (_,_,text) => {
+            var report = Required(text);
+            if (ParseQAReport(report).Count == 0 && !System.Text.RegularExpressions.Regex.IsMatch(report,
+                @"qaReport\.Working\[\d+\]\s*=", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                throw new FormatException("Expected qaReport assignments.");
+            return new() { ["report"] = report };
+        }, (site,v) => { site.LatestQAReport = v["report"]; site.LatestQAReportCapturedAt = DateTime.UtcNow; });
+        service.Register(new DevRunHandler("Website Builder","Investigate stuck","Investigate stuck",false,[],["prompt"],
+            (_,_,_) => throw new InvalidOperationException("Workflow window required."))
+        {
+            Interactive = async (page,run,_) => {
+                var site = await SiteAsync(websites(),run);
+                var symptom = Required(await EditReleaseTextAsync(page,"Describe the stuck symptom","") ?? throw new OperationCanceledException());
+                var paths = await EditReleaseTextAsync(page,"Related paths (optional)","") ?? throw new OperationCanceledException();
+                var key = $"website_builder_investigation_prompt_{run.Username}";
+                var original = await SecureStorage.GetAsync(key) ?? DefaultInvestigationPrompt;
+                var template = await EditReleaseTextAsync(page,"Investigation template",original) ?? throw new OperationCanceledException();
+                if (template != original) await SecureStorage.SetAsync(key,template);
+                return new() { ["prompt"] = template.Replace("{SYMPTOM_DESCRIPTION}",symptom).Replace("{RELATED_PATHS}",
+                    paths.Length == 0 ? "(none provided)" : paths) + BuildConstraintsBlock(site) };
+            }
+        });
         Action("Manual task", true, [], ["prompt","credit"], (site, _, text) =>
             new() { ["prompt"] = BuildManualPrompt(site, Required(text)), ["credit"] = "1", ["picks"] = "" });
         Action("Single task", false, [], ["prompt","credit"], (site,_,_) =>

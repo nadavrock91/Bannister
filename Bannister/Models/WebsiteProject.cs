@@ -22,6 +22,8 @@ public class WebsiteProject
     public int? DevProjectId { get; set; }
     public int? DevLinkVersion { get; set; }
     public string? DevLinkReport { get; set; }
+    public string? MigratedWorkflowRunId { get; set; }
+    public string? PendingWorkflowMigrationReport { get; set; }
     public string? LegacyReleaseJson { get; set; }
     [Ignore] public DevWorkflowProject? LinkedProject { get; set; }
     [Ignore] public string? MachineFolder { get; set; }
