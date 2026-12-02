@@ -22,6 +22,7 @@ public class WebsiteProject
     public int? DevProjectId { get; set; }
     public int? DevLinkVersion { get; set; }
     public string? DevLinkReport { get; set; }
+    public string? LegacyReleaseJson { get; set; }
     [Ignore] public DevWorkflowProject? LinkedProject { get; set; }
     [Ignore] public string? MachineFolder { get; set; }
     [Ignore] public string EffectiveFolder => string.IsNullOrWhiteSpace(MachineFolder) ? CodebasePath : MachineFolder;

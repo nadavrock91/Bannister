@@ -152,11 +152,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     private readonly Label _promptConstraintsLabel;
     private readonly Button _editPromptConstraintsButton;
     private readonly Button _linkButton, _restoreConstraints;
-    private readonly Editor _deployLogEditor;
-    private readonly Frame _deployLogFrame;
-    private readonly Button _cancelDeployButton;
     private bool _deployRetryMode;
-    private CancellationTokenSource? _deployCts;
     private readonly Button _copyCodexCommandButton;
     private readonly Button _openTerminalButton;
     private readonly Button _deleteProjectButton;
@@ -1073,51 +1069,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
             UpdatePromptConstraintsDisplay(project);
         };
 
-        // Deploy log panel — hidden by default, shown during deploy
-        _deployLogEditor = (new Editor
-        {
-            IsReadOnly = true,
-            AutoSize = EditorAutoSizeOption.Disabled,
-            HeightRequest = 200,
-            FontFamily = "Consolas",
-            FontSize = 11,
-            IsVisible = false
-        }).ThemeColor(Editor.BackgroundColorProperty, ThemeKey.MediaBackground).ThemeColor(Editor.TextColorProperty, ThemeKey.MediaText);
-
-        _cancelDeployButton = (new Button
-        {
-            Text = "Cancel Deploy",
-            CornerRadius = 8,
-            HeightRequest = 36,
-            FontSize = 12,
-            IsVisible = false
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.ErrorButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        _cancelDeployButton.Clicked += (_, _) =>
-        {
-            _deployCts?.Cancel();
-        };
-
-        _deployLogFrame = (new Frame
-        {
-            Padding = 8,
-            CornerRadius = 8,
-            IsVisible = false,
-            Content = new VerticalStackLayout
-            {
-                Spacing = 6,
-                Children =
-                {
-                    (new Label
-                    {
-                        Text = "Deploy Output",
-                        FontSize = 13,
-                        FontAttributes = FontAttributes.Bold
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.MediaText, ThemeKey.PageText1),
-                    _deployLogEditor,
-                    _cancelDeployButton
-                }
-            }
-        }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.NeutralDarkButton).ThemeColor(Microsoft.Maui.Controls.Frame.BackgroundColorProperty, ThemeKey.MediaBackground);
 
         _copyCodexCommandButton = (new Button
         {
@@ -1206,7 +1157,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
                 _editDeployDashboardButton,
                 _deployCommandLabel,
                 _editDeployCommandButton,
-                _deployLogFrame,
                 _promptConstraintsLabel,
                 _editPromptConstraintsButton,
                 _restoreConstraints, _linkButton
@@ -1708,7 +1658,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     {
         _deployRetryMode = false;
         _commitAndPushButton.Text = "Commit & Push";
-        _deployLogFrame.IsVisible = false;
         _currentProjectId = project.Id;
         _currentIdeaId = 0;
         UpdateTaskCounterDisplay(project);
@@ -3374,7 +3323,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
         _deployRetryMode = false;
         _commitAndPushButton.Text = "Commit & Push";
-        _deployLogFrame.IsVisible = false;
 
         try
         {
@@ -3523,334 +3471,46 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         }
     }
 
+    private bool _releaseBusy;
     private async Task CommitAndPushAsync()
     {
-        if (!IsWindows())
-        {
-            await DisplayAlert("Windows only", "Commit and Push is only available on Windows. Run git manually on your PC.", "OK");
-            return;
-        }
-
-        if (_projectService.IsReadOnly)
-        {
-            await ShowReadOnlyAlertAsync();
-            return;
-        }
-
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null)
-            return;
-
-        if (string.IsNullOrWhiteSpace(project.EffectiveFolder))
-        {
-            await DisplayAlert("Code folder not set", "Code folder not set. Use Setup Guide Step 9 to create the project folder first.", "OK");
-            return;
-        }
-
-        if (project.EffectiveFolder.Contains('"'))
-        {
-            await DisplayAlert("Invalid path", "Invalid characters in code folder path.", "OK");
-            return;
-        }
-
-        if (!Directory.Exists(project.EffectiveFolder))
-        {
-            await DisplayAlert("Folder not found", $"Folder not found at {project.EffectiveFolder}. Re-create the folder via Setup Guide Step 9.", "OK");
-            return;
-        }
-
-        // In retry mode, git already succeeded; only re-run the deploy command.
-        if (!_deployRetryMode)
-        {
-            if (string.IsNullOrWhiteSpace(project.PendingCommitMessage))
-            {
-                await DisplayAlert("Commit message missing", "Enter a commit message before committing.", "OK");
-                return;
-            }
-
-            var sanitizedCommitMessage = project.PendingCommitMessage
-                .Replace('"', '\'')
-                .Replace('`', '\'')
-                .Replace('%', ' ')
-                .Replace('&', '+')
-                .Replace('|', ' ')
-                .Replace('<', '(')
-                .Replace('>', ')')
-                .Replace('^', ' ')
-                .Trim();
-            if (string.IsNullOrWhiteSpace(sanitizedCommitMessage))
-            {
-                await DisplayAlert("Commit message empty", "Commit message empty after sanitization. Edit it and try again.", "OK");
-                return;
-            }
-
-            var arguments = $"/c cd /d \"{project.EffectiveFolder}\" && git add . && git commit -m \"{sanitizedCommitMessage}\" && git push";
-
-            try
-            {
-                using var process = new Process
-                {
-                    StartInfo = new ProcessStartInfo
-                    {
-                        FileName = "cmd.exe",
-                        Arguments = arguments,
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true,
-                        WorkingDirectory = project.EffectiveFolder
-                    }
-                };
-
-                process.Start();
-                var stdoutTask = process.StandardOutput.ReadToEndAsync();
-                var stderrTask = process.StandardError.ReadToEndAsync();
-                await process.WaitForExitAsync();
-                var stdout = await stdoutTask;
-                var stderr = await stderrTask;
-
-                if (process.ExitCode != 0)
-                {
-                    await DisplayAlert(
-                        "Commit/push failed",
-                        $"Commit/push failed. Error:\n{stderr}\n\nOutput:\n{stdout}\n\nFix the issue and try again. Common causes: not logged in to git remote, no changes to commit, push conflict - pull first.",
-                        "OK");
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                await DisplayAlert("Could not run git", $"Could not run git: {ex.Message}", "OK");
-                return;
-            }
-        }
-
-        // Git push succeeded (or retry mode skipped git); deploy before state advancement.
-        if (!string.IsNullOrWhiteSpace(project.DeployCommand) &&
-            DeviceInfo.Current.Platform == DevicePlatform.WinUI)
-        {
-            bool deploySuccess = await RunDeployCommandAsync(project);
-            if (!deploySuccess)
-            {
-                _deployRetryMode = true;
-                _commitAndPushButton.Text = "Retry Deploy";
-                return;
-            }
-        }
-
-        _deployRetryMode = false;
-        _commitAndPushButton.Text = "Commit & Push";
-
+        if (_releaseBusy) return;
+        _releaseBusy = true;
         try
         {
-            await _projectService.SetWorkflowStateAsync(project.Id, 4);
+            if (_projectService.IsReadOnly) { await ShowReadOnlyAlertAsync(); return; }
+            if (!IsWindows()) throw new InvalidOperationException("Commit and push requires Windows.");
+            var site = await GetCurrentProjectOrAlertAsync();
+            if (site == null || site.WorkflowState != 3) return;
+            var journal = new ReleaseJournal(site.LegacyReleaseJson,json => _projectService.SaveLegacyReleaseAsync(site,json));
+            await WebsiteWorkflowProvider.CommitPushAsync(site, site.PendingCommitMessage, journal);
+            _deployRetryMode = true;
+            _commitAndPushButton.Text = "Retry Deploy";
+            await DeployAsync(this, _projectService, site, journal);
+            _deployRetryMode = false;
+            _commitAndPushButton.Text = "Commit & Push";
+            await _projectService.SetWorkflowStateAsync(site.Id,4);
             await RefreshCurrentProjectAsync();
-            await DisplayAlert("Committed and pushed!",
-                "Code pushed to GitHub. Check Vercel to confirm successful deployment before continuing.",
-                "OK");
+            await DisplayAlert("Ready to verify", journal.Summary, "OK");
         }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
-    }
-
-    private async Task<bool> RunDeployCommandAsync(WebsiteProject project)
-    {
-        if (string.IsNullOrWhiteSpace(project.EffectiveFolder) ||
-            !System.IO.Directory.Exists(project.EffectiveFolder))
-        {
-            await DisplayAlert("Deploy Error",
-                $"Codebase path not found: {project.EffectiveFolder}",
-                "OK");
-            return false;
-        }
-
-        _deployLogEditor.Text = "";
-        _deployLogFrame.IsVisible = true;
-        _deployLogEditor.IsVisible = true;
-        _cancelDeployButton.IsVisible = true;
-
-        var logLines = new List<string>();
-
-        void AppendLog(string line)
-        {
-            logLines.Add(line);
-            // Keep last 200 lines to avoid memory issues
-            if (logLines.Count > 200)
-                logLines.RemoveAt(0);
-            _deployLogEditor.Text = string.Join("\n", logLines);
-        }
-
-        AppendLog($"$ cd {project.EffectiveFolder}");
-        AppendLog($"$ {project.DeployCommand}");
-        AppendLog("");
-
-        _deployCts = new CancellationTokenSource();
-
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c {project.DeployCommand}",
-                WorkingDirectory = project.EffectiveFolder,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            using var process = new System.Diagnostics.Process { StartInfo = psi };
-
-            process.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data != null)
-                    MainThread.BeginInvokeOnMainThread(() => AppendLog(e.Data));
-            };
-
-            process.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data != null)
-                    MainThread.BeginInvokeOnMainThread(() => AppendLog($"[stderr] {e.Data}"));
-            };
-
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            // Register cancellation
-            _deployCts.Token.Register(() =>
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-            });
-
-            await process.WaitForExitAsync(_deployCts.Token);
-
-            if (process.ExitCode == 0)
-            {
-                AppendLog("");
-                AppendLog("Deploy succeeded (exit code 0).");
-
-                // Try to parse production URL from output
-                var productionUrl = logLines
-                    .Select(l => l.Trim())
-                    .Where(l => l.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                    .Where(l => !l.Contains(".vercel.app", StringComparison.OrdinalIgnoreCase))
-                    .LastOrDefault();
-
-                if (!string.IsNullOrWhiteSpace(productionUrl) &&
-                    string.IsNullOrWhiteSpace(project.SiteUrl))
-                {
-                    try
-                    {
-                        project.SiteUrl = productionUrl;
-                        await _projectService.SaveAsync(project);
-                    }
-                    catch { }
-                }
-
-                _deployLogFrame.IsVisible = false;
-                _cancelDeployButton.IsVisible = false;
-
-                await DisplayAlert("Deploy Succeeded",
-                    !string.IsNullOrWhiteSpace(productionUrl)
-                        ? $"Production URL: {productionUrl}"
-                        : "Deploy completed successfully.",
-                    "OK");
-
-                return true;
-            }
-            else
-            {
-                AppendLog("");
-                AppendLog($"Deploy FAILED (exit code {process.ExitCode}).");
-
-                // Show last 20 lines
-                var lastLines = logLines.TakeLast(20).ToList();
-
-                _cancelDeployButton.IsVisible = false;
-
-                await DisplayAlert("Deploy Failed",
-                    $"Exit code: {process.ExitCode}\n\nLast output:\n{string.Join("\n", lastLines.TakeLast(10))}",
-                    "OK");
-
-                return false;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            AppendLog("");
-            AppendLog("Deploy cancelled by user.");
-            _cancelDeployButton.IsVisible = false;
-
-            await DisplayAlert("Deploy Cancelled", "Deploy was cancelled. You can retry.", "OK");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            AppendLog("");
-            AppendLog($"Deploy error: {ex.Message}");
-            _cancelDeployButton.IsVisible = false;
-
-            await DisplayAlert("Deploy Error",
-                $"Could not run deploy command:\n{ex.Message}\n\nMake sure the CLI tool is installed and accessible from PATH.",
-                "OK");
-            return false;
-        }
-        finally
-        {
-            _deployCts?.Dispose();
-            _deployCts = null;
-        }
+        catch (Exception ex) { await DisplayAlert("Release paused",ex.Message,"OK"); }
+        finally { _releaseBusy = false; }
     }
 
     private async Task CheckDeploymentAsync()
     {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null) return;
-
-        if (string.IsNullOrWhiteSpace(project.DeploymentUrl))
-        {
-            await DisplayAlert("No URL", "No deployment URL set. Tap Set Deployment URL first.", "OK");
-            return;
-        }
-
-        try
-        {
-            var uri = project.DeploymentUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                ? project.DeploymentUrl
-                : $"https://{project.DeploymentUrl}";
-            await Launcher.OpenAsync(new Uri(uri));
-        }
-        catch (Exception ex)
-        {
-            await DisplayAlert("Could not open URL", $"Could not open '{project.DeploymentUrl}': {ex.Message}", "OK");
-        }
+        var site = await GetCurrentProjectOrAlertAsync();
+        if (site == null) return;
+        try { await OpenDeploymentAsync(site); }
+        catch (Exception ex) { await DisplayAlert("Check deployment",ex.Message,"OK"); }
     }
 
     private async Task EditDeploymentUrlAsync()
     {
-        if (_projectService.IsReadOnly)
-        {
-            await ShowReadOnlyAlertAsync();
-            return;
-        }
-
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null) return;
-
-        string current = project.DeploymentUrl ?? "";
-        string? result = await DisplayPromptAsync(
-            "Deployment URL",
-            "Enter the URL to check deployment (e.g. https://your-app.vercel.app or your Vercel dashboard link):",
-            initialValue: current,
-            placeholder: "https://your-app.vercel.app");
-
-        if (result == null) return;
-
-        result = result.Trim();
-        await _projectService.SetDeploymentUrlAsync(project.Id, result);
+        if (_projectService.IsReadOnly) { await ShowReadOnlyAlertAsync(); return; }
+        var site = await GetCurrentProjectOrAlertAsync();
+        if (site == null) return;
+        await EditReleaseUrlAsync(this,_projectService,site);
         await RefreshCurrentProjectAsync();
     }
 
@@ -3890,13 +3550,8 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
             if (await _projectService.CompleteWorkflowAsync(project.Id, project.PendingTaskTitle))
             {
                 _deployRetryMode = false;
-                _deployLogFrame.IsVisible = false;
 
-                // Increment missing focus task count if in missing focus mode
-                if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle))
-                {
-                    try { await _projectService.IncrementMissingTaskCountAsync(project.Id); } catch { }
-                }
+                // Completion updates the focus counter in the same transaction.
 
                 var updated = await _projectService.GetByIdAsync(project.Id);
                 await RefreshCurrentProjectAsync();

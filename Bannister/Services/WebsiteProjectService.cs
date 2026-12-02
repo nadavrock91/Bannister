@@ -168,7 +168,11 @@ public class WebsiteProjectService
                 stored.DevProjectId != site.DevProjectId) throw new InvalidOperationException("Link the website project first.");
             string key = $"website/{site.Id}/project/{stored.DevProjectId}";
             workflow = db.Table<DevWorkflow>().FirstOrDefault(w => w.Username == site.Username && w.HostTemplateKey == key);
-            if (workflow != null) return;
+            if (workflow != null)
+            {
+                WebsiteWorkflowProvider.UpgradeReleaseSteps(db,workflow);
+                return;
+            }
             workflow = new DevWorkflow { Username = site.Username, Name = "Website task", HostTemplateKey = key,
                 DefaultHostKey = "Website Builder", DefaultHostRecordId = site.Id.ToString(),
                 SortOrder = db.Table<DevWorkflow>().Count(w => w.Username == site.Username) };
@@ -594,6 +598,7 @@ public class WebsiteProjectService
         if (project == null)
             return false;
 
+        if (project.WorkflowState == 4 && state == 3) project.LegacyReleaseJson = null;
         project.WorkflowState = state;
         await SaveAsync(project);
         return true;
@@ -808,6 +813,7 @@ public class WebsiteProjectService
             return false;
 
         project.PendingCommitMessage = commitMessage;
+        project.LegacyReleaseJson = null;
         project.WorkflowState = 3;
         await SaveAsync(project);
         return true;
@@ -834,10 +840,21 @@ public class WebsiteProjectService
     public async Task<bool> CompleteWorkflowAsync(int projectId, string taskTitle)
     {
         EnsureWritable();
-        var project = await GetByIdAsync(projectId);
-        if (project == null || (project.WorkflowState != 3 && project.WorkflowState != 4))
-            return false;
+        var conn = await _db.GetConnectionAsync();
+        bool completed = false;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var project = db.Get<WebsiteProject>(projectId);
+            if (project.WorkflowState is not (3 or 4)) return;
+            ApplyCompletion(project, taskTitle, project.PendingBatchSize);
+            db.Update(project);
+            completed = true;
+        });
+        return completed;
+    }
 
+    internal static void ApplyCompletion(WebsiteProject project, string taskTitle, int credit)
+    {
         if (!string.IsNullOrWhiteSpace(taskTitle))
         {
             var entry = $"{DateTime.Today:yyyy-MM-dd}: {taskTitle.Trim()}";
@@ -846,7 +863,8 @@ public class WebsiteProjectService
                 : $"{entry}\n{project.CompletedTaskTitles}";
         }
 
-        var incrementBy = Math.Max(1, project.PendingBatchSize);
+        var incrementBy = Math.Max(1, credit);
+        if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle)) project.ActiveMissingTaskCount++;
         project.TaskCount += incrementBy;
         project.TasksSinceSummaryUpdate += incrementBy;
         project.PendingTaskTitle = "";
@@ -857,8 +875,24 @@ public class WebsiteProjectService
         project.PendingPickedItemsJson = "";
         project.LatestQAReportCapturedAt = null;
         project.WorkflowState = 0;
-        await SaveAsync(project);
-        return true;
+        project.LegacyReleaseJson = null;
+        project.UpdatedAt = DateTime.UtcNow;
+    }
+
+    internal async Task SaveLegacyReleaseAsync(WebsiteProject snapshot,string json)
+    {
+        EnsureWritable();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var row = db.Get<WebsiteProject>(snapshot.Id);
+            if (row.WorkflowState != 3 || row.LegacyReleaseJson != snapshot.LegacyReleaseJson)
+                throw new InvalidOperationException("Release state changed. Reopen this project.");
+            row.LegacyReleaseJson = json;
+            row.UpdatedAt = DateTime.UtcNow;
+            db.Update(row);
+        });
+        snapshot.LegacyReleaseJson = json;
     }
 
     private static List<WebsiteQueuedTask> NormalizeQueuedTasks(IEnumerable<WebsiteQueuedTask>? tasks)

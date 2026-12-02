@@ -8,7 +8,7 @@ namespace Bannister.Services;
 
 internal static partial class WebsiteWorkflowProvider
 {
-    public static void Register(DevWorkflowService service, Func<WebsiteProjectService> websites)
+    public static void Register(DevWorkflowService service, Func<WebsiteProjectService> websites, Func<OwnerModeService> owner)
     {
         RegisterTaskActions(service, websites);
         void Parser(string name, string[] outputs, Func<string, Dictionary<string,string>> parse) =>
@@ -54,28 +54,7 @@ internal static partial class WebsiteWorkflowProvider
         Prompt("Vision refinement", site => string.Format(VisionRefinementPromptTemplate, site.Title, site.VisionRaw));
         Prompt("QA exploration", site => BuildQAExplorationPrompt(site) + BuildConstraintsBlock(site));
         Prompt("Next single task", site => BuildNextTaskPrompt(site) + BuildConstraintsBlock(site));
-        service.Register(new DevRunHandler("Website Builder", "Recover legacy commit", "Recover legacy commit",
-            false, [], ["recoveryChoice"], (_, _, _) => throw new InvalidOperationException("Window required."))
-        {
-            Interactive = async (page, run, _) =>
-            {
-                var sites = websites();
-                if (sites.IsReadOnly || run.HostKey != "Website Builder" || !int.TryParse(run.HostRecordId, out int id))
-                    throw new InvalidOperationException("Open a writable website workflow.");
-                var site = await sites.GetByIdAsync(id);
-                if (site == null || site.Username != run.Username || site.DevProjectId != run.ProjectId)
-                    throw new InvalidOperationException("Website project link changed.");
-                var checkpoints = JsonSerializer.Deserialize<Dictionary<string,string>>(run.CheckpointsJson ?? "{}")!;
-                if (!checkpoints.TryGetValue("legacyRecoveryChoice", out var choice))
-                {
-                    choice = await ChooseRecoveryAsync(page, site.EffectiveFolder);
-                    checkpoints["legacyRecoveryChoice"] = choice;
-                    run.CheckpointsJson = JsonSerializer.Serialize(checkpoints);
-                    await service.SaveRunAsync(run);
-                }
-                return new() { ["recoveryChoice"] = choice };
-            }
-        });
+        RegisterRelease(service, websites, owner);
     }
 
     internal static string BuildCleanupPrompt(WebsiteProject project, string taskTitle, string codexPrompt, HashSet<string> blockedItems)

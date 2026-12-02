@@ -4,6 +4,42 @@ namespace Bannister.Services;
 
 internal static partial class WebsiteWorkflowProvider
 {
+    internal static void UpgradeReleaseSteps(SQLite.SQLiteConnection db, DevWorkflow workflow)
+    {
+        var steps = db.Table<DevWorkflowStep>().Where(s => s.WorkflowId == workflow.Id && s.Username == workflow.Username)
+            .OrderBy(s => s.SortOrder).ThenBy(s => s.Id).ToList();
+        var deploy = steps.FindIndex(s => s.StepType == "Website Builder/Deploy");
+        if (deploy < 0 || deploy+1 >= steps.Count) return;
+        var verify = steps[deploy+1];
+        if (verify.StepType != "Website Builder/Choose branch" || verify.Text != "Accept deployment?" ||
+            !string.IsNullOrEmpty(steps[deploy].ApprovedNext) || !string.IsNullOrEmpty(steps[deploy].RejectedNext)) return;
+        int fix = steps.FindIndex(s => s.StepType == "Copy" && s.InputName == "prompt" && s.ApprovedNext ==
+            (steps.FindIndex(p => p.Parser == "Website Builder/Commit message")+1).ToString());
+        if (fix < 0) return;
+        int insertion = deploy+1;
+        string? Shift(string? target) => int.TryParse(target,out int n) && n > insertion ? (n+1).ToString() : target;
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            step.ApprovedNext = Shift(step.ApprovedNext);
+            step.RejectedNext = Shift(step.RejectedNext);
+            step.SortOrder = i < insertion ? i : i+1;
+            if (i == deploy)
+            {
+                step.ApprovedNext = (insertion+2).ToString();
+                step.RejectedNext = (insertion+1).ToString();
+            }
+            if (step == verify)
+            {
+                step.StepType = "Website Builder/Verify deployment";
+                step.Text = "Check deployment";
+                step.RejectedNext = Shift((fix+1).ToString());
+            }
+            db.Update(step);
+        }
+        db.Insert(new DevWorkflowStep { Username = workflow.Username, WorkflowId = workflow.Id, SortOrder = insertion,
+            StepType = "Copy", InputName = "diagnosisPrompt", Text = "Copy deployment diagnosis prompt", ApprovedNext = (deploy+1).ToString() });
+    }
     internal static List<DevWorkflowStep> TemplateSteps()
     {
         const string provider = "Website Builder/";
@@ -44,8 +80,9 @@ internal static partial class WebsiteWorkflowProvider
         Paste("review","Verification items");
         Act("apply","Apply verification","commit");
         Act("commit","Commit and push");
-        Act("deploy","Deploy");
-        Gate("accept?", "Accept deployment?", "complete","deploy");
+        Add("deploy",provider+"Deploy","Deploy","accept?","diagnose");
+        Copy("diagnose","diagnosisPrompt","deploy");
+        Add("accept?",provider+"Verify deployment","Check deployment","complete","execute");
         Act("complete","Complete website task");
         Gate("finish?", "Mark the active missing feature done?", "finish","abandon?");
         Act("finish","Finish focus","journal?");
