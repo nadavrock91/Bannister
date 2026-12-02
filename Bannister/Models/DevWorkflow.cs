@@ -24,6 +24,13 @@ public class DevWorkflowStep
     public string CheckKind { get; set; } = "";
     public string WrapPrefix { get; set; } = "";
     public string WrapSuffix { get; set; } = "";
+    public string? InputName { get; set; }
+    public string? OutputName { get; set; }
+    public string? Parser { get; set; }
+    public string? BeginMarker { get; set; }
+    public string? EndMarker { get; set; }
+    public string? ApprovedNext { get; set; }
+    public string? RejectedNext { get; set; }
     public bool AppendConstraints { get; set; }
 }
 
@@ -154,4 +161,31 @@ public sealed class DevGitCheckResult
     public bool Passed { get; init; }
     public bool IsBehind { get; init; }
     public string Message { get; init; } = "";
+}
+
+[Table("dev_workflow_runs")]
+public class DevWorkflowRun
+{
+    [PrimaryKey] public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Username { get; set; } = "";
+    public int WorkflowId { get; set; }
+    public int ProjectId { get; set; }
+    public string? HostKey { get; set; }
+    public string? HostRecordId { get; set; }
+    public int CurrentStepId { get; set; }
+    public DateTime Started { get; set; }
+    public DateTime Updated { get; set; }
+    public DateTime? Ended { get; set; }
+    public string StepsJson { get; set; } = "[]";
+    public string StateJson { get; set; } = "{}";
+    public string OutputsJson { get; set; } = "{}";
+    public int Revision { get; set; }
+}
+
+public sealed record DevRunHandler(string Provider, string Name, string DisplayName, bool IsParser,
+    string[] RequiredInputs, string[] ProducedOutputs,
+    Func<DevWorkflowRun, IReadOnlyDictionary<string,string>, string, Task<Dictionary<string,string>>> Evaluate)
+{
+    public string Key => Provider + "/" + Name;
+    public override string ToString() => DisplayName;
 }

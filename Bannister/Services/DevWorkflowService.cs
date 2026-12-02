@@ -37,10 +37,38 @@ public class DevWorkflowService
 
     public DevWorkflowService(DatabaseService db) => _db = db;
 
+    public Dictionary<string, DevRunHandler> Handlers { get; } = new(StringComparer.Ordinal);
+    // Register host actions and parsers on the shared service at application startup.
+    public void Register(DevRunHandler handler) => Handlers.Add(handler.Key, handler);
+
+    public async Task<DevWorkflowRun?> ActiveRunAsync(string user, int workflow, int project)
+    {
+        await InitAsync();
+        return await (await _db.GetConnectionAsync()).Table<DevWorkflowRun>()
+            .Where(r => r.Username == user && r.WorkflowId == workflow && r.ProjectId == project && r.Ended == null)
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task SaveRunAsync(DevWorkflowRun run)
+    {
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var saved = db.Find<DevWorkflowRun>(run.Id);
+            if (saved?.Ended != null || (saved?.Revision ?? 0) != run.Revision)
+                throw new InvalidOperationException("This run changed in another window. Reload it to resume.");
+            run.Updated = DateTime.UtcNow;
+            run.Revision++;
+            if (saved == null) db.Insert(run); else db.Update(run);
+        });
+    }
+
     public async Task InitAsync()
     {
         if (_initialized) return;
         var conn = await _db.GetConnectionAsync();
+        await conn.CreateTableAsync<DevWorkflowRun>();
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_one_active_run ON dev_workflow_runs(Username, WorkflowId, ProjectId) WHERE Ended IS NULL");
         await conn.CreateTableAsync<DevWorkflow>();
         await conn.CreateTableAsync<DevWorkflowStep>();
         await conn.CreateTableAsync<DevProgrammingConstraint>();

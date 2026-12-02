@@ -104,14 +104,19 @@ public class DevWorkflowEditorView : ContentView
         return (new Border { Content = stack, Padding = 8, StrokeThickness = 1 }).ThemeColor(Border.StrokeProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
     }
 
+    private string DisplayHandler(string key) => _service.Handlers.TryGetValue(key, out var handler)
+        ? $"{handler.DisplayName} ({handler.Provider})" : key;
+
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy" };
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply" }
+            .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
+            .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
         {
             Title = "Step type",
-            ItemsSource = stepTypes,
+            ItemsSource = stepTypes.Select(DisplayHandler).ToList(),
             SelectedIndex = Math.Max(0, Array.IndexOf(stepTypes, current?.StepType ?? "Manual"))
         };
         var text = new Entry
@@ -159,28 +164,56 @@ public class DevWorkflowEditorView : ContentView
                 new Label { Text = "Append programming constraints", VerticalOptions = LayoutOptions.Center }
             }
         };
+        Entry Field(string hint, string? value) => (new Entry { Placeholder = hint, Text = value })
+            .ThemeColor(Entry.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3);
+        var input = Field("Saved input name (optional)", current?.InputName);
+        var output = Field("Save output as", current?.OutputName);
+        var begin = Field("BEGIN marker or label", current?.BeginMarker);
+        var end = Field("END marker (empty for label)", current?.EndMarker);
+        var yes = Field("Approved next step number (optional)", current?.ApprovedNext);
+        var no = Field("Rejected next step number (optional)", current?.RejectedNext);
+        var parserNames = new[] { "marker block" }.Concat(_service.Handlers.Values.Where(h => h.IsParser).Select(h => h.Key))
+            .Append(current?.Parser ?? "marker block").Distinct().ToList();
+        var parser = (new Picker { ItemsSource = parserNames.Select(DisplayHandler).ToList(), SelectedIndex = parserNames.IndexOf(current?.Parser ?? "marker block") })
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1);
         void UpdateFields()
         {
-            string selected = type.SelectedItem?.ToString() ?? "Manual";
+            string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
             text.IsVisible = selected != "Check";
             text.Placeholder = selected == "Wrap & Copy" ? "Step name" : "Step text";
+            input.IsVisible = selected is "Copy" or "Wrap & Copy";
+            parser.IsVisible = selected == "Paste & Apply";
+            begin.IsVisible = end.IsVisible = parser.IsVisible && parser.SelectedIndex == 0;
+            output.IsVisible = begin.IsVisible || input.IsVisible;
             allRow.IsVisible = selected == "Copy";
             checkPicker.IsVisible = selected == "Check";
             prefix.IsVisible = selected == "Wrap & Copy";
             suffix.IsVisible = selected == "Wrap & Copy";
             appendConstraintsRow.IsVisible = selected == "Wrap & Copy";
         }
+        parser.SelectedIndexChanged += (_, _) => UpdateFields();
         type.SelectedIndexChanged += (_, _) => UpdateFields();
         UpdateFields();
         var apply = Button(current == null ? "Add Step" : "Update Step", ThemeKey.ButtonPrimaryBackground);
         apply.Clicked += (_, _) =>
         {
-            string selected = type.SelectedItem?.ToString() ?? "Manual";
+            string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
             if (selected == "Wrap & Copy" &&
                 (string.IsNullOrWhiteSpace(text.Text) ||
                  (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
             if (selected != "Check" && !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
             var item = current ?? new DevWorkflowStep();
+            string? Value(Entry field) => field.Text?.ReplaceLineEndings("\n").Trim();
+            if (parser.IsVisible && ((parser.SelectedIndex == 0 && string.IsNullOrWhiteSpace(Value(output))) ||
+                (begin.IsVisible && string.IsNullOrWhiteSpace(Value(begin))))) return;
+            foreach (var target in new[] { Value(yes), Value(no) })
+                if (!string.IsNullOrEmpty(target) && (!int.TryParse(target, out int n) || n < 1)) return;
+            item.InputName = input.IsVisible ? Value(input) : null;
+            item.OutputName = output.IsVisible ? Value(output) : null;
+            item.Parser = parser.IsVisible ? parserNames[parser.SelectedIndex] : null;
+            item.BeginMarker = Value(begin); item.EndMarker = Value(end);
+            item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
             item.Text = text.Text?.Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
@@ -198,7 +231,7 @@ public class DevWorkflowEditorView : ContentView
             Children =
             {
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
-                type, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow, apply
+                type, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow, input, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
@@ -218,6 +251,12 @@ public class DevWorkflowEditorView : ContentView
             Username = _username,
             SortOrder = (await _service.GetWorkflowsAsync(_username)).Count
         };
+        if (_steps.Any(step => new[] { step.ApprovedNext, step.RejectedNext }.Any(target =>
+            int.TryParse(target, out int number) && number > _steps.Count)))
+        {
+            _content.Children.Add((new Label { Text = "A transition points beyond the last step." }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+            return;
+        }
         workflow.Name = _draftName.Trim();
         await _service.SaveWorkflowWithStepsAsync(workflow, _steps);
         await _service.SetLastUsedWorkflowIdAsync(workflow.Id);
@@ -295,6 +334,8 @@ public class DevWorkflowEditorView : ContentView
         SortOrder = x.SortOrder, StepType = x.StepType, Text = x.Text,
         UseAllConstraints = x.UseAllConstraints, CheckKind = x.CheckKind,
         WrapPrefix = x.WrapPrefix, WrapSuffix = x.WrapSuffix,
+        InputName = x.InputName, OutputName = x.OutputName, Parser = x.Parser, BeginMarker = x.BeginMarker,
+        EndMarker = x.EndMarker, ApprovedNext = x.ApprovedNext, RejectedNext = x.RejectedNext,
         AppendConstraints = x.AppendConstraints
     };
 

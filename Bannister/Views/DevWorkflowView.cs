@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Bannister.Models;
 using Bannister.Services;
 
@@ -22,10 +23,14 @@ public class DevWorkflowView : ContentView
     private DevWorkflowProject? _selectedProject;
     private string _projectFolder = "";
     private string _migrationNotice = "";
-    private readonly Dictionary<int, StepChecklistState> _runStates = new();
+    private DevWorkflowRun? _run;
+    private readonly string? _hostKey, _hostRecordId;
+    private Dictionary<string,string> _outputs = new();
+    private Dictionary<int, StepChecklistState> _runStates = new();
 
     private sealed class StepChecklistState
     {
+        public bool Overridden { get; set; }
         public bool Done { get; set; }
         public bool Skipped { get; set; }
         public string Message { get; set; } = "";
@@ -41,8 +46,9 @@ public class DevWorkflowView : ContentView
     }
 
     public DevWorkflowView(Func<string> getUsername, DevWorkflowService service,
-        bool compact = false)
+        bool compact = false, string? hostKey = null, string? hostRecordId = null)
     {
+        _hostKey = hostKey; _hostRecordId = hostRecordId;
         _getUsername = getUsername; _service = service; _compact = compact;
         this.ThemeColor(VisualElement.BackgroundColorProperty, compact ? ThemeKey.SecondarySurface : (ThemeKey?)null);
         _runScroll = new ScrollView { Content = _content };
@@ -79,6 +85,14 @@ public class DevWorkflowView : ContentView
         await RefreshAsync();
     }
 
+    public async Task ActivateAsync(int workflowId, int projectId)
+    {
+        await _service.InitAsync();
+        _selected = (await _service.GetWorkflowsAsync(Username)).Single(w => w.Id == workflowId);
+        _selectedProject = (await _service.GetProjectsAsync(Username)).Single(p => p.Id == projectId);
+        await RefreshAsync();
+    }
+
     private async Task RefreshAsync()
     {
         _workflows = await _service.GetWorkflowsAsync(Username);
@@ -98,6 +112,15 @@ public class DevWorkflowView : ContentView
             _projectFolders[project.Id] = await _service.GetProjectFolderAsync(project.Id);
         _projectFolder = _selectedProject != null && _projectFolders.TryGetValue(_selectedProject.Id, out var folder)
             ? folder : "";
+        ResetRunState();
+        if (_selected != null)
+            _run = await _service.ActiveRunAsync(Username, _selected.Id, _selectedProject?.Id ?? 0);
+        if (_run != null)
+        {
+            _steps = JsonSerializer.Deserialize<List<DevWorkflowStep>>(_run.StepsJson)!;
+            _runStates = JsonSerializer.Deserialize<Dictionary<int, StepChecklistState>>(_run.StateJson)!;
+            _outputs = JsonSerializer.Deserialize<Dictionary<string,string>>(_run.OutputsJson)!;
+        }
         Content = _runScroll;
         BuildRunUI();
     }
@@ -119,9 +142,12 @@ public class DevWorkflowView : ContentView
         if (_selected != null)
         {
             _content.Children.Add(BuildRunControls());
+            if (_run != null)
+                _content.Children.Add((new Label { Text = $"Active run · started {_run.Started.ToLocalTime():g} · " +
+                    (CurrentStep() is { } next ? $"step {next.SortOrder + 1}" : "complete") }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
             if (_steps.Count == 0) _content.Children.Add((new Label { Text = "This workflow has no steps. Use Edit to add some." }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
             foreach (var step in _steps) _content.Children.Add(BuildRunStep(step));
-            if (_steps.Count > 0 && _steps.All(IsFinished))
+            if (_steps.Count > 0 && CurrentStep() == null)
                 _content.Children.Add((new Label { Text = "Workflow complete", FontSize = 16, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1, classifyPageText: true));
         }
         BuildSettingsArea();
@@ -138,8 +164,12 @@ public class DevWorkflowView : ContentView
             },
             ColumnSpacing = 7
         };
-        var reset = Button("Reset", ThemeKey.NeutralDarkButton);
-        reset.Clicked += (_, _) => { ResetRunState(); BuildRunUI(); };
+        var reset = Button(_run == null ? "Start" : "Reset", ThemeKey.NeutralDarkButton);
+        reset.Clicked += async (_, _) => await GuardRunAsync(async () =>
+        {
+            if (_run == null) { BeginRun(); await PersistAsync(); }
+            else { _run.Ended = DateTime.UtcNow; await _service.SaveRunAsync(_run); await RefreshAsync(); }
+        });
         row.Add(reset, 0, 0);
         if (_projects.Count == 0)
         {
@@ -166,7 +196,7 @@ public class DevWorkflowView : ContentView
                 _selectedProjectConstraints = await _service.GetAppliedConstraintsAsync(Username, project.Id);
                 ResetRunState();
                 await _service.SetLastUsedProjectIdAsync(project.Id);
-                BuildRunUI();
+                await RefreshAsync();
             };
             row.Add(picker, 1, 0);
         }
@@ -205,7 +235,8 @@ public class DevWorkflowView : ContentView
         string text = step.StepType == "Check" ? "Git up to date" : step.UseAllConstraints ? "All programming constraints" : step.Text;
         var state = StateFor(step);
         bool current = CurrentStep()?.Id == step.Id;
-        var stack = new VerticalStackLayout { Spacing = 5 };
+        var stack = new VerticalStackLayout { Spacing = 5,
+            IsEnabled = current || !_steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)) };
         var heading = new Grid
         {
             ColumnDefinitions =
@@ -216,7 +247,9 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        checkBox.CheckedChanged += async (_, e) => await SetDoneAsync(step, e.Value);
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy");
+        checkBox.IsEnabled = !extended;
+        checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
         {
@@ -229,33 +262,57 @@ public class DevWorkflowView : ContentView
         {
             var run = Small(string.IsNullOrWhiteSpace(state.Message) ? "Run" : "Re-run", ThemeKey.HighlightVioletText);
             run.IsEnabled = !state.Skipped;
-            run.Clicked += async (_, _) =>
+            run.Clicked += async (_, _) => await GuardRunAsync(async () =>
             {
                 if (step.StepType == "Check") await RunCheckAsync(step);
                 else await RunWrapAndCopyAsync(step);
-            };
+            });
             headingActions.Children.Add(run);
         }
-        var skip = Small(state.Skipped ? "Unskip" : "Skip");
+        string? handlerKey = step.StepType == "Paste & Apply" ? step.Parser : step.StepType;
+        bool missing = extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
+            !_service.Handlers.ContainsKey(handlerKey ?? "");
+        if (extended && !state.Done && !state.Skipped)
+        {
+            if (missing)
+                stack.Children.Add((new Label { Text = $"This step needs {handlerKey?.Split('/')[0]} — open it in Bannister" })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+            else
+            {
+                var apply = Small("Run");
+                apply.Clicked += async (_, _) => await GuardRunAsync(() => EvaluateAsync(step));
+                headingActions.Children.Add(apply);
+            }
+        }
+        var skip = Small(missing && !state.Skipped ? "Override" : state.Skipped ? "Unskip" : "Skip");
         skip.IsEnabled = !state.Done;
-        skip.Clicked += async (_, _) => await ToggleSkipAsync(step);
+        skip.Clicked += async (_, _) => await GuardRunAsync(async () =>
+        {
+            if (missing && !state.Skipped)
+            {
+                if (!await ShowConfirmationAsync("Override unavailable step", "Skip this step and record the override?", "Override")) return;
+                await LogOverrideAsync(step);
+                state.Overridden = true;
+            }
+            await ToggleSkipAsync(step);
+        });
         headingActions.Children.Add(skip);
         heading.Add(headingActions, 2, 0); stack.Children.Add(heading);
 
         if (state.Skipped)
-            stack.Children.Add((new Label { Text = "skipped", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
+            stack.Children.Add((new Label { Text = state.Overridden ? "overridden" : "skipped", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
         else if (!string.IsNullOrWhiteSpace(state.Message))
             stack.Children.Add((new Label { Text = state.Message, FontSize = 12, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, state.Done ? ThemeKey.SuccessText : ThemeKey.ErrorText, ThemeKey.PageText3, classifyPageText: true));
 
         var actions = new HorizontalStackLayout { Spacing = 5 };
         if (step.StepType == "Copy" && !state.Done && !state.Skipped)
         {
-            var copy = Small("Copy", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await CopyAndCompleteAsync(step); actions.Children.Add(copy);
+            var copy = Small("Copy", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await GuardRunAsync(() => CopyAndCompleteAsync(step)); actions.Children.Add(copy);
         }
         if (step.StepType == "Check" && !state.Done && !state.Skipped && !string.IsNullOrWhiteSpace(state.Message))
         {
-            if (state.Behind) { var pull = Small("Pull", ThemeKey.ButtonPrimaryBackground); pull.Clicked += async (_, _) => await PullAndRecheckAsync(step); actions.Children.Add(pull); }
-            if (NeedsProjectFolder(state.Message)) { var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground); folder.Clicked += async (_, _) => await SetProjectFolderAndRecheckAsync(step); actions.Children.Add(folder); }
+            if (state.Behind) { var pull = Small("Pull", ThemeKey.ButtonPrimaryBackground); pull.Clicked += async (_, _) => await GuardRunAsync(() => PullAndRecheckAsync(step)); actions.Children.Add(pull); }
+            if (NeedsProjectFolder(state.Message)) { var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground); folder.Clicked += async (_, _) => await GuardRunAsync(() => SetProjectFolderAndRecheckAsync(step)); actions.Children.Add(folder); }
         }
         if (actions.Children.Count > 0) stack.Children.Add(actions);
         return (new Border
@@ -410,7 +467,8 @@ public class DevWorkflowView : ContentView
     }
 
     private bool IsFinished(DevWorkflowStep step) { var state = StateFor(step); return state.Done || state.Skipped; }
-    private DevWorkflowStep? CurrentStep() => _steps.FirstOrDefault(x => !IsFinished(x));
+    private DevWorkflowStep? CurrentStep() => _run == null ? _steps.FirstOrDefault(x => !IsFinished(x))
+        : _steps.FirstOrDefault(x => x.Id == _run.CurrentStepId);
 
     private async Task SetDoneAsync(DevWorkflowStep step, bool done)
     {
@@ -419,15 +477,17 @@ public class DevWorkflowView : ContentView
         if (done && step.StepType == "Check" && !string.IsNullOrWhiteSpace(state.Message))
         {
             await LogOverrideAsync(step);
+            state.Overridden = true;
             state.Message = "Overridden";
         }
         else if (!done)
         {
+            state.Overridden = false;
             state.Message = "";
             state.Behind = false;
         }
         state.Done = done; state.Skipped = false;
-        BuildRunUI();
+        await AdvanceAsync(step);
     }
 
     private async Task ToggleSkipAsync(DevWorkflowStep step)
@@ -435,42 +495,47 @@ public class DevWorkflowView : ContentView
         var state = StateFor(step);
         if (state.Done) return;
         if (!state.Skipped && step.StepType == "Check" && !string.IsNullOrWhiteSpace(state.Message))
+        {
             await LogOverrideAsync(step);
+            state.Overridden = true;
+        }
         state.Skipped = !state.Skipped;
-        if (!state.Skipped) { state.Message = ""; state.Behind = false; }
-        BuildRunUI();
+        if (!state.Skipped) { state.Overridden = false; state.Message = ""; state.Behind = false; }
+        await AdvanceAsync(step);
     }
 
     private async Task CopyAndCompleteAsync(DevWorkflowStep step)
     {
-        await Clipboard.SetTextAsync(step.UseAllConstraints ? ConstraintBlock() : step.Text);
+        string value = string.IsNullOrEmpty(step.InputName) ? step.UseAllConstraints ? ConstraintBlock() : step.Text : ReadInput(step.InputName);
+        await Clipboard.SetTextAsync(value);
+        SaveOutput(step, value);
         var state = StateFor(step); state.Done = true; state.Skipped = false; state.Message = "Copied";
-        BuildRunUI();
+        await AdvanceAsync(step);
     }
 
     private async Task RunCheckAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
         state.Done = false; state.Skipped = false; state.Behind = false;
-        if (_selectedProject == null) { state.Message = "No project selected"; state.Behind = false; BuildRunUI(); return; }
+        if (_selectedProject == null) { state.Message = "No project selected"; state.Behind = false; await AdvanceAsync(step); return; }
         if (string.IsNullOrWhiteSpace(_projectFolder))
         {
-            state.Message = $"No folder set for {_selectedProject.Name} on this machine"; state.Behind = false; BuildRunUI(); return;
+            state.Message = $"No folder set for {_selectedProject.Name} on this machine"; state.Behind = false; await AdvanceAsync(step); return;
         }
         var result = await _service.CheckGitAsync(_projectFolder);
         state.Message = result.Message; state.Behind = result.IsBehind;
         if (result.IsAvailable && result.Passed)
         {
             state.Done = true; state.Skipped = false;
-            BuildRunUI();
+            await AdvanceAsync(step);
         }
-        else BuildRunUI();
+        else await AdvanceAsync(step);
     }
 
     private async Task RunWrapAndCopyAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
-        string? input = await ShowMultilineInputAsync("Paste your task", state.LastInput);
+        string? input = string.IsNullOrEmpty(step.InputName) ? await ShowMultilineInputAsync("Paste your task", state.LastInput) : ReadInput(step.InputName);
         if (string.IsNullOrWhiteSpace(input)) return;
 
         var parts = new List<string>();
@@ -481,11 +546,12 @@ public class DevWorkflowView : ContentView
             parts.Add(ConstraintBlock().Trim());
         string result = string.Join(Environment.NewLine + Environment.NewLine, parts);
         await Clipboard.SetTextAsync(result);
+        SaveOutput(step, result);
         state.LastInput = input;
         state.Done = true;
         state.Skipped = false;
         state.Message = $"Copied ({result.Length} characters)";
-        BuildRunUI();
+        await AdvanceAsync(step);
     }
 
     private async Task<string?> ShowMultilineInputAsync(string title, string initialValue)
@@ -555,9 +621,8 @@ public class DevWorkflowView : ContentView
         if (result.IsAvailable && result.Passed)
         {
             state.Done = true;
-            BuildRunUI();
         }
-        else BuildRunUI();
+        await AdvanceAsync(step);
     }
 
     private async Task LogOverrideAsync(DevWorkflowStep step) =>
@@ -568,7 +633,97 @@ public class DevWorkflowView : ContentView
             StepName = step.Text.Length > 0 ? step.Text : "Git up to date"
         });
 
-    private void ResetRunState() => _runStates.Clear();
+    private void ResetRunState() { _run = null; _runStates.Clear(); _outputs.Clear(); }
+
+    private void BeginRun()
+    {
+        _run ??= new DevWorkflowRun { Username = Username, WorkflowId = _selected!.Id,
+            ProjectId = _selectedProject?.Id ?? 0, HostKey = _hostKey, HostRecordId = _hostRecordId,
+            CurrentStepId = _steps.FirstOrDefault()?.Id ?? 0, Started = DateTime.UtcNow,
+            StepsJson = JsonSerializer.Serialize(_steps) };
+    }
+
+    private bool _busy;
+    private async Task GuardRunAsync(Func<Task> work)
+    {
+        if (_busy) return;
+        _busy = true;
+        _content.IsEnabled = false;
+        try { await work(); }
+        catch (Exception ex) { await RefreshAsync(); await ShowMessageAsync("Workflow", ex.Message); }
+        finally { _content.IsEnabled = true; _busy = false; }
+    }
+
+    private string ReadInput(string key) => _outputs.TryGetValue(key, out var value) ? value :
+        throw new InvalidOperationException($"Missing saved output: {key}");
+
+    private void SaveOutput(DevWorkflowStep step, string value)
+    {
+        if (!string.IsNullOrWhiteSpace(step.OutputName)) _outputs[step.OutputName] = value;
+    }
+
+    private async Task PersistAsync()
+    {
+        foreach (var step in _steps) StateFor(step);
+        _run!.StateJson = JsonSerializer.Serialize(_runStates);
+        _run.OutputsJson = JsonSerializer.Serialize(_outputs);
+        await _service.SaveRunAsync(_run);
+        BuildRunUI();
+    }
+
+    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false)
+    {
+        BeginRun();
+        var target = rejected ? step.RejectedNext : step.ApprovedNext;
+        if (IsFinished(step) && int.TryParse(target, out int number))
+        {
+            if (number < 1 || number > _steps.Count) throw new InvalidOperationException("Transition target is outside this run.");
+            var next = _steps[number - 1];
+            _runStates.Remove(next.Id);
+            _run!.CurrentStepId = next.Id;
+        }
+        else if (IsFinished(step) && _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)))
+            _run!.CurrentStepId = _steps.Skip(step.SortOrder + 1).FirstOrDefault()?.Id ?? 0;
+        else _run!.CurrentStepId = _steps.FirstOrDefault(x => !IsFinished(x))?.Id ?? 0;
+        await PersistAsync();
+    }
+
+    private async Task EvaluateAsync(DevWorkflowStep step)
+    {
+        bool paste = step.StepType == "Paste & Apply";
+        string? input = paste ? await ShowMultilineInputAsync("Paste & Apply", "") : "";
+        if (input == null) return;
+        input = input.ReplaceLineEndings("\n");
+        BeginRun();
+        Dictionary<string,string> values;
+        if (paste && step.Parser == "marker block")
+        {
+            string begin = step.BeginMarker ?? "", end = step.EndMarker ?? "";
+            int index = input.IndexOf(begin, StringComparison.Ordinal);
+            if (begin.Length == 0 || index < 0) throw new InvalidOperationException("Opening marker or label missing.");
+            int start = index + begin.Length;
+            int stop = end.Length == 0 ? input.Length : input.IndexOf(end, start, StringComparison.Ordinal);
+            if (stop < start) throw new InvalidOperationException("Closing marker missing.");
+            string value = input[start..stop].Trim();
+            if (value.Length == 0) throw new InvalidOperationException("Empty marker result.");
+            values = new() { [step.OutputName!] = value };
+        }
+        else
+        {
+            var handler = _service.Handlers[paste ? step.Parser! : step.StepType];
+            foreach (string key in handler.RequiredInputs) ReadInput(key);
+            values = await handler.Evaluate(_run!, _outputs, input);
+            if (handler.ProducedOutputs.Any(k => !values.ContainsKey(k))) throw new InvalidOperationException("Handler omitted a required output.");
+        }
+        bool approved = await ShowConfirmationAsync("Review result", string.Join("\n\n", values.Select(x => $"{x.Key}\n{x.Value}")), "Approve");
+        if (!approved && (string.IsNullOrEmpty(step.RejectedNext) || !await ShowConfirmationAsync(
+            "Reject result", $"Discard the result and go to step {step.RejectedNext}?", "Reject"))) return;
+        if (approved) foreach (var value in values) _outputs[value.Key] = value.Value;
+        var state = StateFor(step);
+        state.Done = approved; state.Skipped = !approved;
+        state.Message = approved ? "Approved" : "Rejected";
+        await AdvanceAsync(step, !approved);
+    }
     private string ConstraintBlock() => string.Join(
         Environment.NewLine,
         _selectedProjectConstraints.Select(x => x.Text));
