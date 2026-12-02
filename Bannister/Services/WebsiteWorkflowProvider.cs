@@ -25,6 +25,20 @@ internal static class WebsiteWorkflowProvider
         });
         Parser("Commit message", ["commit"], text => new() { ["commit"] = ParseCodexCommitMessage(text)
             ?? throw new FormatException("Expected COMMIT MESSAGE:.") });
+        Parser("QA report", ["report", "items"], text =>
+        {
+            var items = ParseQAReport(text);
+            if (items.Count == 0 && !Regex.IsMatch(text, @"qaReport\.Working\[\d+\]\s*=\s*""(?:[^""\\]|\\.)*""\s*;", RegexOptions.IgnoreCase))
+                throw new FormatException("Expected qaReport assignments.");
+            return new() { ["report"] = text.Trim(), ["items"] = JsonSerializer.Serialize(items.Select(i => new { i.Category, i.Body })) };
+        });
+        Parser("Verification items", ["verification"], text =>
+        {
+            var items = ParseVerification(text);
+            if (items.Count == 0) throw new FormatException("Expected verification.Item assignments.");
+            return new() { ["verification"] = JsonSerializer.Serialize(items) };
+        });
+        Parser("Stuck analysis", ["analysis"], text => new() { ["analysis"] = ParseStuckAnalysis(text) });
         void Prompt(string name, Func<WebsiteProject,string> build) =>
             service.Register(new("Website Builder", name, name, false, [], ["prompt"], async (run, _, _) =>
             {
@@ -61,6 +75,294 @@ internal static class WebsiteWorkflowProvider
                 return new() { ["recoveryChoice"] = choice };
             }
         });
+    }
+
+    internal static string BuildCleanupPrompt(WebsiteProject project, string taskTitle, string codexPrompt, HashSet<string> blockedItems)
+    {
+        var validationPrompt = new System.Text.StringBuilder();
+        validationPrompt.AppendLine("You are a task plan editor. Remove any work related to the BLOCKED items below from the task plan. These are infrastructure/external issues that cannot be fixed by code changes.");
+        validationPrompt.AppendLine();
+        validationPrompt.AppendLine("BLOCKED ITEMS (remove all work related to these):");
+        foreach (var item in blockedItems)
+            validationPrompt.AppendLine($"- {item}");
+        validationPrompt.AppendLine();
+        validationPrompt.AppendLine("TASK PLAN TO CLEAN:");
+        validationPrompt.AppendLine($"Title: {taskTitle}");
+        validationPrompt.AppendLine(codexPrompt);
+        validationPrompt.AppendLine();
+        validationPrompt.AppendLine("INSTRUCTIONS:");
+        validationPrompt.AppendLine("1. Remove any sections, steps, or file changes that attempt to fix blocked items.");
+        validationPrompt.AppendLine("2. Keep everything else intact — do not rewrite working parts.");
+        validationPrompt.AppendLine("3. If the task title references a blocked item, update it to reflect only the remaining work.");
+        validationPrompt.AppendLine("4. Return the cleaned plan in the exact same format:");
+        validationPrompt.AppendLine();
+        validationPrompt.AppendLine("ARC TITLE:");
+        validationPrompt.AppendLine("<cleaned title>");
+        validationPrompt.AppendLine();
+        validationPrompt.AppendLine("CODEX PROMPT:");
+        validationPrompt.AppendLine("<cleaned prompt>");
+        validationPrompt.AppendLine();
+        validationPrompt.AppendLine("5. If removing blocked work leaves nothing meaningful, return exactly: EMPTY");
+
+        // Check if constraints are present in the current plan
+        if (project.EffectiveConstraints.Length > 0)
+        {
+            var constraintLines = project.EffectiveConstraints;
+
+            var currentPlan = $"{taskTitle}\n{codexPrompt}";
+            var missingConstraints = constraintLines
+                .Where(c => !currentPlan.Contains(c, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (missingConstraints.Count > 0)
+            {
+                validationPrompt.AppendLine();
+                validationPrompt.AppendLine("CONSTRAINT VERIFICATION:");
+                validationPrompt.AppendLine("The following project constraints were NOT found in the task plan. Ensure the cleaned plan does not violate any of them. If the plan contains steps that would violate a constraint, remove or replace those steps:");
+                foreach (var constraint in missingConstraints)
+                    validationPrompt.AppendLine($"  - {constraint}");
+            }
+        }
+        return validationPrompt.ToString() + BuildConstraintsBlock(project);
+    }
+
+    internal static string BuildManualPrompt(WebsiteProject project, string userDescription)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("You are generating a single Codex-ready task for a website project.");
+        sb.AppendLine();
+        sb.AppendLine("PROJECT: " + project.Title);
+        if (!string.IsNullOrWhiteSpace(project.SiteUrl))
+            sb.AppendLine("SITE: " + project.SiteUrl);
+
+        string vision = project.VisionRefined ?? project.VisionRaw ?? "";
+        if (!string.IsNullOrWhiteSpace(vision))
+        {
+            sb.AppendLine();
+            sb.AppendLine("PROJECT VISION:");
+            sb.AppendLine(vision);
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("USER REQUEST:");
+        sb.AppendLine(userDescription.Trim());
+        sb.AppendLine();
+        sb.AppendLine("Generate a single task for Codex. Output ONLY these two sections, no preamble:");
+        sb.AppendLine();
+        sb.AppendLine("ARC TITLE: <short title for this task, 4-8 words>");
+        sb.AppendLine();
+        sb.AppendLine("CODEX PROMPT:");
+        sb.AppendLine("<detailed implementation prompt with specific file paths, function names, and expected behavior>");
+        sb.AppendLine();
+        sb.Append("The CODEX PROMPT must end with these instructions verbatim:\n");
+        sb.Append("IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. ");
+        sb.Append("Do NOT stage or commit changes. Only edit files. ");
+        sb.AppendLine("Bannister will run the commit and push for you after you output the commit message below.");
+        sb.Append("At the end of your work, output a single line in this format: ");
+        sb.AppendLine("COMMIT MESSAGE: <one-line git commit message describing everything you did>");
+
+        var constraints = BuildConstraintsBlock(project);
+        if (!string.IsNullOrWhiteSpace(constraints))
+            sb.Append(constraints);
+        return sb.ToString();
+    }
+
+    internal static string BuildDeployErrorPrompt(WebsiteProject project, string errorText)
+    {
+        string projectContext = GetProjectVisionContext(project);
+        string recentTasks = string.Join("\n", GetRecentCompletedTaskTitles(project, 5).Select(t => $"- {t}"));
+
+        var prompt = new StringBuilder();
+        prompt.AppendLine("A deployment error occurred after committing and pushing the latest changes. Diagnose the error and provide a fix.");
+        prompt.AppendLine();
+        prompt.AppendLine("PROJECT CONTEXT:");
+        prompt.AppendLine(projectContext);
+        prompt.AppendLine();
+        if (!string.IsNullOrWhiteSpace(recentTasks))
+        {
+            prompt.AppendLine("RECENT COMPLETED TASKS:");
+            prompt.AppendLine(recentTasks);
+            prompt.AppendLine();
+        }
+        if (!string.IsNullOrWhiteSpace(project.PendingTaskTitle))
+        {
+            prompt.AppendLine($"TASK THAT CAUSED THE ERROR: {project.PendingTaskTitle}");
+            prompt.AppendLine();
+        }
+        prompt.AppendLine("DEPLOYMENT ERROR:");
+        prompt.AppendLine(errorText.Trim());
+        prompt.AppendLine();
+        prompt.AppendLine("INSTRUCTIONS:");
+        prompt.AppendLine("1. Diagnose the root cause of this deployment error.");
+        prompt.AppendLine("2. Provide the fix as a Codex CLI prompt in the standard format.");
+        prompt.AppendLine("3. Format your entire response as a QA report using this exact C# object-literal format:");
+        prompt.AppendLine();
+        prompt.AppendLine("qaReport.Broken[0].Title = \"Short description of the deployment error\";");
+        prompt.AppendLine("qaReport.Broken[0].Detail = \"Detailed explanation of root cause and the fix. Include file paths and code changes needed.\";");
+        prompt.AppendLine();
+        prompt.AppendLine("Use qaReport.Broken for errors that prevent deployment. If the fix reveals additional issues, add them as qaReport.Rough entries.");
+        prompt.AppendLine("After the QA report block, provide the Codex prompt under an ARC TITLE and CODEX PROMPT heading in the standard format:");
+        prompt.AppendLine();
+        prompt.AppendLine("ARC TITLE: ...");
+        prompt.AppendLine("CODEX PROMPT:");
+        prompt.AppendLine("```");
+        prompt.AppendLine("...");
+        prompt.AppendLine("```");
+
+        prompt.Append(BuildConstraintsBlock(project));
+        return prompt.ToString();
+    }
+
+    internal static string BuildMissingProgressPrompt(WebsiteProject project)
+    {
+        string prompt = MissingFocusQAPromptTemplate
+            .Replace("{MISSING_TITLE}", project.ActiveMissingTitle)
+            .Replace("{MISSING_DETAIL}", project.ActiveMissingDetail)
+            .Replace("{TASK_COUNT}", project.ActiveMissingTaskCount.ToString());
+
+        prompt += BuildConstraintsBlock(project);
+        return prompt;
+    }
+
+    internal static string BuildFocusedArcPrompt(WebsiteProject project, string progressQA)
+    {
+        string prompt = MissingFocusArcPromptTemplate
+            .Replace("{MISSING_TITLE}", project.ActiveMissingTitle)
+            .Replace("{MISSING_DETAIL}", project.ActiveMissingDetail)
+            .Replace("{TASK_COUNT}", project.ActiveMissingTaskCount.ToString())
+            .Replace("{PROGRESS_QA}", progressQA);
+
+        prompt += BuildConstraintsBlock(project);
+        return prompt;
+    }
+
+
+    internal sealed record VerificationItem(string Category, string Title, bool Done, string Notes);
+
+    internal static string BuildVerificationPrompt(WebsiteProject project, string codexOutput)
+    {
+        // Build verification prompt
+        var sb = new StringBuilder();
+        sb.AppendLine("You are verifying whether a code change (Codex output) successfully addressed the QA items it was supposed to fix.");
+        sb.AppendLine();
+
+        // Include task prompt
+        if (!string.IsNullOrWhiteSpace(project.PendingTaskTitle))
+        {
+            sb.AppendLine($"TASK TITLE: {project.PendingTaskTitle}");
+            sb.AppendLine();
+        }
+
+        if (!string.IsNullOrWhiteSpace(project.PendingCodexPrompt))
+        {
+            sb.AppendLine("TASK PROMPT GIVEN TO CODEX:");
+            sb.AppendLine(project.PendingCodexPrompt);
+            sb.AppendLine();
+        }
+
+        // Include picked QA items
+        sb.AppendLine("QA ITEMS THIS BATCH WAS SUPPOSED TO ADDRESS:");
+        if (!string.IsNullOrWhiteSpace(project.PendingPickedItemsJson))
+        {
+            sb.AppendLine(project.PendingPickedItemsJson);
+        }
+        else
+        {
+            sb.AppendLine("(No picked items stored — batch may have been started before this feature was added.)");
+        }
+        sb.AppendLine();
+
+        sb.AppendLine("CODEX OUTPUT:");
+        sb.AppendLine(codexOutput.Trim());
+        sb.AppendLine();
+
+        sb.AppendLine("INSTRUCTIONS:");
+        sb.AppendLine("For each QA item listed above, determine whether the Codex output addressed it.");
+        sb.AppendLine("Respond ONLY with a C# code block in this exact format:");
+        sb.AppendLine();
+        sb.AppendLine("```csharp");
+        sb.AppendLine("verification.Item[0].Category = \"BROKEN\";");
+        sb.AppendLine("verification.Item[0].Title = \"Short title of the QA item\";");
+        sb.AppendLine("verification.Item[0].Done = true;  // true if addressed, false if not");
+        sb.AppendLine("verification.Item[0].Notes = \"Brief explanation\";");
+        sb.AppendLine();
+        sb.AppendLine("verification.Item[1].Category = \"ROUGH\";");
+        sb.AppendLine("verification.Item[1].Title = \"Another item title\";");
+        sb.AppendLine("verification.Item[1].Done = false;");
+        sb.AppendLine("verification.Item[1].Notes = \"Why it was not addressed\";");
+        sb.AppendLine("```");
+        sb.AppendLine();
+        sb.AppendLine("Include ALL QA items from the list above. No commentary outside the code block.");
+
+        sb.Append(BuildConstraintsBlock(project));
+        return sb.ToString();
+    }
+
+    internal static List<VerificationItem> ParseVerification(string result)
+    {
+        var trimmed = result.ReplaceLineEndings("\n").Trim();
+        trimmed = Regex.Replace(trimmed, @"^```(?:csharp|c#|cs)?\s*\n", "", RegexOptions.IgnoreCase);
+        trimmed = Regex.Replace(trimmed, @"\n```\s*$", "");
+
+        var itemRegex = new Regex(
+            @"verification\.Item\[(?<idx>\d+)\]\.(?<field>Category|Title|Done|Notes)\s*=\s*(?:""(?<strval>(?:[^""\\]|\\.)*)""|(?<boolval>true|false))\s*;",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+        var bucket = new Dictionary<int, Dictionary<string, string>>();
+
+        foreach (Match match in itemRegex.Matches(trimmed))
+        {
+            if (!int.TryParse(match.Groups["idx"].Value, out var idx)) continue;
+
+            var field = match.Groups["field"].Value;
+            var value = match.Groups["strval"].Success
+                ? match.Groups["strval"].Value.Replace("\\\"", "\"").Replace("\\\\", "\\")
+                : match.Groups["boolval"].Value;
+
+            if (!bucket.TryGetValue(idx, out var fields))
+            {
+                fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                bucket[idx] = fields;
+            }
+            fields[field] = value;
+        }
+
+        var items = new List<VerificationItem>();
+
+        foreach (var kvp in bucket.OrderBy(k => k.Key))
+        {
+            var fields = kvp.Value;
+            var category = fields.GetValueOrDefault("Category", "UNKNOWN");
+            var title = fields.GetValueOrDefault("Title", "");
+            var done = string.Equals(fields.GetValueOrDefault("Done", "false"), "true", StringComparison.OrdinalIgnoreCase);
+            var notes = fields.GetValueOrDefault("Notes", "");
+
+            items.Add(new(category, title, done, notes));
+        }
+        return items;
+    }
+
+    internal static string ParseStuckAnalysis(string pastedText)
+    {
+        // Extract JSON from markdown fences or raw JSON
+        string json = pastedText.ReplaceLineEndings("\n").Trim();
+        var fenceMatch = System.Text.RegularExpressions.Regex.Match(
+            json,
+            @"```json\s*\n([\s\S]*?)\n\s*```",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (fenceMatch.Success)
+            json = fenceMatch.Groups[1].Value.Trim();
+
+
+        try
+        {
+            var obj = System.Text.Json.Nodes.JsonNode.Parse(json) as System.Text.Json.Nodes.JsonObject;
+            if (obj?["Rating"]?.ToString().ToUpperInvariant() is not ("LOW" or "MEDIUM" or "HIGH"))
+                throw new FormatException("Rating must be LOW, MEDIUM, or HIGH.");
+            obj["UpdatedAt"] = DateTime.UtcNow.ToString("o");
+            return obj.ToJsonString();
+        }
+        catch (JsonException ex) { throw new FormatException(ex.Message, ex); }
     }
 
     private static async Task<string> ChooseRecoveryAsync(ModeThemedPage page, string folder)
