@@ -1116,7 +1116,7 @@ public class DevWorkflowService
         !string.IsNullOrWhiteSpace(first) ? first.Trim() :
         !string.IsNullOrWhiteSpace(second) ? second.Trim() : "Unknown error";
 
-    private static async Task<(bool Started, int ExitCode, string Output, string Error)> RunGitAsync(
+    internal static async Task<(bool Started, int ExitCode, string Output, string Error)> RunGitAsync(
         string gitPath, string folder, params string[] arguments)
     {
         try
@@ -1133,10 +1133,10 @@ public class DevWorkflowService
             foreach (var argument in arguments) info.ArgumentList.Add(argument);
             using var process = Process.Start(info);
             if (process == null) return (false, -1, "", "Process.Start returned no process.");
-            string output = await process.StandardOutput.ReadToEndAsync();
-            string error = await process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();
-            return (true, process.ExitCode, output, error);
+            return (true, process.ExitCode, await stdout, await stderr);
         }
         catch (Exception ex) { return (false, -1, "", ex.Message); }
     }

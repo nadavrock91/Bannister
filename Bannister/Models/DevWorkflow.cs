@@ -179,6 +179,7 @@ public class DevWorkflowRun
     public string StepsJson { get; set; } = "[]";
     public string StateJson { get; set; } = "{}";
     public string OutputsJson { get; set; } = "{}";
+    public string? CheckpointsJson { get; set; }
     public int Revision { get; set; }
 }
 
@@ -187,5 +188,7 @@ public sealed record DevRunHandler(string Provider, string Name, string DisplayN
     Func<DevWorkflowRun, IReadOnlyDictionary<string,string>, string, Task<Dictionary<string,string>>> Evaluate)
 {
     public string Key => Provider + "/" + Name;
+    public Func<Bannister.Views.ModeThemedPage, DevWorkflowRun, IReadOnlyDictionary<string,string>,
+        Task<Dictionary<string,string>>>? Interactive { get; init; }
     public override string ToString() => DisplayName;
 }

@@ -712,7 +712,8 @@ public class DevWorkflowView : ContentView
         {
             var handler = _service.Handlers[paste ? step.Parser! : step.StepType];
             foreach (string key in handler.RequiredInputs) ReadInput(key);
-            values = await handler.Evaluate(_run!, _outputs, input);
+            values = handler.Interactive == null ? await handler.Evaluate(_run!, _outputs, input)
+                : await handler.Interactive(PopupHostPage() ?? throw new InvalidOperationException("Workflow window unavailable."), _run!, _outputs);
             if (handler.ProducedOutputs.Any(k => !values.ContainsKey(k))) throw new InvalidOperationException("Handler omitted a required output.");
         }
         bool approved = await ShowConfirmationAsync("Review result", string.Join("\n\n", values.Select(x => $"{x.Key}\n{x.Value}")), "Approve");
