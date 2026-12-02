@@ -638,7 +638,8 @@ public class DevWorkflowView : ContentView
     private void BeginRun()
     {
         _run ??= new DevWorkflowRun { Username = Username, WorkflowId = _selected!.Id,
-            ProjectId = _selectedProject?.Id ?? 0, HostKey = _hostKey, HostRecordId = _hostRecordId,
+            ProjectId = _selectedProject?.Id ?? 0, HostKey = _hostKey ?? _selected.DefaultHostKey,
+            HostRecordId = _hostRecordId ?? _selected.DefaultHostRecordId,
             CurrentStepId = _steps.FirstOrDefault()?.Id ?? 0, Started = DateTime.UtcNow,
             StepsJson = JsonSerializer.Serialize(_steps) };
     }
@@ -662,16 +663,16 @@ public class DevWorkflowView : ContentView
         if (!string.IsNullOrWhiteSpace(step.OutputName)) _outputs[step.OutputName] = value;
     }
 
-    private async Task PersistAsync()
+    private async Task PersistAsync(Action<SQLite.SQLiteConnection>? apply = null)
     {
         foreach (var step in _steps) StateFor(step);
         _run!.StateJson = JsonSerializer.Serialize(_runStates);
         _run.OutputsJson = JsonSerializer.Serialize(_outputs);
-        await _service.SaveRunAsync(_run);
+        await _service.SaveRunAsync(_run, apply);
         BuildRunUI();
     }
 
-    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false)
+    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false, Action<SQLite.SQLiteConnection>? apply = null)
     {
         BeginRun();
         var target = rejected ? step.RejectedNext : step.ApprovedNext;
@@ -685,7 +686,7 @@ public class DevWorkflowView : ContentView
         else if (IsFinished(step) && _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)))
             _run!.CurrentStepId = _steps.Skip(step.SortOrder + 1).FirstOrDefault()?.Id ?? 0;
         else _run!.CurrentStepId = _steps.FirstOrDefault(x => !IsFinished(x))?.Id ?? 0;
-        await PersistAsync();
+        await PersistAsync(apply);
     }
 
     private async Task EvaluateAsync(DevWorkflowStep step)
@@ -696,6 +697,8 @@ public class DevWorkflowView : ContentView
         input = input.ReplaceLineEndings("\n");
         BeginRun();
         Dictionary<string,string> values;
+        Action<SQLite.SQLiteConnection>? apply = null;
+        bool alternate = false;
         if (paste && step.Parser == "marker block")
         {
             string begin = step.BeginMarker ?? "", end = step.EndMarker ?? "";
@@ -715,15 +718,17 @@ public class DevWorkflowView : ContentView
             values = handler.Interactive == null ? await handler.Evaluate(_run!, _outputs, input)
                 : await handler.Interactive(PopupHostPage() ?? throw new InvalidOperationException("Workflow window unavailable."), _run!, _outputs);
             if (handler.ProducedOutputs.Any(k => !values.ContainsKey(k))) throw new InvalidOperationException("Handler omitted a required output.");
+            if (handler.ApplyApproved != null) apply = db => handler.ApplyApproved(db, _run!, values);
+            alternate = handler.UseAlternateNext?.Invoke(values) == true;
         }
-        bool approved = await ShowConfirmationAsync("Review result", string.Join("\n\n", values.Select(x => $"{x.Key}\n{x.Value}")), "Approve");
+        bool approved = await ShowConfirmationAsync(step.Text, string.Join("\n\n", values.Select(x => $"{x.Key}\n{x.Value}")), "Approve");
         if (!approved && (string.IsNullOrEmpty(step.RejectedNext) || !await ShowConfirmationAsync(
             "Reject result", $"Discard the result and go to step {step.RejectedNext}?", "Reject"))) return;
         if (approved) foreach (var value in values) _outputs[value.Key] = value.Value;
         var state = StateFor(step);
         state.Done = approved; state.Skipped = !approved;
         state.Message = approved ? "Approved" : "Rejected";
-        await AdvanceAsync(step, !approved);
+        await AdvanceAsync(step, !approved || alternate, approved ? apply : null);
     }
     private string ConstraintBlock() => string.Join(
         Environment.NewLine,

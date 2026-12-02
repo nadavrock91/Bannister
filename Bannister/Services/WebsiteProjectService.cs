@@ -19,6 +19,68 @@ public class WebsiteProjectService
         Dev = dev;
     }
 
+    internal static void SetFocus(WebsiteProject project, string title, string detail)
+    {
+        project.ActiveMissingTitle = title ?? "";
+        project.ActiveMissingDetail = detail ?? "";
+        project.ActiveMissingTaskCount = 0;
+        project.ActiveMissingQAReport = "";
+    }
+
+    internal static void SetFocusProgress(WebsiteProject project, string report)
+    {
+        project.ActiveMissingQAReport = report ?? "";
+    }
+
+    internal static void ClearFocus(WebsiteProject project)
+    {
+        project.ActiveMissingTitle = "";
+        project.ActiveMissingDetail = "";
+        project.ActiveMissingTaskCount = 0;
+        project.ActiveMissingQAReport = "";
+    }
+
+    internal static void RecordStatement(WebsiteProject project, string statement)
+    {
+        var entry = $"{DateTime.Today:yyyy-MM-dd}: {statement.Trim()}";
+        project.CommitStatements = string.IsNullOrWhiteSpace(project.CommitStatements)
+            ? entry
+            : $"{entry}\n{project.CommitStatements}";
+    }
+
+    internal static void SetAnalysis(WebsiteProject project, string json)
+    {
+        project.StuckAnalysisJson = json ?? "";
+    }
+
+
+    internal void ApplyRunChange(SQLite.SQLiteConnection db, DevWorkflowRun run, Action<WebsiteProject> change)
+    {
+        EnsureWritable();
+        if (run.HostKey != "Website Builder" || !int.TryParse(run.HostRecordId, out int id))
+            throw new InvalidOperationException("Website host context required.");
+        var site = db.Get<WebsiteProject>(id);
+        if (site.Username != run.Username || site.DevProjectId != run.ProjectId)
+            throw new InvalidOperationException("Website project link changed.");
+        change(site);
+        site.UpdatedAt = DateTime.UtcNow;
+        db.Update(site);
+    }
+
+    internal async Task SaveVerificationAsync(WebsiteProject project, IReadOnlyDictionary<string,string> values)
+    {
+        EnsureWritable();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var current = db.Get<WebsiteProject>(project.Id);
+            if (current.Username != project.Username) throw new InvalidOperationException("Website owner changed.");
+            WebsiteWorkflowProvider.ApplyVerification(current,values);
+            current.UpdatedAt = DateTime.UtcNow;
+            db.Update(current);
+        });
+    }
+
     public bool IsReadOnly => _db.IsReadOnly;
 
     private void EnsureWritable()
@@ -91,6 +153,34 @@ public class WebsiteProjectService
         var project = await conn.Table<WebsiteProject>().FirstOrDefaultAsync(project => project.Id == id);
         if (project != null) await ResolveLinkAsync(project);
         return project;
+    }
+
+    public async Task<DevWorkflow> GetOrCreateWebsiteTaskAsync(WebsiteProject site)
+    {
+        EnsureWritable();
+        await Dev.InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        DevWorkflow? workflow = null;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var stored = db.Get<WebsiteProject>(site.Id);
+            if (stored.Username != site.Username || stored.DevProjectId.GetValueOrDefault() <= 0 ||
+                stored.DevProjectId != site.DevProjectId) throw new InvalidOperationException("Link the website project first.");
+            string key = $"website/{site.Id}/project/{stored.DevProjectId}";
+            workflow = db.Table<DevWorkflow>().FirstOrDefault(w => w.Username == site.Username && w.HostTemplateKey == key);
+            if (workflow != null) return;
+            workflow = new DevWorkflow { Username = site.Username, Name = "Website task", HostTemplateKey = key,
+                DefaultHostKey = "Website Builder", DefaultHostRecordId = site.Id.ToString(),
+                SortOrder = db.Table<DevWorkflow>().Count(w => w.Username == site.Username) };
+            db.Insert(workflow);
+            foreach (var step in WebsiteWorkflowProvider.TemplateSteps())
+            {
+                step.Username = site.Username;
+                step.WorkflowId = workflow.Id;
+                db.Insert(step);
+            }
+        });
+        return workflow!;
     }
 
     private async Task ResolveLinkAsync(WebsiteProject site)
@@ -348,10 +438,7 @@ public class WebsiteProjectService
         var project = await GetByIdAsync(projectId);
         if (project == null) return false;
 
-        project.ActiveMissingTitle = title ?? "";
-        project.ActiveMissingDetail = detail ?? "";
-        project.ActiveMissingTaskCount = 0;
-        project.ActiveMissingQAReport = "";
+        SetFocus(project, title, detail);
         await SaveAsync(project);
         return true;
     }
@@ -373,7 +460,7 @@ public class WebsiteProjectService
         var project = await GetByIdAsync(projectId);
         if (project == null) return false;
 
-        project.ActiveMissingQAReport = report ?? "";
+        SetFocusProgress(project, report);
         await SaveAsync(project);
         return true;
     }
@@ -384,10 +471,7 @@ public class WebsiteProjectService
         var project = await GetByIdAsync(projectId);
         if (project == null) return false;
 
-        project.ActiveMissingTitle = "";
-        project.ActiveMissingDetail = "";
-        project.ActiveMissingTaskCount = 0;
-        project.ActiveMissingQAReport = "";
+        ClearFocus(project);
         await SaveAsync(project);
         return true;
     }
@@ -451,10 +535,7 @@ public class WebsiteProjectService
         if (project == null)
             return false;
 
-        var entry = $"{DateTime.Today:yyyy-MM-dd}: {statement.Trim()}";
-        project.CommitStatements = string.IsNullOrWhiteSpace(project.CommitStatements)
-            ? entry
-            : $"{entry}\n{project.CommitStatements}";
+        RecordStatement(project, statement);
         await SaveAsync(project);
         return true;
     }
@@ -483,7 +564,7 @@ public class WebsiteProjectService
         var project = await GetByIdAsync(projectId);
         if (project == null) return false;
 
-        project.StuckAnalysisJson = json ?? "";
+        SetAnalysis(project, json);
         await SaveAsync(project);
         return true;
     }

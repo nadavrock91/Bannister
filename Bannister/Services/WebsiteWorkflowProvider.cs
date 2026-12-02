@@ -6,10 +6,11 @@ using System.Text.Json;
 
 namespace Bannister.Services;
 
-internal static class WebsiteWorkflowProvider
+internal static partial class WebsiteWorkflowProvider
 {
     public static void Register(DevWorkflowService service, Func<WebsiteProjectService> websites)
     {
+        RegisterTaskActions(service, websites);
         void Parser(string name, string[] outputs, Func<string, Dictionary<string,string>> parse) =>
             service.Register(new("Website Builder", name, name, true, [], outputs,
                 (_, _, text) => Task.FromResult(parse(text.ReplaceLineEndings("\n")))));
@@ -36,7 +37,7 @@ internal static class WebsiteWorkflowProvider
         {
             var items = ParseVerification(text);
             if (items.Count == 0) throw new FormatException("Expected verification.Item assignments.");
-            return new() { ["verification"] = JsonSerializer.Serialize(items) };
+            return new() { ["verification"] = JsonSerializer.Serialize(items), ["verificationText"] = text };
         });
         Parser("Stuck analysis", ["analysis"], text => new() { ["analysis"] = ParseStuckAnalysis(text) });
         void Prompt(string name, Func<WebsiteProject,string> build) =>

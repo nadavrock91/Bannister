@@ -49,7 +49,7 @@ public class DevWorkflowService
             .FirstOrDefaultAsync();
     }
 
-    public async Task SaveRunAsync(DevWorkflowRun run)
+    public async Task SaveRunAsync(DevWorkflowRun run, Action<SQLiteConnection>? apply = null)
     {
         var conn = await _db.GetConnectionAsync();
         await conn.RunInTransactionAsync(db =>
@@ -58,6 +58,7 @@ public class DevWorkflowService
             if (saved?.Ended != null || (saved?.Revision ?? 0) != run.Revision)
                 throw new InvalidOperationException("This run changed in another window. Reload it to resume.");
             run.Updated = DateTime.UtcNow;
+            apply?.Invoke(db);
             run.Revision++;
             if (saved == null) db.Insert(run); else db.Update(run);
         });

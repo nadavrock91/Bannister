@@ -8,6 +8,9 @@ public class DevWorkflow
     [PrimaryKey, AutoIncrement] public int Id { get; set; }
     [Indexed] public string Username { get; set; } = "";
     public string Name { get; set; } = "";
+    [Indexed] public string? HostTemplateKey { get; set; }
+    public string? DefaultHostKey { get; set; }
+    public string? DefaultHostRecordId { get; set; }
     public int SortOrder { get; set; }
 }
 
@@ -188,6 +191,8 @@ public sealed record DevRunHandler(string Provider, string Name, string DisplayN
     Func<DevWorkflowRun, IReadOnlyDictionary<string,string>, string, Task<Dictionary<string,string>>> Evaluate)
 {
     public string Key => Provider + "/" + Name;
+    public Action<SQLiteConnection, DevWorkflowRun, IReadOnlyDictionary<string,string>>? ApplyApproved { get; init; }
+    public Func<IReadOnlyDictionary<string,string>, bool>? UseAlternateNext { get; init; }
     public Func<Bannister.Views.ModeThemedPage, DevWorkflowRun, IReadOnlyDictionary<string,string>,
         Task<Dictionary<string,string>>>? Interactive { get; init; }
     public override string ToString() => DisplayName;

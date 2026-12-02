@@ -172,8 +172,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
     private List<WebsiteIdea> _ideasCache = new();
     private List<WebsiteProject> _projectsCache = new();
-    private List<(string Category, string Body)> _parsedItems = new();
-    private List<(string Category, string Body)> _pickedItems = new();
     private int _currentIdeaId;
     private int _currentProjectId;
     private bool _isRefreshingPickers;
@@ -1605,6 +1603,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
         LoadProject(project);
         var index = _projectsCache.FindIndex(p => p.Id == project.Id);
+        if (project.LinkedProject != null && !_projectService.IsReadOnly) await _projectService.GetOrCreateWebsiteTaskAsync(project);
         if (index >= 0)
         {
             _isRefreshingPickers = true;
@@ -1690,7 +1689,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
         var project = _projectsCache[_projectPicker.SelectedIndex];
         LoadProject(project);
-        await Task.CompletedTask;
+        if (project.LinkedProject != null && !_projectService.IsReadOnly) await _projectService.GetOrCreateWebsiteTaskAsync(project);
     }
 
     private void LoadIdea(WebsiteIdea idea)
@@ -2997,263 +2996,14 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     private async Task ShowPickFromQaModalAsync()
     {
         var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null)
-            return;
-
-        if (string.IsNullOrWhiteSpace(project.LatestQAReport))
-        {
-            await DisplayAlert(
-                "No QA report",
-                "Paste a QA report first via the Paste QA Report button.",
-                "OK");
-            return;
-        }
-
-        _parsedItems = ParseQAReport(project.LatestQAReport);
-        if (_parsedItems.Count == 0)
-        {
-            await DisplayAlert(
-                "Could not parse",
-                "The stored QA report has no strict qaReport C# assignments. Re-paste using the Copy QA Prompt Template output.",
-                "OK");
-            return;
-        }
-        _pickedItems = PickFive(_parsedItems);
-
-        var tcs = new TaskCompletionSource<bool>();
-        if (Content is not Grid parent)
-        {
-            await DisplayAlert("Layout error", "QA picker modal requires the page root grid.", "OK");
-            return;
-        }
-
-        var overlay = (new Grid { }).ThemeColor(Grid.BackgroundColorProperty, ThemeKey.Overlay);
-
-        var qaEditor = (new Editor
-        {
-            Text = project.LatestQAReport,
-            AutoSize = EditorAutoSizeOption.Disabled,
-            HeightRequest = 300,
-            Placeholder = "Paste the strict C# qaReport code block here."
-        }).ThemeColor(Editor.BackgroundColorProperty, ThemeKey.InputBackground).ThemeColor(Editor.TextColorProperty, ThemeKey.InputText).ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
-
-        var parseBtn = (new Button
-        {
-            Text = "Parse and pick",
-            CornerRadius = 8
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.WarningButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-
-        Button BuildCancelButton()
-        {
-            var button = (new Button
-            {
-                Text = "Cancel",
-                CornerRadius = 8
-            }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.DisabledButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-            button.Clicked += (_, _) =>
-            {
-                parent.Children.Remove(overlay);
-                tcs.TrySetResult(false);
-            };
-            return button;
-        }
-
-        var pasteButtonRow = new HorizontalStackLayout
-        {
-            Spacing = 8,
-            HorizontalOptions = LayoutOptions.End,
-            Children = { BuildCancelButton(), parseBtn }
-        };
-
-        var pasteContent = new VerticalStackLayout
-        {
-            Spacing = 10,
-            Children =
-            {
-                (new Label { Text = " Pick 5 from QA report", FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                (new Label
-                {
-                    Text = "Paste the QA report below. Bannister will parse it, extract every BROKEN, ROUGH, and MISSING item, and pick 5 at random with equal probability across categories.",
-                    FontSize = 12,
-                    FontAttributes = FontAttributes.Italic
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
-                (new Label { Text = "QA report:", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                qaEditor,
-                pasteButtonRow
-            }
-        };
-
-        var card = (new Frame
-        {
-            CornerRadius = 12,
-            Padding = 20,
-            WidthRequest = 700,
-            MinimumHeightRequest = 500,
-            HorizontalOptions = LayoutOptions.Center,
-            VerticalOptions = LayoutOptions.Center,
-            Content = pasteContent
-        }).ThemeColor(Microsoft.Maui.Controls.Frame.BackgroundColorProperty, ThemeKey.CardBackground);
-        overlay.Children.Add(card);
-        parent.Children.Add(overlay);
-
-        void RenderPreview()
-        {
-            var brokenCount = _parsedItems.Count(i => i.Category == "BROKEN");
-            var roughCount = _parsedItems.Count(i => i.Category == "ROUGH");
-            var missingCount = _parsedItems.Count(i => i.Category == "MISSING");
-
-            var picksStack = new VerticalStackLayout { Spacing = 8 };
-            foreach (var item in _pickedItems)
-                picksStack.Children.Add(BuildPickedItemView(item));
-
-            var picksScroll = new ScrollView
-            {
-                HeightRequest = 300,
-                Content = picksStack
-            };
-
-            var repickBtn = (new Button
-            {
-                Text = "Re-pick",
-                CornerRadius = 8
-            }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.HighlightYellow).ThemeColor(Button.TextColorProperty, ThemeKey.HighlightYellowText);
-            repickBtn.Clicked += (_, _) =>
-            {
-                _pickedItems = PickFive(_parsedItems);
-                RenderPreview();
-            };
-
-            var copyBtn = (new Button
-            {
-                Text = "Copy arc prompt",
-                CornerRadius = 8
-            }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-            copyBtn.Clicked += async (_, _) =>
-            {
-                var prompt = AssembleArcPromptWithPicks(_pickedItems, BuildConstraintsBlock(project));
-                try
-                {
-                    await Clipboard.SetTextAsync(prompt);
-                    parent.Children.Remove(overlay);
-                    tcs.TrySetResult(true);
-                    await DisplayAlert(
-                        "Arc prompt copied",
-                        "Paste into your LLM to generate the arc.",
-                        "OK");
-                }
-                catch (Exception ex)
-                {
-                    await DisplayAlert("Copy failed", ex.Message, "OK");
-                }
-            };
-
-            var backBtn = (new Button
-            {
-                Text = "Back to paste",
-                CornerRadius = 8
-            }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.DisabledButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-            backBtn.Clicked += (_, _) =>
-            {
-                card.Content = pasteContent;
-            };
-
-            var previewButtonRow = new HorizontalStackLayout
-            {
-                Spacing = 8,
-                HorizontalOptions = LayoutOptions.End,
-                Children = { repickBtn, copyBtn, backBtn, BuildCancelButton() }
-            };
-
-            var previewContent = new VerticalStackLayout
-            {
-                Spacing = 10,
-                Children =
-                {
-                    (new Label { Text = " Picked 5 items", FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                    (new Label
-                    {
-                        Text = $"Found {_parsedItems.Count} items total: {brokenCount} BROKEN, {roughCount} ROUGH, {missingCount} MISSING",
-                        FontSize = 12,
-                        FontAttributes = FontAttributes.Italic
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
-                    picksScroll,
-                    previewButtonRow
-                }
-            };
-            card.Content = previewContent;
-        }
-
-        parseBtn.Clicked += async (_, _) =>
-        {
-            var report = qaEditor.Text ?? "";
-            if (string.IsNullOrWhiteSpace(report))
-            {
-                await DisplayAlert("Empty report", "Paste a QA report first.", "OK");
-                return;
-            }
-
-            _parsedItems = ParseQAReport(report);
-            if (_parsedItems.Count == 0)
-            {
-                await DisplayAlert(
-                    "No items parsed",
-                    "Could not parse strict qaReport C# assignments. Re-paste using the Copy QA Prompt Template output.",
-                    "OK");
-                return;
-            }
-
-            _pickedItems = PickFive(_parsedItems);
-            RenderPreview();
-        };
-
-        RenderPreview();
-        await tcs.Task;
+        if (project == null) return;
+        var picks = await ReviewQAPicksAsync(this, project.LatestQAReport ?? "");
+        if (picks == null) return;
+        await Clipboard.SetTextAsync(AssembleArcPromptWithPicks(picks, BuildConstraintsBlock(project)));
+        await DisplayAlert("Arc prompt copied", "Paste the prompt into your LLM.", "OK");
     }
 
 
-    private View BuildPickedItemView((string Category, string Body) item)
-    {
-        var badgeColor = item.Category switch
-        {
-            "BROKEN" => ThemeKey.ErrorText,
-            "ROUGH" => ThemeKey.WarningText,
-            "MISSING" => ThemeKey.InfoText,
-            _ => ThemeKey.DisabledButtonBackground
-        };
-
-        var badge = (new Frame
-        {
-            CornerRadius = 4,
-            Padding = new Thickness(6, 2),
-            HasShadow = false,
-            HorizontalOptions = LayoutOptions.Start,
-            Content = (new Label
-            {
-                Text = item.Category,
-                FontSize = 10,
-                FontAttributes = FontAttributes.Bold
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText3)
-        }).ThemeColor(Microsoft.Maui.Controls.Frame.BackgroundColorProperty, badgeColor);
-
-        var bodyLabel = (new Label
-        {
-            Text = item.Body,
-            FontSize = 12,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3);
-
-        return (new Frame
-        {
-            CornerRadius = 8,
-            Padding = 10,
-            HasShadow = false,
-            Content = new VerticalStackLayout
-            {
-                Spacing = 6,
-                Children = { badge, bodyLabel }
-            }
-        }).ThemeColor(Microsoft.Maui.Controls.Frame.BackgroundColorProperty, ThemeKey.SecondarySurface).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
-    }
 
     private async Task CopyNextTaskPromptAsync()
     {
@@ -3411,37 +3161,22 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
             "",
             "Paste cleaned plan or type SKIP...");
 
-        if (string.IsNullOrWhiteSpace(cleanedPlan) ||
-            cleanedPlan.Trim().Equals("SKIP", StringComparison.OrdinalIgnoreCase))
-            return;
-
-        if (cleanedPlan.Trim().Equals("EMPTY", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(cleanedPlan)) return;
+        (string Title,string Prompt,string Command) cleaned;
+        try { cleaned = CleanPlan(cleanedPlan, project.PendingTaskTitle, project.PendingCodexPrompt); }
+        catch (FormatException ex) { await DisplayAlert("Could not parse", ex.Message, "OK"); return; }
+        if (cleaned.Command == "SKIP") return;
+        if (cleaned.Command == "EMPTY")
         {
-            await DisplayAlert("Plan Empty After Cleaning",
-                "The entire task plan was related to blocked items. Resetting workflow.",
-                "OK");
-            try
-            {
-                await _projectService.ResetWorkflowAsync(project.Id);
-                await RefreshCurrentProjectAsync();
-            }
+            try { await _projectService.ResetWorkflowAsync(project.Id); await RefreshCurrentProjectAsync(); }
             catch (ReadOnlyDatabaseException) { await ShowReadOnlyAlertAsync(); }
-            return;
-        }
-
-        var cleanedParsed = ParseBatchTaskResponse(cleanedPlan);
-        if (cleanedParsed == null)
-        {
-            await DisplayAlert("Could not parse",
-                "Could not parse the cleaned plan. Expected ARC TITLE: and CODEX PROMPT: sections.",
-                "OK");
             return;
         }
 
         try
         {
-            await _projectService.SetPendingTaskTitleAsync(project.Id, cleanedParsed.Value.ArcTitle);
-            await _projectService.SetPendingCodexPromptAsync(project.Id, cleanedParsed.Value.CodexPrompt);
+            await _projectService.SetPendingTaskTitleAsync(project.Id, cleaned.Title);
+            await _projectService.SetPendingCodexPromptAsync(project.Id, cleaned.Prompt);
             await RefreshCurrentProjectAsync();
             await DisplayAlert("Plan Updated",
                 "Cleaned plan saved. Copy Codex Prompt now has the updated prompt.",
@@ -3468,47 +3203,19 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         if (result == null)
             return;
 
-        var batchPlan = ParseBatchTaskResponse(result);
-        if (batchPlan != null)
-        {
-            try
-            {
-                if (await _projectService.AdvanceToReadyToExecuteAsync(project.Id, batchPlan.Value.ArcTitle, batchPlan.Value.CodexPrompt, project.PendingBatchSize == 1 ? 1 : string.IsNullOrWhiteSpace(project.ActiveMissingTitle) ? GetSelectedBatchSize() : 1))
-                {
-                    await RefreshCurrentProjectAsync();
-                    await DisplayAlert("Batch parsed", $"Parsed combined batch arc. Bannister stored the arc title and one Codex prompt worth {(string.IsNullOrWhiteSpace(project.ActiveMissingTitle) ? GetSelectedBatchSize() : 1)} task(s).", "OK");
-                    return;
-                }
-            }
-            catch (ReadOnlyDatabaseException)
-            {
-                await ShowReadOnlyAlertAsync();
-                return;
-            }
-        }
-
-        var parsed = ParseLlmTaskResponse(result);
-        if (parsed == null)
-        {
-            await DisplayAlert(
-                "Could not parse",
-                "Could not parse the LLM response. Expected either batch ARC TITLE: and CODEX PROMPT: sections, or single-task NEXT TASK: and CODEX PROMPT: sections.",
-                "OK");
-            return;
-        }
-
         try
         {
-            if (await _projectService.AdvanceToReadyToExecuteAsync(project.Id, parsed.Value.TaskTitle, parsed.Value.CodexPrompt))
+            var plan = ImportPlan(result);
+            int credit = plan.Batch && project.PendingBatchSize != 1 && string.IsNullOrWhiteSpace(project.ActiveMissingTitle)
+                ? GetSelectedBatchSize() : 1;
+            if (await _projectService.AdvanceToReadyToExecuteAsync(project.Id,plan.Title,plan.Prompt,credit))
             {
                 await RefreshCurrentProjectAsync();
-                await DisplayAlert("Task plan parsed", "Task plan parsed. Bannister extracted the task title and the Codex prompt. Tap Copy Codex Prompt to put just the Codex prompt on your clipboard, then paste into Codex CLI.", "OK");
+                await DisplayAlert("Task plan parsed", $"Saved {plan.Title} ({credit} task credit).", "OK");
             }
         }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
+        catch (FormatException ex) { await DisplayAlert("Could not parse", ex.Message, "OK"); }
+        catch (ReadOnlyDatabaseException) { await ShowReadOnlyAlertAsync(); }
     }
 
     private async Task SkipCurrentStepAsync()
@@ -4275,284 +3982,15 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
     private async Task ParseAndStoreVerificationAsync(WebsiteProject project, string result)
     {
-        var items = ParseVerification(result);
-        if (items.Count == 0)
-        {
-            await DisplayAlert("Parse Failed", "Could not find any verification.Item[N] entries in the response.", "OK");
-            return;
-        }
-        int doneCount = items.Count(item => item.Done);
-        int totalCount = items.Count;
-
-        var entry = new
-        {
-            Date = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm"),
-            TaskTitle = project.PendingTaskTitle ?? "",
-            DoneCount = doneCount,
-            TotalCount = totalCount,
-            Items = items
-        };
-
-        var entryJson = System.Text.Json.JsonSerializer.Serialize(entry);
-
         try
         {
-            await _projectService.AppendBatchVerificationAsync(project.Id, entryJson);
+            var values = await PrepareVerificationAsync(this, _projectService, project, project.PendingTaskTitle, result);
+            await _projectService.SaveVerificationAsync(project, values);
+            await RefreshCurrentProjectAsync();
+            await DisplayAlert("Verification saved", "Batch history and QA items updated.", "OK");
         }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-            return;
-        }
-
-        await DisplayAlert("Verification Saved",
-            $"{doneCount}/{totalCount} items addressed.\n\nView details in Batch History.",
-            "OK");
-
-        // Auto-remove DONE items from stored QA report
-        var refreshedProject = await _projectService.GetByIdAsync(project.Id);
-        if (refreshedProject != null && !string.IsNullOrWhiteSpace(refreshedProject.LatestQAReport))
-        {
-            var doneTitles = items
-                .Where(i => ((dynamic)i).Done == true)
-                .Select(i => ((string)((dynamic)i).Title).Trim())
-                .Where(t => !string.IsNullOrWhiteSpace(t))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            if (doneTitles.Count > 0)
-            {
-                var currentParsed = ParseQAReport(refreshedProject.LatestQAReport);
-                var remaining = currentParsed.Where(item =>
-                {
-                    var firstLine = item.Body.Split('\n')[0].Trim();
-                    return !doneTitles.Contains(firstLine);
-                }).ToList();
-
-                int removedCount = currentParsed.Count - remaining.Count;
-                if (removedCount > 0)
-                {
-                    // Rebuild QA report without done items
-                    var sb = new System.Text.StringBuilder();
-                    var grouped = remaining.GroupBy(r => r.Category).OrderBy(g => g.Key switch { "BROKEN" => 0, "ROUGH" => 1, "MISSING" => 2, _ => 3 });
-                    int idx = 0;
-                    foreach (var group in grouped)
-                    {
-                        foreach (var item in group)
-                        {
-                            var lines = item.Body.Split('\n');
-                            string title = lines[0].Trim();
-                            sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Title = \"{EscapeQAString(title)}\";");
-
-                            // Try to extract detail from the rest
-                            if (lines.Length > 1)
-                            {
-                                var detail = string.Join("\n", lines.Skip(1)).Trim();
-                                if (!string.IsNullOrWhiteSpace(detail))
-                                {
-                                    // Remove "Steps to reproduce: " prefix if present
-                                    detail = detail.Replace("Steps to reproduce: ", "").Trim();
-                                    sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Detail = \"{EscapeQAString(detail)}\";");
-                                }
-                            }
-                            idx++;
-                        }
-                    }
-
-                    try
-                    {
-                        await _projectService.SetLatestQAReportAsync(refreshedProject.Id, sb.ToString());
-                    }
-                    catch { }
-
-                    await DisplayAlert("QA Report Updated",
-                        $"Removed {removedCount} completed item(s) from the stored QA report.\n{remaining.Count} item(s) remain.",
-                        "OK");
-                }
-            }
-        }
-
-        // Offer to block NOT DONE items that are external/infrastructure
-        var notDoneItems = items
-            .Where(i => ((dynamic)i).Done == false)
-            .Select(i => new { Title = (string)((dynamic)i).Title, Notes = (string)((dynamic)i).Notes })
-            .Where(i => !string.IsNullOrWhiteSpace(i.Title))
-            .ToList();
-
-        if (notDoneItems.Count > 0)
-        {
-            bool blockSome = await DisplayAlert(
-                "Block External Items?",
-                $"{notDoneItems.Count} item(s) were NOT addressed. Some may be infrastructure/external issues that Codex can never fix.\n\nWould you like to review and block any from future picks?",
-                "Review",
-                "Skip");
-
-            if (blockSome)
-            {
-                HashSet<string> currentBlocked;
-                try { currentBlocked = await _projectService.GetBlockedQAItemsAsync(project.Id); }
-                catch { currentBlocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
-
-                var reviewable = notDoneItems.Where(n => !currentBlocked.Contains(n.Title)).ToList();
-
-                if (reviewable.Count == 0)
-                {
-                    await DisplayAlert("All Already Blocked",
-                        "All NOT DONE items are already in the blocked list. Use Manage Blocked Items to review.",
-                        "OK");
-                }
-                else
-                {
-                    int newlyBlocked = 0;
-
-                    foreach (var notDone in reviewable)
-                    {
-                        string blockChoice = await DisplayActionSheet(
-                            $"Block This Item?\n{notDone.Title}",
-                            null,
-                            null,
-                            "Block",
-                            "Keep",
-                            "Consult LLM");
-
-                        if (blockChoice == "Consult LLM")
-                        {
-                            var consultSb = new System.Text.StringBuilder();
-                            consultSb.AppendLine("I need help deciding whether to block this QA item from future automated task picks.");
-                            consultSb.AppendLine();
-                            consultSb.AppendLine("CONTEXT: I am building a website using an automated workflow where a QA agent finds issues, they get randomly picked for Codex (an AI coding agent) to fix, and the results are verified. Items that Codex cannot fix (infrastructure, deployment config, external service issues) should be BLOCKED so they stop wasting cycles.");
-                            consultSb.AppendLine();
-                            consultSb.AppendLine("ITEM TO EVALUATE:");
-                            consultSb.AppendLine($"Title: {notDone.Title}");
-                            if (!string.IsNullOrWhiteSpace(notDone.Notes))
-                                consultSb.AppendLine($"Last verification notes: {notDone.Notes}");
-                            consultSb.AppendLine();
-                            consultSb.AppendLine("QUESTION: Can this issue be fixed by editing source code files in the repo, or does it require manual action outside of code (Vercel dashboard, DNS config, third-party service setup, env vars, etc)?");
-                            consultSb.AppendLine();
-                            consultSb.AppendLine("Respond with exactly one of:");
-                            consultSb.AppendLine("BLOCK — if this requires action outside of code changes");
-                            consultSb.AppendLine("KEEP — if this can be fixed by editing source code");
-                            consultSb.AppendLine("Then briefly explain why.");
-
-                            // Add missing focus context if relevant
-                            if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle) &&
-                                string.Equals(notDone.Title, project.ActiveMissingTitle, StringComparison.OrdinalIgnoreCase))
-                            {
-                                consultSb.AppendLine();
-                                consultSb.AppendLine();
-                                consultSb.Append("ADDITIONAL CONTEXT: This item is currently the ACTIVE MISSING FOCUS — the user has been iterating on it for ");
-                                consultSb.Append(project.ActiveMissingTaskCount);
-                                consultSb.Append(" task(s). If you recommend BLOCK, the focus will be auto-abandoned. Consider whether the iteration so far suggests the issue is genuinely outside code scope, or if more tasks could resolve it.");
-                            }
-
-                            await Clipboard.SetTextAsync(consultSb.ToString());
-
-                            string? llmAnswer = await DisplayPromptAsync(
-                                "LLM Consultation",
-                                "Prompt copied to clipboard. Paste into an LLM.\n\nType BLOCK or KEEP based on the response:",
-                                "Submit",
-                                "Skip",
-                                placeholder: "BLOCK or KEEP");
-
-                            if (!string.IsNullOrWhiteSpace(llmAnswer) &&
-                                llmAnswer.Trim().StartsWith("BLOCK", StringComparison.OrdinalIgnoreCase))
-                            {
-                                currentBlocked.Add(notDone.Title);
-                                newlyBlocked++;
-
-                                // Auto-abandon missing focus if the blocked item matches
-                                if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle) &&
-                                    string.Equals(notDone.Title, project.ActiveMissingTitle, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    try
-                                    {
-                                        await _projectService.ClearActiveMissingAsync(project.Id);
-                                        await DisplayAlert(
-                                            "Missing Focus Auto-Abandoned",
-                                            $"'{notDone.Title}' was your active missing focus. It has been automatically abandoned because it was blocked.",
-                                            "OK");
-                                    }
-                                    catch { }
-                                }
-                            }
-                        }
-                        else if (blockChoice == "Block")
-                        {
-                            currentBlocked.Add(notDone.Title);
-                            newlyBlocked++;
-
-                            // Auto-abandon missing focus if the blocked item matches
-                            if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle) &&
-                                string.Equals(notDone.Title, project.ActiveMissingTitle, StringComparison.OrdinalIgnoreCase))
-                            {
-                                try
-                                {
-                                    await _projectService.ClearActiveMissingAsync(project.Id);
-                                    await DisplayAlert(
-                                        "Missing Focus Auto-Abandoned",
-                                        $"'{notDone.Title}' was your active missing focus. It has been automatically abandoned because it was blocked.",
-                                        "OK");
-                                }
-                                catch { }
-                            }
-                        }
-                        // "Keep" or null = do nothing
-                    }
-
-                    try { await _projectService.SetBlockedQAItemsAsync(project.Id, currentBlocked); }
-                    catch { }
-
-                    if (newlyBlocked > 0)
-                    {
-                        await DisplayAlert("Blocked",
-                            $"{newlyBlocked} item(s) added to the blocked list.",
-                            "OK");
-                    }
-                    else
-                    {
-                        await DisplayAlert("No Changes",
-                            "No new items were blocked.",
-                            "OK");
-                    }
-
-                    // Also remove newly blocked items from stored QA report
-                    var refreshedForRemoval = await _projectService.GetByIdAsync(project.Id);
-                    if (refreshedForRemoval != null && !string.IsNullOrWhiteSpace(refreshedForRemoval.LatestQAReport) && newlyBlocked > 0)
-                    {
-                        var currentParsed = ParseQAReport(refreshedForRemoval.LatestQAReport);
-                        var afterBlockRemoval = currentParsed.Where(item =>
-                        {
-                            var firstLine = item.Body.Split('\n')[0].Trim();
-                            return !currentBlocked.Contains(firstLine);
-                        }).ToList();
-
-                        int removedFromReport = currentParsed.Count - afterBlockRemoval.Count;
-                        if (removedFromReport > 0)
-                        {
-                            var sb = new System.Text.StringBuilder();
-                            int idx = 0;
-                            var grouped = afterBlockRemoval.GroupBy(r => r.Category).OrderBy(g => g.Key switch { "BROKEN" => 0, "ROUGH" => 1, "MISSING" => 2, _ => 3 });
-                            foreach (var group in grouped)
-                            {
-                                foreach (var item in group)
-                                {
-                                    string itemTitle = item.Body.Split('\n')[0].Trim();
-                                    sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Title = \"{EscapeQAString(itemTitle)}\";");
-                                    var detail = string.Join("\n", item.Body.Split('\n').Skip(1)).Trim();
-                                    if (!string.IsNullOrWhiteSpace(detail))
-                                    {
-                                        detail = detail.Replace("Steps to reproduce: ", "").Trim();
-                                        sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Detail = \"{EscapeQAString(detail)}\";");
-                                    }
-                                    idx++;
-                                }
-                            }
-
-                            try { await _projectService.SetLatestQAReportAsync(refreshedForRemoval.Id, sb.ToString()); } catch { }
-                        }
-                    }
-                }
-            }
-        }
+        catch (FormatException ex) { await DisplayAlert("Parse failed", ex.Message, "OK"); }
+        catch (ReadOnlyDatabaseException) { await ShowReadOnlyAlertAsync(); }
     }
 
     private async Task ViewBatchHistoryAsync()
@@ -5182,52 +4620,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         }
         catch { }
 
-        string progressQA = !string.IsNullOrWhiteSpace(project.ActiveMissingQAReport)
-            ? project.ActiveMissingQAReport
-            : "(No progress QA yet — this is the first task.)";
-
-        // Strip blocked items from progress QA so the LLM never generates plans for them
-        if (progressQA != "(No progress QA yet — this is the first task.)")
-        {
-            try
-            {
-                var blocked = await _projectService.GetBlockedQAItemsAsync(project.Id);
-                if (blocked.Count > 0)
-                {
-                    var parsed = ParseQAReport(progressQA);
-                    var filtered = parsed.Where(item =>
-                    {
-                        var firstLine = item.Body.Split('\n')[0].Trim();
-                        return !blocked.Contains(firstLine);
-                    }).ToList();
-
-                    if (filtered.Count < parsed.Count)
-                    {
-                        var sb = new System.Text.StringBuilder();
-                        int idx = 0;
-                        var grouped = filtered.GroupBy(r => r.Category)
-                            .OrderBy(g => g.Key switch { "BROKEN" => 0, "ROUGH" => 1, "MISSING" => 2, _ => 3 });
-                        foreach (var group in grouped)
-                        {
-                            foreach (var item in group)
-                            {
-                                string title = item.Body.Split('\n')[0].Trim();
-                                sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Title = \"{EscapeQAString(title)}\";");
-                                var detail = string.Join("\n", item.Body.Split('\n').Skip(1)).Trim();
-                                if (!string.IsNullOrWhiteSpace(detail))
-                                {
-                                    detail = detail.Replace("Steps to reproduce: ", "").Trim();
-                                    sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Detail = \"{EscapeQAString(detail)}\";");
-                                }
-                                idx++;
-                            }
-                        }
-                        progressQA = sb.ToString();
-                    }
-                }
-            }
-            catch { }
-        }
+        string progressQA = FocusProgressContext(project, await _projectService.GetBlockedQAItemsAsync(project.Id));
 
         await Clipboard.SetTextAsync(BuildFocusedArcPrompt(project, progressQA));
 
@@ -5279,46 +4672,13 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
         if (!confirm) return;
 
-        // Remove from QA report
-        if (!string.IsNullOrWhiteSpace(project.LatestQAReport))
-        {
-            var parsed = ParseQAReport(project.LatestQAReport);
-            var remaining = parsed.Where(item =>
-            {
-                var firstLine = item.Body.Split('\n')[0].Trim();
-                return !string.Equals(firstLine, project.ActiveMissingTitle, StringComparison.OrdinalIgnoreCase);
-            }).ToList();
-
-            if (remaining.Count < parsed.Count)
-            {
-                var sb = new System.Text.StringBuilder();
-                int idx = 0;
-                var grouped = remaining.GroupBy(r => r.Category).OrderBy(g => g.Key switch { "BROKEN" => 0, "ROUGH" => 1, "MISSING" => 2, _ => 3 });
-                foreach (var group in grouped)
-                {
-                    foreach (var item in group)
-                    {
-                        string title = item.Body.Split('\n')[0].Trim();
-                        sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Title = \"{EscapeQAString(title)}\";");
-                        var detail = string.Join("\n", item.Body.Split('\n').Skip(1)).Trim();
-                        if (!string.IsNullOrWhiteSpace(detail))
-                        {
-                            detail = detail.Replace("Steps to reproduce: ", "").Trim();
-                            sb.AppendLine($"qaReport.{group.Key[0] + group.Key.Substring(1).ToLower()}[{idx}].Detail = \"{EscapeQAString(detail)}\";");
-                        }
-                        idx++;
-                    }
-                }
-
-                try { await _projectService.SetLatestQAReportAsync(project.Id, sb.ToString()); } catch { }
-            }
-        }
 
         string completionMessage = $"'{project.ActiveMissingTitle}' marked as done after {project.ActiveMissingTaskCount} task(s).";
 
         try
         {
-            await _projectService.ClearActiveMissingAsync(project.Id);
+            FinishFocus(project);
+            await _projectService.SaveAsync(project);
             await RefreshCurrentProjectAsync();
             await DisplayAlert("Missing Feature Done!", completionMessage, "OK");
         }
