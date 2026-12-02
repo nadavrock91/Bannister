@@ -403,17 +403,22 @@ public class DevWorkflowService
         await EnsureConstraintModelMigrationAsync(item.Username); var conn = await _db.GetConnectionAsync();
         await conn.RunInTransactionAsync(db =>
         {
-            item.IsArchived = false;
-            db.Update(item);
-            var projectIds = db.Table<DevProjectGlobalConstraint>()
-                .Where(x => x.Username == item.Username && x.GlobalConstraintId == item.Id)
-                .ToList()
-                .Select(x => x.ProjectId)
-                .Distinct()
-                .ToList();
-            foreach (int projectId in projectIds)
-                EnableGlobalConstraint(db, item.Username, projectId, item.Id);
+            RestoreGlobal(db, item);
         });
+    }
+
+    internal static void RestoreGlobal(SQLiteConnection db, DevGlobalProgrammingConstraint item)
+    {
+        item.IsArchived = false;
+        db.Update(item);
+        var projectIds = db.Table<DevProjectGlobalConstraint>()
+            .Where(x => x.Username == item.Username && x.GlobalConstraintId == item.Id)
+            .ToList()
+            .Select(x => x.ProjectId)
+            .Distinct()
+            .ToList();
+        foreach (int projectId in projectIds)
+            EnableGlobalConstraint(db, item.Username, projectId, item.Id);
     }
 
     public async Task<List<DevWorkflowProject>> GetProjectsUsingGlobalConstraintAsync(
@@ -472,7 +477,13 @@ public class DevWorkflowService
 
     public async Task<List<DevAppliedConstraint>> GetAppliedConstraintsAsync(string username, int projectId)
     {
-        await EnsureConstraintModelMigrationAsync(username); var conn = await _db.GetConnectionAsync();
+        await EnsureConstraintModelMigrationAsync(username);
+        return await ReadAppliedConstraintsAsync(username, projectId);
+    }
+
+    internal async Task<List<DevAppliedConstraint>> ReadAppliedConstraintsAsync(string username, int projectId)
+    {
+        var conn = await _db.GetConnectionAsync();
         var orders = await conn.Table<DevProjectConstraintOrder>()
             .Where(x => x.Username == username && x.ProjectId == projectId)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
@@ -482,6 +493,26 @@ public class DevWorkflowService
         var projectOnly = (await conn.Table<DevProjectOnlyConstraint>()
                 .Where(x => x.Username == username && x.ProjectId == projectId).ToListAsync())
             .ToDictionary(x => x.Id);
+        return ResolveOrder(orders, globals, projectOnly);
+    }
+
+    internal static List<DevAppliedConstraint> AppliedConstraints(SQLiteConnection conn, string username, int projectId)
+    {
+        var orders = conn.Table<DevProjectConstraintOrder>()
+            .Where(x => x.Username == username && x.ProjectId == projectId)
+            .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToList();
+        var globals = (conn.Table<DevGlobalProgrammingConstraint>()
+                .Where(x => x.Username == username).ToList())
+            .ToDictionary(x => x.Id);
+        var projectOnly = (conn.Table<DevProjectOnlyConstraint>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToList())
+            .ToDictionary(x => x.Id);
+        return ResolveOrder(orders, globals, projectOnly);
+    }
+
+    private static List<DevAppliedConstraint> ResolveOrder(List<DevProjectConstraintOrder> orders,
+        Dictionary<int, DevGlobalProgrammingConstraint> globals, Dictionary<int, DevProjectOnlyConstraint> projectOnly)
+    {
         var result = new List<DevAppliedConstraint>();
         foreach (var order in orders)
         {
@@ -752,7 +783,7 @@ public class DevWorkflowService
         });
     }
 
-    private static void EnableGlobalConstraint(
+    internal static void EnableGlobalConstraint(
         SQLiteConnection db, string username, int projectId, int globalConstraintId)
     {
         bool active = db.Table<DevGlobalProgrammingConstraint>()
@@ -799,7 +830,7 @@ public class DevWorkflowService
             .FirstOrDefault(x => NormalizeConstraintText(x.Text) == normalized);
     }
 
-    private static int NextAppliedOrder(SQLiteConnection db, string username, int projectId)
+    internal static int NextAppliedOrder(SQLiteConnection db, string username, int projectId)
     {
         var rows = db.Table<DevProjectConstraintOrder>()
             .Where(x => x.Username == username && x.ProjectId == projectId)

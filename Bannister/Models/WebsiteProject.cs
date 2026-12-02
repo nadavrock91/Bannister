@@ -19,6 +19,17 @@ public class WebsiteProject
 
     public int TaskTarget { get; set; } = 1000;
 
+    public int? DevProjectId { get; set; }
+    public int? DevLinkVersion { get; set; }
+    public string? DevLinkReport { get; set; }
+    [Ignore] public DevWorkflowProject? LinkedProject { get; set; }
+    [Ignore] public string? MachineFolder { get; set; }
+    [Ignore] public string EffectiveFolder => string.IsNullOrWhiteSpace(MachineFolder) ? CodebasePath : MachineFolder;
+    [Ignore] public string[]? AppliedConstraints { get; set; }
+    [Ignore] public string[] EffectiveConstraints => AppliedConstraints ?? SplitConstraints(PromptConstraints);
+    public static string[] SplitConstraints(string? text) => (text ?? "").ReplaceLineEndings("\n")
+        .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
     public string CodebasePath { get; set; } = "";
 
     public string DeploymentUrl { get; set; } = "";

@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 
 namespace Bannister.Views;
 
-public class WebsiteBuilderPage : Bannister.Views.ModeThemedPage
+public partial class WebsiteBuilderPage : Bannister.Views.ModeThemedPage
 {
     private const string DefaultPromptConstraints =
         "Never writes a fix prompt before an inspection. If the root cause isn't confirmed from actual code or a live API response, the only valid output is a READ-ONLY diagnostic prompt. A fix prompt without a preceding diagnostic is a guess, and guesses ship wrong commits.";
@@ -328,6 +328,7 @@ Output ONLY the C# code block.
     private readonly Button _editDeployCommandButton;
     private readonly Label _promptConstraintsLabel;
     private readonly Button _editPromptConstraintsButton;
+    private readonly Button _linkButton, _restoreConstraints;
     private readonly Editor _deployLogEditor;
     private readonly Frame _deployLogFrame;
     private readonly Button _cancelDeployButton;
@@ -1222,7 +1223,9 @@ Output ONLY the C# code block.
         }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.WarningBackground).ThemeColor(Button.TextColorProperty, ThemeKey.WarningText);
         _editPromptConstraintsButton.Clicked += async (_, _) => await EditPromptConstraintsAsync();
 
-        var restoreDefaultConstraintsButton = (new Button
+        _linkButton = CreateSecondaryButton("Link Dev Workflow project");
+        _linkButton.Clicked += async (_, _) => { if (await GetCurrentProjectOrAlertAsync() is { } site) await OfferLinkAsync(site); };
+        _restoreConstraints = (new Button
         {
             Text = "Restore Default Constraints",
             CornerRadius = 8,
@@ -1230,7 +1233,7 @@ Output ONLY the C# code block.
             FontSize = 12,
             Padding = new Thickness(10, 0)
         }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.WarningBackground).ThemeColor(Button.TextColorProperty, ThemeKey.WarningText);
-        restoreDefaultConstraintsButton.Clicked += async (_, _) =>
+        _restoreConstraints.Clicked += async (_, _) =>
         {
             var project = await GetCurrentProjectOrAlertAsync();
             if (project == null) return;
@@ -1385,7 +1388,7 @@ Output ONLY the C# code block.
                 _deployLogFrame,
                 _promptConstraintsLabel,
                 _editPromptConstraintsButton,
-                restoreDefaultConstraintsButton
+                _restoreConstraints, _linkButton
             }
         };
 
@@ -1504,6 +1507,9 @@ Output ONLY the C# code block.
         await TryLoadLastSelectedProjectAsync();
         RefreshStateVisibility();
         await ShowGamificationPromptIfNeededAsync();
+        if (!_projectService.IsReadOnly)
+            foreach (var site in _projectsCache.Where(p => p.LinkedProject == null).ToArray())
+                if (!await OfferLinkAsync(site)) break;
         try
         {
             _ownerDevSection.IsVisible = await _ownerMode.IsUnlockedAsync();
@@ -2037,7 +2043,10 @@ Output ONLY the C# code block.
         await RefreshPickersAsync(selectProjectId: project.Id);
         var savedProject = await _projectService.GetByIdAsync(project.Id);
         if (savedProject != null)
+        {
             LoadProject(savedProject);
+            await OfferLinkAsync(savedProject, newlyPurchased: true);
+        }
         await DisplayAlert("Project created", $"Project '{domain}' created.", "OK");
     }
 
@@ -2279,9 +2288,9 @@ Output ONLY the C# code block.
 
     private void UpdateCodebasePathDisplay(WebsiteProject project)
     {
-        var hasPath = !string.IsNullOrWhiteSpace(project.CodebasePath);
+        var hasPath = !string.IsNullOrWhiteSpace(project.EffectiveFolder);
         _codebasePathLabel.Text = hasPath
-            ? $"Code folder: {project.CodebasePath}"
+            ? $"Code folder: {project.EffectiveFolder}"
             : "No code folder set yet (use Setup Guide Step 9).";
 
         var isWindows = IsWindows();
@@ -2315,8 +2324,10 @@ Output ONLY the C# code block.
 
     private void UpdatePromptConstraintsDisplay(WebsiteProject project)
     {
-        var lines = (project.PromptConstraints ?? "")
-            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        _linkButton.Text = $"Dev Workflow project: {project.LinkedProject?.Name ?? "unlinked"} — Change";
+        _editPromptConstraintsButton.Text = project.LinkedProject == null ? "Edit Prompt Constraints" : "Edit constraints in Dev Workflow";
+        _restoreConstraints.IsVisible = project.LinkedProject == null;
+        var lines = project.EffectiveConstraints;
         _promptConstraintsLabel.Text = lines.Length == 0
             ? "Prompt constraints: (none)"
             : $"Prompt constraints: {lines.Length} rule(s)";
@@ -2324,11 +2335,8 @@ Output ONLY the C# code block.
 
     private static string BuildConstraintsBlock(WebsiteProject project)
     {
-        if (string.IsNullOrWhiteSpace(project.PromptConstraints))
-            return "";
 
-        var lines = project.PromptConstraints
-            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var lines = project.EffectiveConstraints;
 
         if (lines.Length == 0)
             return "";
@@ -3781,10 +3789,9 @@ Output ONLY the C# code block.
         validationPrompt.AppendLine("5. If removing blocked work leaves nothing meaningful, return exactly: EMPTY");
 
         // Check if constraints are present in the current plan
-        if (!string.IsNullOrWhiteSpace(project.PromptConstraints))
+        if (project.EffectiveConstraints.Length > 0)
         {
-            var constraintLines = project.PromptConstraints
-                .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var constraintLines = project.EffectiveConstraints;
 
             var currentPlan = $"{taskTitle}\n{codexPrompt}";
             var missingConstraints = constraintLines
@@ -4279,21 +4286,21 @@ Output ONLY the C# code block.
         if (project == null)
             return;
 
-        if (string.IsNullOrWhiteSpace(project.CodebasePath))
+        if (string.IsNullOrWhiteSpace(project.EffectiveFolder))
         {
             await DisplayAlert("Code folder not set", "Code folder not set. Use Setup Guide Step 9 to create the project folder first.", "OK");
             return;
         }
 
-        if (project.CodebasePath.Contains('"'))
+        if (project.EffectiveFolder.Contains('"'))
         {
             await DisplayAlert("Invalid path", "Invalid characters in code folder path.", "OK");
             return;
         }
 
-        if (!Directory.Exists(project.CodebasePath))
+        if (!Directory.Exists(project.EffectiveFolder))
         {
-            await DisplayAlert("Folder not found", $"Folder not found at {project.CodebasePath}. Re-create the folder via Setup Guide Step 9.", "OK");
+            await DisplayAlert("Folder not found", $"Folder not found at {project.EffectiveFolder}. Re-create the folder via Setup Guide Step 9.", "OK");
             return;
         }
 
@@ -4322,7 +4329,7 @@ Output ONLY the C# code block.
                 return;
             }
 
-            var arguments = $"/c cd /d \"{project.CodebasePath}\" && git add . && git commit -m \"{sanitizedCommitMessage}\" && git push";
+            var arguments = $"/c cd /d \"{project.EffectiveFolder}\" && git add . && git commit -m \"{sanitizedCommitMessage}\" && git push";
 
             try
             {
@@ -4336,7 +4343,7 @@ Output ONLY the C# code block.
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
                         CreateNoWindow = true,
-                        WorkingDirectory = project.CodebasePath
+                        WorkingDirectory = project.EffectiveFolder
                     }
                 };
 
@@ -4395,11 +4402,11 @@ Output ONLY the C# code block.
 
     private async Task<bool> RunDeployCommandAsync(WebsiteProject project)
     {
-        if (string.IsNullOrWhiteSpace(project.CodebasePath) ||
-            !System.IO.Directory.Exists(project.CodebasePath))
+        if (string.IsNullOrWhiteSpace(project.EffectiveFolder) ||
+            !System.IO.Directory.Exists(project.EffectiveFolder))
         {
             await DisplayAlert("Deploy Error",
-                $"Codebase path not found: {project.CodebasePath}",
+                $"Codebase path not found: {project.EffectiveFolder}",
                 "OK");
             return false;
         }
@@ -4420,7 +4427,7 @@ Output ONLY the C# code block.
             _deployLogEditor.Text = string.Join("\n", logLines);
         }
 
-        AppendLog($"$ cd {project.CodebasePath}");
+        AppendLog($"$ cd {project.EffectiveFolder}");
         AppendLog($"$ {project.DeployCommand}");
         AppendLog("");
 
@@ -4432,7 +4439,7 @@ Output ONLY the C# code block.
             {
                 FileName = "cmd.exe",
                 Arguments = $"/c {project.DeployCommand}",
-                WorkingDirectory = project.CodebasePath,
+                WorkingDirectory = project.EffectiveFolder,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -6664,7 +6671,7 @@ Output ONLY the C# code block.
         if (project == null)
             return;
 
-        if (string.IsNullOrWhiteSpace(project.CodebasePath))
+        if (string.IsNullOrWhiteSpace(project.EffectiveFolder))
         {
             await DisplayAlert(
                 "Code folder not set",
@@ -6673,13 +6680,13 @@ Output ONLY the C# code block.
             return;
         }
 
-        if (project.CodebasePath.Contains('"'))
+        if (project.EffectiveFolder.Contains('"'))
         {
             await DisplayAlert("Invalid path", "Invalid characters in code folder path.", "OK");
             return;
         }
 
-        var command = $"cd /d \"{project.CodebasePath}\" && codex";
+        var command = $"cd /d \"{project.EffectiveFolder}\" && codex";
         await Clipboard.SetTextAsync(command);
         await DisplayAlert(
             "Command copied",
@@ -6692,6 +6699,12 @@ Output ONLY the C# code block.
         var project = await GetCurrentProjectOrAlertAsync();
         if (project == null) return;
 
+        if (project.LinkedProject is { } linked)
+        {
+            await DevWorkflowView.EditProjectConstraintsAsync(this, _projectService.Dev, linked);
+            await RefreshCurrentProjectAsync();
+            return;
+        }
         var result = await ShowMultilineEditorAsync(
             "Prompt Constraints",
             "One constraint per line. These are appended to EVERY outgoing LLM prompt for this project.\n\nExample:\nNEVER use Vercel cron schedules — Hobby plan silently rejects deploys with sub-daily cron intervals.\nNEVER add new npm dependencies without explicit instruction.",
@@ -6812,7 +6825,7 @@ Output ONLY the C# code block.
             "Enter the full path to your project's code folder:",
             "Save",
             "Cancel",
-            initialValue: project.CodebasePath,
+            initialValue: project.EffectiveFolder,
             maxLength: 500);
 
         if (input == null)
@@ -6848,7 +6861,7 @@ Output ONLY the C# code block.
         if (project == null)
             return;
 
-        if (string.IsNullOrWhiteSpace(project.CodebasePath))
+        if (string.IsNullOrWhiteSpace(project.EffectiveFolder))
         {
             await DisplayAlert(
                 "Code folder not set",
@@ -6857,17 +6870,17 @@ Output ONLY the C# code block.
             return;
         }
 
-        if (project.CodebasePath.Contains('"'))
+        if (project.EffectiveFolder.Contains('"'))
         {
             await DisplayAlert("Invalid path", "Invalid characters in code folder path.", "OK");
             return;
         }
 
-        if (!Directory.Exists(project.CodebasePath))
+        if (!Directory.Exists(project.EffectiveFolder))
         {
             await DisplayAlert(
                 "Folder not found",
-                $"Folder not found at {project.CodebasePath}. Re-create the folder via Setup Guide Step 9.",
+                $"Folder not found at {project.EffectiveFolder}. Re-create the folder via Setup Guide Step 9.",
                 "OK");
             return;
         }
@@ -6877,9 +6890,9 @@ Output ONLY the C# code block.
             var startInfo = new ProcessStartInfo
             {
                 FileName = "cmd.exe",
-                Arguments = $"/k cd /d \"{project.CodebasePath}\"",
+                Arguments = $"/k cd /d \"{project.EffectiveFolder}\"",
                 UseShellExecute = true,
-                WorkingDirectory = project.CodebasePath
+                WorkingDirectory = project.EffectiveFolder
             };
             Process.Start(startInfo);
         }

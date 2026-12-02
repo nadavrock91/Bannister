@@ -552,19 +552,19 @@ public class WebsiteBuilderSetupGuidePage : Bannister.Views.ModeThemedPage
         if (project == null)
             return;
 
-        if (string.IsNullOrWhiteSpace(project.CodebasePath))
+        if (string.IsNullOrWhiteSpace(project.EffectiveFolder))
         {
             await DisplayAlert("Folder not set", "Create the folder first, then use Open Folder.", "OK");
             return;
         }
 
-        if (!Directory.Exists(project.CodebasePath))
+        if (!Directory.Exists(project.EffectiveFolder))
         {
-            await DisplayAlert("Folder not found", $"Folder not found at {project.CodebasePath}. Re-create the folder.", "OK");
+            await DisplayAlert("Folder not found", $"Folder not found at {project.EffectiveFolder}. Re-create the folder.", "OK");
             return;
         }
 
-        Process.Start("explorer.exe", project.CodebasePath);
+        Process.Start("explorer.exe", project.EffectiveFolder);
     }
 
     private async Task<WebsiteProject?> GetLastSelectedProjectOrAlertAsync()

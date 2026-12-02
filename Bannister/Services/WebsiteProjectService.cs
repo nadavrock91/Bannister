@@ -11,9 +11,12 @@ public class WebsiteProjectService
         PropertyNameCaseInsensitive = true
     };
 
-    public WebsiteProjectService(DatabaseService db)
+    public DevWorkflowService Dev { get; }
+
+    public WebsiteProjectService(DatabaseService db, DevWorkflowService dev)
     {
         _db = db;
+        Dev = dev;
     }
 
     public bool IsReadOnly => _db.IsReadOnly;
@@ -48,6 +51,7 @@ public class WebsiteProjectService
             .Where(project => project.Username == username)
             .ToListAsync();
 
+        foreach (var project in projects) await ResolveLinkAsync(project);
         return projects
             .OrderByDescending(project => project.UpdatedAt)
             .ThenBy(project => project.Title, StringComparer.OrdinalIgnoreCase)
@@ -68,7 +72,13 @@ public class WebsiteProjectService
         }
         else
         {
-            await conn.UpdateAsync(project);
+            await conn.RunInTransactionAsync(db =>
+            {
+                var stored = db.Get<WebsiteProject>(project.Id);
+                if ((stored.DevLinkVersion ?? 0) != (project.DevLinkVersion ?? 0))
+                    throw new InvalidOperationException("The Dev Workflow link changed. Reload the website project.");
+                db.Update(project);
+            });
         }
 
         return project.Id;
@@ -78,7 +88,91 @@ public class WebsiteProjectService
     {
         await EnsureDeploymentUrlColumnAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<WebsiteProject>().FirstOrDefaultAsync(project => project.Id == id);
+        var project = await conn.Table<WebsiteProject>().FirstOrDefaultAsync(project => project.Id == id);
+        if (project != null) await ResolveLinkAsync(project);
+        return project;
+    }
+
+    private async Task ResolveLinkAsync(WebsiteProject site)
+    {
+        if (site.DevProjectId.GetValueOrDefault() <= 0) return;
+        var conn = await _db.GetConnectionAsync();
+        site.LinkedProject = await conn.Table<DevWorkflowProject>().FirstOrDefaultAsync(p =>
+            p.Id == site.DevProjectId && p.Username == site.Username);
+        if (site.LinkedProject == null) return;
+        site.MachineFolder = (await conn.Table<DevWorkflowProjectFolder>().FirstOrDefaultAsync(f =>
+            f.ProjectId == site.LinkedProject.Id && f.MachineName == Environment.MachineName))?.FolderPath;
+        site.AppliedConstraints = (await Dev.ReadAppliedConstraintsAsync(site.Username, site.LinkedProject.Id))
+            .Select(c => c.Text).ToArray();
+    }
+
+    public async Task<string> LinkAsync(WebsiteProject snapshot, DevWorkflowProject? target,
+        string[] source, string[] reviewed, bool merge, IReadOnlyDictionary<string,bool> archivedChoices)
+    {
+        EnsureWritable();
+        await Dev.EnsureConstraintModelMigrationAsync(snapshot.Username);
+        var conn = await _db.GetConnectionAsync();
+        var report = new List<string>();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var site = db.Get<WebsiteProject>(snapshot.Id);
+            if (site.Username != snapshot.Username || site.DevProjectId != snapshot.DevProjectId ||
+                site.PromptConstraints != snapshot.PromptConstraints || site.DevLinkVersion != snapshot.DevLinkVersion)
+                throw new InvalidOperationException("Website link changed. Reopen to review it.");
+            var project = target == null ? new DevWorkflowProject { Name = site.Title, Username = site.Username,
+                SortOrder = db.Table<DevWorkflowProject>().Count(p => p.Username == site.Username) } : db.Get<DevWorkflowProject>(target.Id);
+            if (project.Username != site.Username) throw new InvalidOperationException("Project owner mismatch.");
+            if (target == null) db.Insert(project);
+            var current = DevWorkflowService.AppliedConstraints(db, site.Username, project.Id).Select(c => c.Text).ToArray();
+            if (!current.SequenceEqual(reviewed)) throw new InvalidOperationException("Dev project constraints changed. Review again.");
+            var seen = current.Select(DevWorkflowService.NormalizeConstraintText).ToHashSet();
+            if (source.Length == 0) report.Add("Website has no constraints.");
+            if (!merge) report.Add("Kept Dev project constraints.");
+            var globals = db.Table<DevGlobalProgrammingConstraint>().Where(g => g.Username == site.Username)
+                .OrderBy(g => g.SortOrder).ThenBy(g => g.Id).ToList();
+            foreach (var line in merge ? source : Array.Empty<string>())
+            {
+                string key = DevWorkflowService.NormalizeConstraintText(line);
+                if (!seen.Add(key)) continue;
+                var matches = globals.Where(g => DevWorkflowService.NormalizeConstraintText(g.Text) == key).ToList();
+                var global = matches.FirstOrDefault(g => g.IsArchived != true);
+                if (global == null && matches.Count > 0)
+                {
+                    if (!archivedChoices.TryGetValue(key, out bool restore))
+                        throw new InvalidOperationException("Archived matches changed. Review again.");
+                    report.Add("Archived match: " + line);
+                    if (restore) { global = matches[0]; DevWorkflowService.RestoreGlobal(db, global); }
+                }
+                if (global != null)
+                {
+                    DevWorkflowService.EnableGlobalConstraint(db, site.Username, project.Id, global.Id);
+                    report.Add("Enabled global: " + global.Text);
+                }
+                else
+                {
+                    var local = new DevProjectOnlyConstraint { Username = site.Username, ProjectId = project.Id, Text = line };
+                    db.Insert(local);
+                    db.Insert(new DevProjectConstraintOrder { Username = site.Username, ProjectId = project.Id,
+                        ConstraintKind = DevWorkflowService.ProjectConstraintKind, ConstraintId = local.Id,
+                        SortOrder = DevWorkflowService.NextAppliedOrder(db, site.Username, project.Id) });
+                    report.Add("Added project-only: " + line);
+                }
+            }
+            var folder = db.Table<DevWorkflowProjectFolder>().FirstOrDefault(f => f.ProjectId == project.Id && f.MachineName == Environment.MachineName);
+            if (string.IsNullOrWhiteSpace(folder?.FolderPath) && Directory.Exists(site.CodebasePath))
+            {
+                if (folder == null) db.Insert(new DevWorkflowProjectFolder { ProjectId = project.Id, MachineName = Environment.MachineName, FolderPath = site.CodebasePath });
+                else { folder.FolderPath = site.CodebasePath; db.Update(folder); }
+                report.Add("Folder set: " + site.CodebasePath);
+            }
+            else report.Add("Folder skipped: " + (string.IsNullOrWhiteSpace(folder?.FolderPath) ? "legacy path unavailable here" : "machine folder already set"));
+            site.DevProjectId = project.Id;
+            site.DevLinkVersion = (site.DevLinkVersion ?? 0) + 1;
+            site.DevLinkReport = string.Join("\n", report);
+            site.UpdatedAt = DateTime.UtcNow;
+            db.Update(site);
+        });
+        return string.Join("\n", report);
     }
 
     public async Task DeleteAsync(int id)
@@ -173,6 +267,7 @@ public class WebsiteProjectService
         if (project == null)
             return false;
 
+        if (project.LinkedProject != null) { await Dev.SetProjectFolderAsync(project.LinkedProject.Id, path); return true; }
         project.CodebasePath = path;
         await SaveAsync(project);
         return true;
