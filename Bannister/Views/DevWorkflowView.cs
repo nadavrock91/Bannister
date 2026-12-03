@@ -1,14 +1,21 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Bannister.Models;
 using Bannister.Services;
 
 namespace Bannister.Views;
 
+public sealed record DevWorkflowSelection(int? WorkflowId, int? ProjectId);
+
 public class DevWorkflowView : ContentView
 {
     private readonly Func<string> _getUsername;
     private readonly DevWorkflowService _service;
     private readonly bool _compact;
+    private readonly bool _useInternalScroll;
+    private readonly bool _showTitle;
+    private readonly string? _selectionScope;
     private readonly VerticalStackLayout _content = new() { Spacing = 12 };
     private readonly ScrollView _runScroll;
     private List<DevWorkflow> _workflows = new();
@@ -46,18 +53,70 @@ public class DevWorkflowView : ContentView
     }
 
     public DevWorkflowView(Func<string> getUsername, DevWorkflowService service,
-        bool compact = false, string? hostKey = null, string? hostRecordId = null)
+        bool compact = false, string? hostKey = null, string? hostRecordId = null,
+        string? selectionScope = null, bool useInternalScroll = true, bool showTitle = true)
     {
         _hostKey = hostKey; _hostRecordId = hostRecordId;
         _getUsername = getUsername; _service = service; _compact = compact;
+        _selectionScope = string.IsNullOrWhiteSpace(selectionScope) ? null : selectionScope;
+        _useInternalScroll = useInternalScroll;
+        _showTitle = showTitle;
         this.ThemeColor(VisualElement.BackgroundColorProperty, compact ? ThemeKey.SecondarySurface : (ThemeKey?)null);
         _runScroll = new ScrollView { Content = _content };
-        Content = _runScroll;
+        Content = _useInternalScroll ? _runScroll : _content;
     }
 
     private string Username => _getUsername();
+    public DevWorkflowSelection CurrentSelection => new(_selected?.Id, _selectedProject?.Id);
 
-    public async Task ActivateAsync()
+    private string ScopedSelectionKey(string kind)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(_selectionScope!));
+        return $"dev_workflow_selection_{kind}_{Convert.ToHexString(hash)}";
+    }
+
+    private Task<int?> GetRememberedWorkflowIdAsync() => _selectionScope == null
+        ? _service.GetLastUsedWorkflowIdAsync()
+        : Task.FromResult(ReadScopedSelection("workflow"));
+
+    private Task<int?> GetRememberedProjectIdAsync() => _selectionScope == null
+        ? _service.GetLastUsedProjectIdAsync()
+        : Task.FromResult(ReadScopedSelection("project"));
+
+    private int? ReadScopedSelection(string kind)
+    {
+        string key = ScopedSelectionKey(kind);
+        if (!Preferences.Default.ContainsKey(key)) return null;
+        int value = Preferences.Default.Get(key, 0);
+        return value > 0 ? value : null;
+    }
+
+    private async Task RememberWorkflowIdAsync(int? workflowId)
+    {
+        if (_selectionScope == null)
+            await _service.SetLastUsedWorkflowIdAsync(workflowId);
+        else
+            WriteScopedSelection("workflow", workflowId);
+    }
+
+    private async Task RememberProjectIdAsync(int? projectId)
+    {
+        if (_selectionScope == null)
+            await _service.SetLastUsedProjectIdAsync(projectId);
+        else
+            WriteScopedSelection("project", projectId);
+    }
+
+    private void WriteScopedSelection(string kind, int? value)
+    {
+        string key = ScopedSelectionKey(kind);
+        if (value.HasValue) Preferences.Default.Set(key, value.Value);
+        else Preferences.Default.Remove(key);
+    }
+
+    public Task ActivateAsync() => ActivateAsync(null);
+
+    public async Task ActivateAsync(DevWorkflowSelection? initialSelection)
     {
         await _service.InitAsync();
         var migration = await _service.EnsureConstraintModelMigrationAsync(Username);
@@ -72,16 +131,29 @@ public class DevWorkflowView : ContentView
                     : Environment.NewLine + migration.ReportText);
         }
         _workflows = await _service.GetWorkflowsAsync(Username);
-        int? lastId = await _service.GetLastUsedWorkflowIdAsync();
+        int? lastId = await GetRememberedWorkflowIdAsync() ?? initialSelection?.WorkflowId;
         _selected = lastId.HasValue ? _workflows.FirstOrDefault(x => x.Id == lastId) : null;
-        if (lastId.HasValue && _selected == null) await _service.SetLastUsedWorkflowIdAsync(null);
+        if (lastId.HasValue && _selected == null)
+        {
+            await RememberWorkflowIdAsync(null);
+            _selected = initialSelection?.WorkflowId is { } initialWorkflowId
+                ? _workflows.FirstOrDefault(x => x.Id == initialWorkflowId)
+                : null;
+        }
         _projects = await _service.GetProjectsAsync(Username);
-        int? lastProjectId = await _service.GetLastUsedProjectIdAsync();
+        int? lastProjectId = await GetRememberedProjectIdAsync() ?? initialSelection?.ProjectId;
         _selectedProject = lastProjectId.HasValue
             ? _projects.FirstOrDefault(x => x.Id == lastProjectId)
             : null;
         if (lastProjectId.HasValue && _selectedProject == null)
-            await _service.SetLastUsedProjectIdAsync(null);
+        {
+            await RememberProjectIdAsync(null);
+            _selectedProject = initialSelection?.ProjectId is { } initialProjectId
+                ? _projects.FirstOrDefault(x => x.Id == initialProjectId)
+                : null;
+        }
+        if (_selected != null) await RememberWorkflowIdAsync(_selected.Id);
+        if (_selectedProject != null) await RememberProjectIdAsync(_selectedProject.Id);
         await RefreshAsync();
     }
 
@@ -121,14 +193,15 @@ public class DevWorkflowView : ContentView
             _runStates = JsonSerializer.Deserialize<Dictionary<int, StepChecklistState>>(_run.StateJson)!;
             _outputs = JsonSerializer.Deserialize<Dictionary<string,string>>(_run.OutputsJson)!;
         }
-        Content = _runScroll;
+        Content = _useInternalScroll ? _runScroll : _content;
         BuildRunUI();
     }
 
     private void BuildRunUI()
     {
         _content.Children.Clear(); _content.Padding = _compact ? 8 : 16;
-        _content.Children.Add((new Label { Text = "Dev Workflow", FontSize = _compact ? 21 : 26, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, _compact ? ThemeKey.HighlightVioletText : ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
+        if (_showTitle)
+            _content.Children.Add((new Label { Text = "Dev Workflow", FontSize = _compact ? 21 : 26, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, _compact ? ThemeKey.HighlightVioletText : ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
         if (!string.IsNullOrWhiteSpace(_migrationNotice))
         {
             _content.Children.Add((new Label
@@ -195,7 +268,7 @@ public class DevWorkflowView : ContentView
                 _projectFolder = _projectFolders.TryGetValue(project.Id, out var path) ? path : "";
                 _selectedProjectConstraints = await _service.GetAppliedConstraintsAsync(Username, project.Id);
                 ResetRunState();
-                await _service.SetLastUsedProjectIdAsync(project.Id);
+                await RememberProjectIdAsync(project.Id);
                 await RefreshAsync();
             };
             row.Add(picker, 1, 0);
@@ -212,7 +285,7 @@ public class DevWorkflowView : ContentView
         {
             if (picker.SelectedItem is not DevWorkflow workflow || workflow.Id == _selected?.Id) return;
             _selected = workflow; ResetRunState();
-            await _service.SetLastUsedWorkflowIdAsync(workflow.Id); await RefreshAsync();
+            await RememberWorkflowIdAsync(workflow.Id); await RefreshAsync();
         };
         stack.Children.Add(picker);
         var actions = new HorizontalStackLayout { Spacing = 6 };
@@ -224,9 +297,9 @@ public class DevWorkflowView : ContentView
     private async Task ShowEditorAsync(DevWorkflow? workflow)
     {
         var editor = new DevWorkflowEditorView(Username, _service, workflow, _compact);
-        editor.Saved += async saved => { _selected = saved; ResetRunState(); await RefreshAsync(); };
+        editor.Saved += async saved => { _selected = saved; await RememberWorkflowIdAsync(saved.Id); ResetRunState(); await RefreshAsync(); };
         editor.Cancelled += async () => await RefreshAsync();
-        editor.Deleted += async () => { _selected = null; ResetRunState(); await RefreshAsync(); };
+        editor.Deleted += async () => { _selected = null; await RememberWorkflowIdAsync(null); ResetRunState(); await RefreshAsync(); };
         Content = editor; await editor.ActivateAsync();
     }
 
@@ -877,7 +950,7 @@ public class DevWorkflowView : ContentView
         await _service.CreateProjectWithConstraintsAsync(project, definition.Value.GlobalConstraintIds);
         _selectedProject = project;
         ResetRunState();
-        await _service.SetLastUsedProjectIdAsync(project.Id);
+        await RememberProjectIdAsync(project.Id);
         await _service.PickAndSaveProjectFolderAsync(project.Id);
         await RefreshAsync();
     }

@@ -238,6 +238,7 @@ Output ONLY the C# code block.
 
     private readonly AuthService _auth;
     private readonly WebsiteProjectService _projectService;
+    private readonly DevWorkflowService _devWorkflowService;
     private readonly WebsiteIdeaService _ideaService;
     private readonly GameService _gameService;
     private readonly OwnerModeService _ownerMode;
@@ -250,6 +251,11 @@ Output ONLY the C# code block.
     private readonly VerticalStackLayout _domainSection;
     private readonly Entry _purchasedDomainEntry;
     private readonly VerticalStackLayout _taskCounterSection;
+    private readonly ContentView _embeddedDevWorkflowHost;
+    private readonly VerticalStackLayout _embeddedDevWorkflowBody;
+    private readonly Button _embeddedDevWorkflowToggle;
+    private DevWorkflowView? _embeddedDevWorkflowView;
+    private int _embeddedDevWorkflowActivation;
     private readonly Frame _workflowStatusBanner;
     private readonly Label _workflowStatusIcon;
     private readonly Label _workflowStatusTitle;
@@ -355,10 +361,12 @@ Output ONLY the C# code block.
     private bool _isRefreshingPickers;
     private bool _isLoadingBatchSize;
 
-    public WebsiteBuilderPage(AuthService auth, WebsiteProjectService projectService, WebsiteIdeaService ideaService, GameService gameService, OwnerModeService ownerMode)
+    public WebsiteBuilderPage(AuthService auth, WebsiteProjectService projectService, WebsiteIdeaService ideaService,
+        GameService gameService, OwnerModeService ownerMode, DevWorkflowService devWorkflowService)
     {
         _auth = auth;
         _projectService = projectService;
+        _devWorkflowService = devWorkflowService;
         _ideaService = ideaService;
         _gameService = gameService;
         _ownerMode = ownerMode;
@@ -1392,6 +1400,54 @@ Output ONLY the C# code block.
         _deleteProjectButton = CreateDangerButton("Delete Project");
         _deleteProjectButton.Clicked += async (_, _) => await DeleteProjectAsync();
 
+        bool devWorkflowExpanded = Preferences.Default.Get("website_builder_dev_workflow_expanded", true);
+        _embeddedDevWorkflowHost = new ContentView { HorizontalOptions = LayoutOptions.Fill };
+        _embeddedDevWorkflowBody = new VerticalStackLayout
+        {
+            IsVisible = devWorkflowExpanded,
+            HorizontalOptions = LayoutOptions.Fill,
+            Children = { _embeddedDevWorkflowHost }
+        };
+        _embeddedDevWorkflowToggle = CreateSecondaryButton(devWorkflowExpanded ? "Collapse" : "Expand");
+        _embeddedDevWorkflowToggle.HorizontalOptions = LayoutOptions.End;
+        _embeddedDevWorkflowToggle.Clicked += (_, _) =>
+        {
+            bool expanded = !_embeddedDevWorkflowBody.IsVisible;
+            _embeddedDevWorkflowBody.IsVisible = expanded;
+            _embeddedDevWorkflowToggle.Text = expanded ? "Collapse" : "Expand";
+            Preferences.Default.Set("website_builder_dev_workflow_expanded", expanded);
+        };
+        var embeddedDevWorkflowHeader = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 8
+        };
+        embeddedDevWorkflowHeader.Add((new Label
+        {
+            Text = "Dev Workflow",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            VerticalOptions = LayoutOptions.Center
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
+        embeddedDevWorkflowHeader.Add(_embeddedDevWorkflowToggle, 1, 0);
+        var embeddedDevWorkflowSection = (new Frame
+        {
+            Padding = 12,
+            CornerRadius = 9,
+            HasShadow = false,
+            HorizontalOptions = LayoutOptions.Fill,
+            Content = new VerticalStackLayout
+            {
+                Spacing = 8,
+                Children = { embeddedDevWorkflowHeader, _embeddedDevWorkflowBody }
+            }
+        }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator)
+          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+
         var counterEditGrid = new Grid
         {
             ColumnDefinitions =
@@ -1411,6 +1467,7 @@ Output ONLY the C# code block.
             Children =
             {
                 _stuckStatusFrame,
+                embeddedDevWorkflowSection,
                 _workflowStatusBanner,
                 _utilityButtonRow,
                 _ownerDevSection,
@@ -1494,6 +1551,57 @@ Output ONLY the C# code block.
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
         grid.Add(setupGuideButton, 1, 0);
         return grid;
+    }
+
+    private async Task ActivateEmbeddedDevWorkflowAsync(WebsiteProject websiteProject)
+    {
+        int activation = ++_embeddedDevWorkflowActivation;
+        var previous = _embeddedDevWorkflowView?.CurrentSelection;
+        int? initialWorkflowId = previous?.WorkflowId ??
+            await _devWorkflowService.GetLastUsedWorkflowIdAsync();
+        int? initialProjectId = previous?.ProjectId ??
+            await _devWorkflowService.GetLastUsedProjectIdAsync();
+
+        if (!string.IsNullOrWhiteSpace(websiteProject.CodebasePath))
+        {
+            string websiteFolder = NormalizeFolderForMatch(websiteProject.CodebasePath);
+            foreach (var project in await _devWorkflowService.GetProjectsAsync(_auth.CurrentUsername))
+            {
+                string devFolder = await _devWorkflowService.GetProjectFolderAsync(project.Id);
+                if (string.Equals(websiteFolder, NormalizeFolderForMatch(devFolder),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    initialProjectId = project.Id;
+                    break;
+                }
+            }
+        }
+
+        if (activation != _embeddedDevWorkflowActivation || websiteProject.Id != _currentProjectId) return;
+        var view = new DevWorkflowView(
+            () => _auth.CurrentUsername,
+            _devWorkflowService,
+            compact: true,
+            selectionScope: $"website-builder:{_auth.CurrentUsername}:{websiteProject.Id}",
+            useInternalScroll: false,
+            showTitle: false);
+        await view.ActivateAsync(new DevWorkflowSelection(initialWorkflowId, initialProjectId));
+        if (activation != _embeddedDevWorkflowActivation || websiteProject.Id != _currentProjectId) return;
+        _embeddedDevWorkflowView = view;
+        _embeddedDevWorkflowHost.Content = view;
+    }
+
+    private static string NormalizeFolderForMatch(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return "";
+        try
+        {
+            return Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return folder.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
     }
 
     protected override async void OnAppearing()
@@ -1774,7 +1882,7 @@ Output ONLY the C# code block.
             return;
         }
 
-        LoadProject(project);
+        await LoadProjectAsync(project);
         var index = _projectsCache.FindIndex(p => p.Id == project.Id);
         if (index >= 0)
         {
@@ -1860,8 +1968,7 @@ Output ONLY the C# code block.
             return;
 
         var project = _projectsCache[_projectPicker.SelectedIndex];
-        LoadProject(project);
-        await Task.CompletedTask;
+        await LoadProjectAsync(project);
     }
 
     private void LoadIdea(WebsiteIdea idea)
@@ -1876,7 +1983,7 @@ Output ONLY the C# code block.
         RefreshStateVisibility();
     }
 
-    private void LoadProject(WebsiteProject project)
+    private async Task LoadProjectAsync(WebsiteProject project)
     {
         _deployRetryMode = false;
         _commitAndPushButton.Text = "Commit & Push";
@@ -1890,6 +1997,7 @@ Output ONLY the C# code block.
         _ideaPicker.SelectedIndex = -1;
         _ = SaveLastSelectedProjectIdAsync(project.Id);
         RefreshStateVisibility();
+        await ActivateEmbeddedDevWorkflowAsync(project);
     }
 
     private async Task SaveIdeaAsync()
@@ -2037,7 +2145,7 @@ Output ONLY the C# code block.
         await RefreshPickersAsync(selectProjectId: project.Id);
         var savedProject = await _projectService.GetByIdAsync(project.Id);
         if (savedProject != null)
-            LoadProject(savedProject);
+            await LoadProjectAsync(savedProject);
         await DisplayAlert("Project created", $"Project '{domain}' created.", "OK");
     }
 
