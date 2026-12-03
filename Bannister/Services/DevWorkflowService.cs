@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Bannister.Models;
 using SQLite;
 
@@ -28,10 +29,22 @@ public sealed record DevProjectConstraintSaveResult(
     bool ConvertedToGlobal,
     DevGlobalProgrammingConstraint? GlobalConstraint);
 
+public sealed record DevProjectPromptMigrationResult(
+    bool Performed,
+    int ProjectId,
+    int StepCount,
+    int ContextLength,
+    int ClosingLength,
+    string ReportText);
+
 public class DevWorkflowService
 {
     public const string GlobalConstraintKind = "Global";
     public const string ProjectConstraintKind = "Project";
+    public const string ProjectNamePlaceholder = "{project.name}";
+    public const string ProjectContextPlaceholder = "{project.context}";
+    public const string ProjectClosingPlaceholder = "{project.closing}";
+    private const string NeutralPromptInstruction = "Turn the task below into a Codex prompt.";
     private readonly DatabaseService _db;
     private bool _initialized;
 
@@ -83,6 +96,7 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowDeviceSetting>();
         await conn.CreateTableAsync<DevWorkflowProject>();
         await conn.CreateTableAsync<DevWorkflowProjectFolder>();
+        await conn.CreateTableAsync<DevProjectPromptMigration>();
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedWorkflowId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedProjectId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
@@ -91,11 +105,209 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PromptClosing TEXT NOT NULL DEFAULT ''"); } catch { }
         await conn.ExecuteAsync("UPDATE dev_global_programming_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_project_only_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET AppendConstraints = 0 WHERE AppendConstraints IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         _initialized = true;
+    }
+
+    public async Task<DevProjectPromptMigrationResult> EnsureProjectPromptMigrationAsync(string username)
+    {
+        await InitAsync();
+        await MigrateLegacyRepoAsync(username);
+        var conn = await _db.GetConnectionAsync();
+        var completed = await conn.Table<DevProjectPromptMigration>()
+            .Where(x => x.Username == username).FirstOrDefaultAsync();
+        if (completed != null)
+            return new(false, completed.ProjectId, completed.StepCount, completed.ContextLength,
+                completed.ClosingLength, completed.ReportText);
+
+        bool performed = false;
+        int projectId = 0;
+        int stepCount = 0;
+        int contextLength = 0;
+        int closingLength = 0;
+        string reportText = "No stored project-specific Wrap & Copy template was found.";
+        await conn.RunInTransactionAsync(db =>
+        {
+            var existingMarker = db.Table<DevProjectPromptMigration>()
+                .FirstOrDefault(x => x.Username == username);
+            if (existingMarker != null)
+            {
+                projectId = existingMarker.ProjectId;
+                stepCount = existingMarker.StepCount;
+                contextLength = existingMarker.ContextLength;
+                closingLength = existingMarker.ClosingLength;
+                reportText = existingMarker.ReportText;
+                return;
+            }
+
+            var projects = db.Table<DevWorkflowProject>()
+                .Where(x => x.Username == username)
+                .ToList()
+                .OrderBy(x => x.SortOrder)
+                .ThenBy(x => x.Id)
+                .ToList();
+            var steps = db.Table<DevWorkflowStep>()
+                .Where(x => x.Username == username && x.StepType == "Wrap & Copy")
+                .ToList()
+                .OrderBy(x => x.WorkflowId)
+                .ThenBy(x => x.SortOrder)
+                .ThenBy(x => x.Id)
+                .ToList();
+
+            DevWorkflowProject? migratedProject = null;
+            string migratedContext = "";
+            string migratedClosing = "";
+            foreach (var step in steps)
+            {
+                if (!TryReadStoredProjectTemplate(step.WrapPrefix, projects,
+                        out var project, out string context, out string neutralPrefix))
+                    continue;
+
+                string closing = (step.WrapSuffix ?? "").ReplaceLineEndings("\n").Trim();
+                if (migratedProject == null)
+                {
+                    string existingContext = (project.ProjectContext ?? "").ReplaceLineEndings("\n").Trim();
+                    string existingClosing = (project.PromptClosing ?? "").ReplaceLineEndings("\n").Trim();
+                    if ((existingContext.Length > 0 &&
+                         !string.Equals(existingContext, context, StringComparison.Ordinal)) ||
+                        (existingClosing.Length > 0 &&
+                         !string.Equals(existingClosing, closing, StringComparison.Ordinal)))
+                        continue;
+
+                    migratedProject = project;
+                    migratedContext = existingContext.Length > 0 ? existingContext : context;
+                    migratedClosing = existingClosing.Length > 0 ? existingClosing : closing;
+                    project.ProjectContext = migratedContext;
+                    project.PromptClosing = migratedClosing;
+                    db.Update(project);
+                }
+                if (project.Id != migratedProject.Id ||
+                    !string.Equals(context, migratedContext, StringComparison.Ordinal) ||
+                    !string.Equals(closing, migratedClosing, StringComparison.Ordinal))
+                    continue;
+
+                step.WrapPrefix = neutralPrefix;
+                step.WrapSuffix = ProjectClosingPlaceholder;
+                db.Update(step);
+                stepCount++;
+            }
+
+            if (stepCount > 0)
+            {
+                var migratedSteps = steps
+                    .Where(step => step.WrapPrefix.Contains(ProjectNamePlaceholder, StringComparison.Ordinal))
+                    .ToDictionary(step => step.Id);
+                var activeRuns = db.Table<DevWorkflowRun>()
+                    .Where(run => run.Username == username && run.Ended == null)
+                    .ToList();
+                foreach (var run in activeRuns)
+                {
+                    var runSteps = JsonSerializer.Deserialize<List<DevWorkflowStep>>(run.StepsJson) ?? new();
+                    bool changed = false;
+                    foreach (var runStep in runSteps)
+                    {
+                        if (!migratedSteps.TryGetValue(runStep.Id, out var migratedStep)) continue;
+                        runStep.WrapPrefix = migratedStep.WrapPrefix;
+                        runStep.WrapSuffix = migratedStep.WrapSuffix;
+                        changed = true;
+                    }
+                    if (!changed) continue;
+                    run.StepsJson = JsonSerializer.Serialize(runSteps);
+                    db.Update(run);
+                }
+            }
+
+            if (migratedProject != null)
+            {
+                projectId = migratedProject.Id;
+                contextLength = migratedContext.Length;
+                closingLength = migratedClosing.Length;
+                reportText = $"{migratedProject.Name}: updated {stepCount} Wrap & Copy step(s)." +
+                             $"\nProject context moved:\n{migratedContext}" +
+                             $"\nPrompt closing moved:\n{migratedClosing}";
+            }
+
+            db.Insert(new DevProjectPromptMigration
+            {
+                Username = username,
+                CompletedAt = DateTime.UtcNow,
+                ProjectId = projectId,
+                StepCount = stepCount,
+                ContextLength = contextLength,
+                ClosingLength = closingLength,
+                ReportText = reportText
+            });
+            performed = true;
+        });
+        return new(performed, projectId, stepCount, contextLength, closingLength, reportText);
+    }
+
+    private static bool TryReadStoredProjectTemplate(
+        string? prefix,
+        IReadOnlyList<DevWorkflowProject> projects,
+        out DevWorkflowProject project,
+        out string context,
+        out string neutralPrefix)
+    {
+        string stored = (prefix ?? "").ReplaceLineEndings("\n").Trim();
+        foreach (var candidate in projects.Where(item => !string.IsNullOrWhiteSpace(item.Name)))
+        {
+            string heading = candidate.Name.Trim() + " task.";
+            if (!stored.StartsWith(heading, StringComparison.OrdinalIgnoreCase)) continue;
+            int instructionIndex = stored.IndexOf(
+                NeutralPromptInstruction, heading.Length, StringComparison.OrdinalIgnoreCase);
+            if (instructionIndex < 0) continue;
+
+            project = candidate;
+            context = stored[heading.Length..instructionIndex].Trim();
+            string instructionAndAfter = stored[instructionIndex..];
+            neutralPrefix = $"{ProjectNamePlaceholder} task. {ProjectContextPlaceholder} {instructionAndAfter}";
+            return true;
+        }
+
+        project = null!;
+        context = "";
+        neutralPrefix = "";
+        return false;
+    }
+
+    public static string ExpandProjectTemplate(string? template, DevWorkflowProject? project)
+    {
+        string expanded = (template ?? "").ReplaceLineEndings("\n");
+        expanded = ReplaceProjectPlaceholder(expanded, ProjectNamePlaceholder, project?.Name ?? "");
+        expanded = ReplaceProjectPlaceholder(expanded, ProjectContextPlaceholder, project?.ProjectContext ?? "");
+        expanded = ReplaceProjectPlaceholder(expanded, ProjectClosingPlaceholder, project?.PromptClosing ?? "");
+        return expanded.Trim();
+    }
+
+    private static string ReplaceProjectPlaceholder(string text, string placeholder, string value)
+    {
+        string normalizedValue = (value ?? "").ReplaceLineEndings("\n").Trim();
+        if (normalizedValue.Length > 0)
+            return text.Replace(placeholder, normalizedValue, StringComparison.OrdinalIgnoreCase);
+
+        var lines = text.Split('\n');
+        var result = new List<string>(lines.Length);
+        foreach (string line in lines)
+        {
+            if (string.Equals(line.Trim(), placeholder, StringComparison.OrdinalIgnoreCase)) continue;
+            string cleaned = line
+                .Replace(" " + placeholder, "", StringComparison.OrdinalIgnoreCase)
+                .Replace("\t" + placeholder, "", StringComparison.OrdinalIgnoreCase)
+                .Replace(placeholder + " ", "", StringComparison.OrdinalIgnoreCase)
+                .Replace(placeholder + "\t", "", StringComparison.OrdinalIgnoreCase)
+                .Replace(placeholder, "", StringComparison.OrdinalIgnoreCase);
+            result.Add(cleaned);
+        }
+        string joined = string.Join("\n", result);
+        while (joined.Contains("\n\n\n", StringComparison.Ordinal))
+            joined = joined.Replace("\n\n\n", "\n\n", StringComparison.Ordinal);
+        return joined;
     }
 
     public async Task<List<DevWorkflow>> GetWorkflowsAsync(string username)

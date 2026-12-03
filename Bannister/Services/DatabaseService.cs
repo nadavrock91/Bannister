@@ -543,7 +543,10 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<DevWorkflowDeviceSetting>();
             await _db!.CreateTableAsync<DevWorkflowProject>();
             await _db!.CreateTableAsync<DevWorkflowProjectFolder>();
+            await _db!.CreateTableAsync<DevProjectPromptMigration>();
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PromptClosing TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }

@@ -142,14 +142,14 @@ public class DevWorkflowEditorView : ContentView
         };
         var prefix = new Editor
         {
-            Placeholder = "Prefix",
+            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing})",
             Text = current?.WrapPrefix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
         };
         var suffix = new Editor
         {
-            Placeholder = "Suffix",
+            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing})",
             Text = current?.WrapSuffix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
@@ -215,11 +215,15 @@ public class DevWorkflowEditorView : ContentView
             item.BeginMarker = Value(begin); item.EndMarker = Value(end);
             item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
-            item.Text = text.Text?.Trim() ?? "";
+            item.Text = text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
             item.CheckKind = selected == "Check" ? "GitUpToDate" : "";
-            item.WrapPrefix = selected == "Wrap & Copy" ? prefix.Text?.Trim() ?? "" : "";
-            item.WrapSuffix = selected == "Wrap & Copy" ? suffix.Text?.Trim() ?? "" : "";
+            item.WrapPrefix = selected == "Wrap & Copy"
+                ? prefix.Text?.ReplaceLineEndings("\n").Trim() ?? ""
+                : "";
+            item.WrapSuffix = selected == "Wrap & Copy"
+                ? suffix.Text?.ReplaceLineEndings("\n").Trim() ?? ""
+                : "";
             item.AppendConstraints = selected == "Wrap & Copy" && appendConstraints.IsChecked;
             if (current == null) _steps.Add(item);
             _editingStep = null;

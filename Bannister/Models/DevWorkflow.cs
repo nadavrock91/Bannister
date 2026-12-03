@@ -144,6 +144,20 @@ public class DevWorkflowProject
     [Indexed] public string Username { get; set; } = "";
     public string Name { get; set; } = "";
     public int SortOrder { get; set; }
+    public string ProjectContext { get; set; } = "";
+    public string PromptClosing { get; set; } = "";
+}
+
+[Table("dev_project_prompt_migrations")]
+public class DevProjectPromptMigration
+{
+    [PrimaryKey] public string Username { get; set; } = "";
+    public DateTime CompletedAt { get; set; } = DateTime.UtcNow;
+    public int ProjectId { get; set; }
+    public int StepCount { get; set; }
+    public int ContextLength { get; set; }
+    public int ClosingLength { get; set; }
+    public string ReportText { get; set; } = "";
 }
 
 [Table("dev_workflow_project_folders")]

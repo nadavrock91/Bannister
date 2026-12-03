@@ -130,6 +130,14 @@ public class DevWorkflowView : ContentView
                     ? ""
                     : Environment.NewLine + migration.ReportText);
         }
+        var promptMigration = await _service.EnsureProjectPromptMigrationAsync(Username);
+        if (promptMigration.Performed)
+        {
+            string notice = "Project prompt migration: " + promptMigration.ReportText;
+            _migrationNotice = string.IsNullOrWhiteSpace(_migrationNotice)
+                ? notice
+                : _migrationNotice + Environment.NewLine + notice;
+        }
         _workflows = await _service.GetWorkflowsAsync(Username);
         int? lastId = await GetRememberedWorkflowIdAsync() ?? initialSelection?.WorkflowId;
         _selected = lastId.HasValue ? _workflows.FirstOrDefault(x => x.Id == lastId) : null;
@@ -160,6 +168,7 @@ public class DevWorkflowView : ContentView
     public async Task ActivateAsync(int workflowId, int projectId)
     {
         await _service.InitAsync();
+        await _service.EnsureProjectPromptMigrationAsync(Username);
         _selected = (await _service.GetWorkflowsAsync(Username)).Single(w => w.Id == workflowId);
         _selectedProject = (await _service.GetProjectsAsync(Username)).Single(p => p.Id == projectId);
         await RefreshAsync();
@@ -348,7 +357,10 @@ public class DevWorkflowView : ContentView
         if (extended && !state.Done && !state.Skipped)
         {
             if (missing)
-                stack.Children.Add((new Label { Text = $"This step needs {handlerKey?.Split('/')[0]} — open it in Bannister" })
+                stack.Children.Add((new Label
+                    {
+                        Text = $"This step needs {handlerKey?.Split('/')[0]} — open it in a host that provides this action"
+                    })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
             else
             {
@@ -611,10 +623,12 @@ public class DevWorkflowView : ContentView
         string? input = string.IsNullOrEmpty(step.InputName) ? await ShowMultilineInputAsync("Paste your task", state.LastInput) : ReadInput(step.InputName);
         if (string.IsNullOrWhiteSpace(input)) return;
 
+        string prefix = DevWorkflowService.ExpandProjectTemplate(step.WrapPrefix, _selectedProject);
+        string suffix = DevWorkflowService.ExpandProjectTemplate(step.WrapSuffix, _selectedProject);
         var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(step.WrapPrefix)) parts.Add(step.WrapPrefix.Trim());
+        if (!string.IsNullOrWhiteSpace(prefix)) parts.Add(prefix);
         parts.Add(input.Trim());
-        if (!string.IsNullOrWhiteSpace(step.WrapSuffix)) parts.Add(step.WrapSuffix.Trim());
+        if (!string.IsNullOrWhiteSpace(suffix)) parts.Add(suffix);
         if (step.AppendConstraints && !string.IsNullOrWhiteSpace(ConstraintBlock()))
             parts.Add(ConstraintBlock().Trim());
         string result = string.Join(Environment.NewLine + Environment.NewLine, parts);
@@ -1030,6 +1044,11 @@ public class DevWorkflowView : ContentView
         var appliedRows = new VerticalStackLayout { Spacing = 6 };
         var status = (new Label { FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var projectContext = ThemedEditor("Project context used by {project.context}");
+        projectContext.Text = (project.ProjectContext ?? "").ReplaceLineEndings("\n");
+        var promptClosing = ThemedEditor("Prompt closing used by {project.closing}");
+        promptClosing.Text = (project.PromptClosing ?? "").ReplaceLineEndings("\n");
+        var savePromptFields = Button("Save project prompt fields", ThemeKey.ButtonPrimaryBackground);
         var addEntry = ThemedEditor("One or more project-specific programming constraints");
         var add = Button("Add", ThemeKey.SuccessButtonBackground);
         var archivedToggle = Button("Archived project-only constraints (0)", ThemeKey.NeutralDarkButton);
@@ -1040,6 +1059,21 @@ public class DevWorkflowView : ContentView
             Spacing = 10,
             Children =
             {
+                (new Label { Text = "Project prompt", FontSize = 16, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                (new Label
+                {
+                    Text = "Wrap & Copy placeholders: {project.name}, {project.context}, {project.closing}",
+                    FontSize = 11,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                (new Label { Text = "Project context", FontSize = 12, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                projectContext,
+                (new Label { Text = "Prompt closing", FontSize = 12, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                promptClosing,
+                PopupButtons(savePromptFields),
                 (new Label
                 {
                     Text = "Wrap & Copy appends the Applied order below. Shared globals can be enabled independently for this project.",
@@ -1072,6 +1106,15 @@ public class DevWorkflowView : ContentView
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
                 appliedRows
             }
+        };
+
+        savePromptFields.Clicked += async (_, _) =>
+        {
+            project.ProjectContext = (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim();
+            project.PromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
+            await _service.SaveProjectAsync(project);
+            if (_selectedProject?.Id == project.Id) _selectedProject = project;
+            status.Text = "Project prompt fields saved.";
         };
 
         async Task ReloadRowsAsync()
