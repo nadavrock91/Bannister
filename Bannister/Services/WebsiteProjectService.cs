@@ -150,20 +150,23 @@ public class WebsiteProjectService
             if (stored.Username != site.Username || stored.DevProjectId.GetValueOrDefault() <= 0 ||
                 stored.DevProjectId != site.DevProjectId) throw new InvalidOperationException("Link the website project first.");
             string key = $"website/{site.Id}/project/{stored.DevProjectId}";
-            workflow = db.Table<DevWorkflow>().FirstOrDefault(w => w.Username == site.Username && (w.HostTemplateKey == key || w.HostTemplateKey == key + "/runner"));
+            string runnerKey = key + "/runner";
+            workflow = db.Table<DevWorkflow>().FirstOrDefault(w =>
+                w.Username == site.Username && (w.HostTemplateKey == key || w.HostTemplateKey == runnerKey));
             if (workflow != null)
             {
                 WebsiteWorkflowProvider.UpgradeReleaseSteps(db,workflow);
                 if (workflow.HostTemplateKey == key)
                 {
                     WebsiteWorkflowProvider.InstallWebsiteUtilities(db,workflow);
-                    workflow.HostTemplateKey = key + "/runner";
+                    workflow.HostTemplateKey = runnerKey;
                     db.Update(workflow);
                 }
                 return;
             }
-            workflow = new DevWorkflow { Username = site.Username, Name = "Website task", HostTemplateKey = key + "/runner",
-                DefaultHostKey = "Website Builder", DefaultHostRecordId = site.Id.ToString(),
+            string hostRecordId = site.Id.ToString();
+            workflow = new DevWorkflow { Username = site.Username, Name = "Website task", HostTemplateKey = runnerKey,
+                DefaultHostKey = "Website Builder", DefaultHostRecordId = hostRecordId,
                 SortOrder = db.Table<DevWorkflow>().Count(w => w.Username == site.Username) };
             db.Insert(workflow);
             foreach (var step in WebsiteWorkflowProvider.TemplateSteps())
@@ -263,8 +266,10 @@ public class WebsiteProjectService
         site.LinkedProject = await conn.Table<DevWorkflowProject>().FirstOrDefaultAsync(p =>
             p.Id == site.DevProjectId && p.Username == site.Username);
         if (site.LinkedProject == null) return;
+        int linkedProjectId = site.LinkedProject.Id;
+        string machineName = Environment.MachineName;
         site.MachineFolder = (await conn.Table<DevWorkflowProjectFolder>().FirstOrDefaultAsync(f =>
-            f.ProjectId == site.LinkedProject.Id && f.MachineName == Environment.MachineName))?.FolderPath;
+            f.ProjectId == linkedProjectId && f.MachineName == machineName))?.FolderPath;
         site.AppliedConstraints = (await Dev.ReadAppliedConstraintsAsync(site.Username, site.LinkedProject.Id))
             .Select(c => c.Text).ToArray();
     }
@@ -321,10 +326,12 @@ public class WebsiteProjectService
                     report.Add("Added project-only: " + line);
                 }
             }
-            var folder = db.Table<DevWorkflowProjectFolder>().FirstOrDefault(f => f.ProjectId == project.Id && f.MachineName == Environment.MachineName);
+            string machineName = Environment.MachineName;
+            var folder = db.Table<DevWorkflowProjectFolder>().FirstOrDefault(f =>
+                f.ProjectId == project.Id && f.MachineName == machineName);
             if (string.IsNullOrWhiteSpace(folder?.FolderPath) && Directory.Exists(site.CodebasePath))
             {
-                if (folder == null) db.Insert(new DevWorkflowProjectFolder { ProjectId = project.Id, MachineName = Environment.MachineName, FolderPath = site.CodebasePath });
+                if (folder == null) db.Insert(new DevWorkflowProjectFolder { ProjectId = project.Id, MachineName = machineName, FolderPath = site.CodebasePath });
                 else { folder.FolderPath = site.CodebasePath; db.Update(folder); }
                 report.Add("Folder set: " + site.CodebasePath);
             }

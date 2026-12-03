@@ -891,8 +891,9 @@ public class DevWorkflowService
     public async Task<string> GetProjectFolderAsync(int projectId)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
+        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowProjectFolder>()
-            .Where(x => x.ProjectId == projectId && x.MachineName == Environment.MachineName)
+            .Where(x => x.ProjectId == projectId && x.MachineName == machineName)
             .FirstOrDefaultAsync();
         return row?.FolderPath ?? "";
     }
@@ -900,12 +901,13 @@ public class DevWorkflowService
     public async Task SetProjectFolderAsync(int projectId, string folder)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
+        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowProjectFolder>()
-            .Where(x => x.ProjectId == projectId && x.MachineName == Environment.MachineName)
+            .Where(x => x.ProjectId == projectId && x.MachineName == machineName)
             .FirstOrDefaultAsync();
         if (row == null)
             await conn.InsertAsync(new DevWorkflowProjectFolder
-            { ProjectId = projectId, MachineName = Environment.MachineName, FolderPath = folder });
+            { ProjectId = projectId, MachineName = machineName, FolderPath = folder });
         else { row.FolderPath = folder; await conn.UpdateAsync(row); }
     }
 
@@ -931,8 +933,9 @@ public class DevWorkflowService
     public async Task<int?> GetLastUsedProjectIdAsync()
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
+        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
+            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
         return row?.LastUsedProjectId;
     }
 
@@ -976,26 +979,31 @@ public class DevWorkflowService
         await conn.UpdateAsync(setting);
     }
 
-    private static Task<DevWorkflowDeviceSetting?> GetDeviceSettingAsync(SQLite.ISQLiteAsyncConnection conn) =>
-        conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
+    private static Task<DevWorkflowDeviceSetting?> GetDeviceSettingAsync(SQLite.ISQLiteAsyncConnection conn)
+    {
+        string machineName = Environment.MachineName;
+        return conn.Table<DevWorkflowDeviceSetting>()
+            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
+    }
 
     public async Task<int?> GetLastUsedWorkflowIdAsync()
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
+        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
+            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
         return row?.LastUsedWorkflowId;
     }
 
     public async Task SetLastUsedWorkflowIdAsync(int? workflowId)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
+        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
+            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
         if (row == null)
             await conn.InsertAsync(new DevWorkflowDeviceSetting
-            { MachineName = Environment.MachineName, LastUsedWorkflowId = workflowId });
+            { MachineName = machineName, LastUsedWorkflowId = workflowId });
         else { row.LastUsedWorkflowId = workflowId; await conn.UpdateAsync(row); }
     }
 

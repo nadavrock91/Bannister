@@ -1131,7 +1131,8 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
         LoadProject(project);
         var index = _projectsCache.FindIndex(p => p.Id == project.Id);
-        if (project.LinkedProject != null && !_projectService.IsReadOnly) await _projectService.GetOrCreateWebsiteTaskAsync(project);
+        if (project.LinkedProject != null && !_projectService.IsReadOnly)
+            await TryEnsureWebsiteWorkflowAsync(project);
         if (index >= 0)
         {
             _isRefreshingPickers = true;
@@ -1217,7 +1218,23 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
         var project = _projectsCache[_projectPicker.SelectedIndex];
         LoadProject(project);
-        if (project.LinkedProject != null && !_projectService.IsReadOnly) await _projectService.GetOrCreateWebsiteTaskAsync(project);
+        if (project.LinkedProject != null && !_projectService.IsReadOnly)
+            await TryEnsureWebsiteWorkflowAsync(project);
+    }
+
+    private async Task<bool> TryEnsureWebsiteWorkflowAsync(WebsiteProject project)
+    {
+        try
+        {
+            await _projectService.GetOrCreateWebsiteTaskAsync(project);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await LinkChoiceAsync("Dev Workflow unavailable", LinkText(
+                "The website project is still available. Its Dev Workflow could not be prepared:\n\n" + ex.Message), "Close");
+            return false;
+        }
     }
 
     private void LoadIdea(WebsiteIdea idea)
