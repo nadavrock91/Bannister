@@ -91,10 +91,6 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
-        await conn.ExecuteAsync("UPDATE dev_global_programming_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
-        await conn.ExecuteAsync("UPDATE dev_project_only_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
-        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET AppendConstraints = 0 WHERE AppendConstraints IS NULL");
-        await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         _initialized = true;
     }
 
@@ -343,8 +339,7 @@ public class DevWorkflowService
         await EnsureConstraintModelMigrationAsync(username);
         var conn = await _db.GetConnectionAsync();
         return await conn.Table<DevGlobalProgrammingConstraint>()
-            .Where(x => x.Username == username &&
-                        (x.IsArchived == null || x.IsArchived == false))
+            .Where(x => x.Username == username && !x.IsArchived)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
     }
 
@@ -354,7 +349,17 @@ public class DevWorkflowService
         await EnsureConstraintModelMigrationAsync(username);
         var conn = await _db.GetConnectionAsync();
         return await conn.Table<DevGlobalProgrammingConstraint>()
-            .Where(x => x.Username == username && x.IsArchived == true)
+            .Where(x => x.Username == username && x.IsArchived)
+            .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
+    }
+
+    public async Task<List<DevGlobalProgrammingConstraint>> GetAllGlobalConstraintsAsync(
+        string username)
+    {
+        await EnsureConstraintModelMigrationAsync(username);
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevGlobalProgrammingConstraint>()
+            .Where(x => x.Username == username)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
     }
 
@@ -447,8 +452,7 @@ public class DevWorkflowService
     {
         await EnsureConstraintModelMigrationAsync(username); var conn = await _db.GetConnectionAsync();
         var constraints = await conn.Table<DevProjectOnlyConstraint>()
-            .Where(x => x.Username == username && x.ProjectId == projectId &&
-                        (x.IsArchived == null || x.IsArchived == false))
+            .Where(x => x.Username == username && x.ProjectId == projectId && !x.IsArchived)
             .ToListAsync();
         var order = await conn.Table<DevProjectConstraintOrder>()
             .Where(x => x.Username == username && x.ProjectId == projectId &&
@@ -464,8 +468,7 @@ public class DevWorkflowService
     {
         await EnsureConstraintModelMigrationAsync(username); var conn = await _db.GetConnectionAsync();
         return await conn.Table<DevProjectOnlyConstraint>()
-            .Where(x => x.Username == username && x.ProjectId == projectId &&
-                        x.IsArchived == true)
+            .Where(x => x.Username == username && x.ProjectId == projectId && x.IsArchived)
             .OrderBy(x => x.Id)
             .ToListAsync();
     }
@@ -486,12 +489,10 @@ public class DevWorkflowService
         foreach (var order in orders)
         {
             string? text = order.ConstraintKind == GlobalConstraintKind &&
-                           globals.TryGetValue(order.ConstraintId, out var global) &&
-                           global.IsArchived != true
+                           globals.TryGetValue(order.ConstraintId, out var global) && !global.IsArchived
                 ? global.Text
                 : order.ConstraintKind == ProjectConstraintKind &&
-                  projectOnly.TryGetValue(order.ConstraintId, out var local) &&
-                  local.IsArchived != true
+                  projectOnly.TryGetValue(order.ConstraintId, out var local) && !local.IsArchived
                     ? local.Text
                     : null;
             if (text != null)
@@ -517,8 +518,7 @@ public class DevWorkflowService
             db.Insert(project);
             var selectedIds = globalConstraintIds.ToHashSet();
             var globals = db.Table<DevGlobalProgrammingConstraint>()
-                .Where(x => x.Username == project.Username &&
-                            (x.IsArchived == null || x.IsArchived == false))
+                .Where(x => x.Username == project.Username && !x.IsArchived)
                 .ToList()
                 .Where(x => selectedIds.Contains(x.Id))
                 .OrderBy(x => x.SortOrder)
@@ -572,8 +572,7 @@ public class DevWorkflowService
             if (enabled)
             {
                 bool active = db.Table<DevGlobalProgrammingConstraint>()
-                    .Where(x => x.Id == globalConstraintId && x.Username == username &&
-                                (x.IsArchived == null || x.IsArchived == false))
+                    .Where(x => x.Id == globalConstraintId && x.Username == username && !x.IsArchived)
                     .Count() > 0;
                 if (!active) return;
                 EnableGlobalConstraint(db, username, projectId, globalConstraintId);
@@ -756,8 +755,7 @@ public class DevWorkflowService
         SQLiteConnection db, string username, int projectId, int globalConstraintId)
     {
         bool active = db.Table<DevGlobalProgrammingConstraint>()
-            .Where(x => x.Username == username && x.Id == globalConstraintId &&
-                        (x.IsArchived == null || x.IsArchived == false))
+            .Where(x => x.Username == username && x.Id == globalConstraintId && !x.IsArchived)
             .Count() > 0;
         if (!active) return;
         bool linked = db.Table<DevProjectGlobalConstraint>()
@@ -791,8 +789,7 @@ public class DevWorkflowService
         string normalized = NormalizeConstraintText(text);
         if (normalized.Length == 0) return null;
         return db.Table<DevGlobalProgrammingConstraint>()
-            .Where(x => x.Username == username &&
-                        (x.IsArchived == null || x.IsArchived == false))
+            .Where(x => x.Username == username && !x.IsArchived)
             .ToList()
             .OrderBy(x => x.SortOrder)
             .ThenBy(x => x.Id)
