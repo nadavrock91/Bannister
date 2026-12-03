@@ -495,8 +495,6 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<HabitAllowanceSnapshot>();
             await _db!.CreateTableAsync<PostponedTask>();
             await _db!.CreateTableAsync<WebsiteProject>();
-            await _db.ExecuteAsync("UPDATE website_projects SET DevProjectId = 0 WHERE DevProjectId IS NULL");
-            await _db.ExecuteAsync("UPDATE website_projects SET DevLinkVersion = 0 WHERE DevLinkVersion IS NULL");
             await _db!.CreateTableAsync<WebsiteIdea>();
             await _db!.CreateTableAsync<CropPresetItem>();
             await _db!.CreateTableAsync<HomeQuickAccessSetting>();

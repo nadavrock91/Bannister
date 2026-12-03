@@ -99,12 +99,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<AppSettingsService>();
         builder.Services.AddSingleton<LastCalculatedLocationService>();
         builder.Services.AddSingleton<TimedPopupService>();
-        builder.Services.AddSingleton(sp =>
-        {
-            var service = new DevWorkflowService(sp.GetRequiredService<DatabaseService>());
-            WebsiteWorkflowProvider.Register(service, () => sp.GetRequiredService<WebsiteProjectService>(), () => sp.GetRequiredService<OwnerModeService>());
-            return service;
-        });
+        builder.Services.AddSingleton<DevWorkflowService>();
         builder.Services.AddSingleton<CompanionService>();
         builder.Services.AddSingleton<AssetLibraryService>();
         builder.Services.AddSingleton<AssetThumbnailService>();

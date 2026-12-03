@@ -45,34 +45,21 @@ public class DevWorkflowService
     {
         await InitAsync();
         return await (await _db.GetConnectionAsync()).Table<DevWorkflowRun>()
-            .Where(r => r.Username == user && r.WorkflowId == workflow && r.ProjectId == project &&
-                        r.Ended == null && r.ParkedAt == null)
+            .Where(r => r.Username == user && r.WorkflowId == workflow && r.ProjectId == project && r.Ended == null)
             .FirstOrDefaultAsync();
     }
 
-    public async Task SaveRunAsync(DevWorkflowRun run, Action<SQLiteConnection>? apply = null)
+    public async Task SaveRunAsync(DevWorkflowRun run)
     {
         var conn = await _db.GetConnectionAsync();
         await conn.RunInTransactionAsync(db =>
         {
             var saved = db.Find<DevWorkflowRun>(run.Id);
-            if (saved?.Ended != null || saved?.ParkedAt != null || (saved?.Revision ?? 0) != run.Revision)
+            if (saved?.Ended != null || (saved?.Revision ?? 0) != run.Revision)
                 throw new InvalidOperationException("This run changed in another window. Reload it to resume.");
             run.Updated = DateTime.UtcNow;
-            apply?.Invoke(db);
             run.Revision++;
             if (saved == null) db.Insert(run); else db.Update(run);
-            if (run.Ended != null && !string.IsNullOrWhiteSpace(run.ResumeRunId))
-            {
-                var parked = db.Find<DevWorkflowRun>(run.ResumeRunId);
-                if (parked?.Ended == null && parked.ParkedAt != null)
-                {
-                    parked.ParkedAt = null;
-                    parked.Updated = DateTime.UtcNow;
-                    parked.Revision++;
-                    db.Update(parked);
-                }
-            }
         });
     }
 
@@ -81,10 +68,7 @@ public class DevWorkflowService
         if (_initialized) return;
         var conn = await _db.GetConnectionAsync();
         await conn.CreateTableAsync<DevWorkflowRun>();
-        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN ParkedAt TEXT"); } catch { }
-        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN ResumeRunId TEXT"); } catch { }
-        await conn.ExecuteAsync("DROP INDEX IF EXISTS dev_one_active_run");
-        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_one_active_run ON dev_workflow_runs(Username, WorkflowId, ProjectId) WHERE Ended IS NULL AND ParkedAt IS NULL");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_one_active_run ON dev_workflow_runs(Username, WorkflowId, ProjectId) WHERE Ended IS NULL");
         await conn.CreateTableAsync<DevWorkflow>();
         await conn.CreateTableAsync<DevWorkflowStep>();
         await conn.CreateTableAsync<DevProgrammingConstraint>();
@@ -419,22 +403,17 @@ public class DevWorkflowService
         await EnsureConstraintModelMigrationAsync(item.Username); var conn = await _db.GetConnectionAsync();
         await conn.RunInTransactionAsync(db =>
         {
-            RestoreGlobal(db, item);
+            item.IsArchived = false;
+            db.Update(item);
+            var projectIds = db.Table<DevProjectGlobalConstraint>()
+                .Where(x => x.Username == item.Username && x.GlobalConstraintId == item.Id)
+                .ToList()
+                .Select(x => x.ProjectId)
+                .Distinct()
+                .ToList();
+            foreach (int projectId in projectIds)
+                EnableGlobalConstraint(db, item.Username, projectId, item.Id);
         });
-    }
-
-    internal static void RestoreGlobal(SQLiteConnection db, DevGlobalProgrammingConstraint item)
-    {
-        item.IsArchived = false;
-        db.Update(item);
-        var projectIds = db.Table<DevProjectGlobalConstraint>()
-            .Where(x => x.Username == item.Username && x.GlobalConstraintId == item.Id)
-            .ToList()
-            .Select(x => x.ProjectId)
-            .Distinct()
-            .ToList();
-        foreach (int projectId in projectIds)
-            EnableGlobalConstraint(db, item.Username, projectId, item.Id);
     }
 
     public async Task<List<DevWorkflowProject>> GetProjectsUsingGlobalConstraintAsync(
@@ -493,13 +472,7 @@ public class DevWorkflowService
 
     public async Task<List<DevAppliedConstraint>> GetAppliedConstraintsAsync(string username, int projectId)
     {
-        await EnsureConstraintModelMigrationAsync(username);
-        return await ReadAppliedConstraintsAsync(username, projectId);
-    }
-
-    internal async Task<List<DevAppliedConstraint>> ReadAppliedConstraintsAsync(string username, int projectId)
-    {
-        var conn = await _db.GetConnectionAsync();
+        await EnsureConstraintModelMigrationAsync(username); var conn = await _db.GetConnectionAsync();
         var orders = await conn.Table<DevProjectConstraintOrder>()
             .Where(x => x.Username == username && x.ProjectId == projectId)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
@@ -509,26 +482,6 @@ public class DevWorkflowService
         var projectOnly = (await conn.Table<DevProjectOnlyConstraint>()
                 .Where(x => x.Username == username && x.ProjectId == projectId).ToListAsync())
             .ToDictionary(x => x.Id);
-        return ResolveOrder(orders, globals, projectOnly);
-    }
-
-    internal static List<DevAppliedConstraint> AppliedConstraints(SQLiteConnection conn, string username, int projectId)
-    {
-        var orders = conn.Table<DevProjectConstraintOrder>()
-            .Where(x => x.Username == username && x.ProjectId == projectId)
-            .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToList();
-        var globals = (conn.Table<DevGlobalProgrammingConstraint>()
-                .Where(x => x.Username == username).ToList())
-            .ToDictionary(x => x.Id);
-        var projectOnly = (conn.Table<DevProjectOnlyConstraint>()
-                .Where(x => x.Username == username && x.ProjectId == projectId).ToList())
-            .ToDictionary(x => x.Id);
-        return ResolveOrder(orders, globals, projectOnly);
-    }
-
-    private static List<DevAppliedConstraint> ResolveOrder(List<DevProjectConstraintOrder> orders,
-        Dictionary<int, DevGlobalProgrammingConstraint> globals, Dictionary<int, DevProjectOnlyConstraint> projectOnly)
-    {
         var result = new List<DevAppliedConstraint>();
         foreach (var order in orders)
         {
@@ -799,7 +752,7 @@ public class DevWorkflowService
         });
     }
 
-    internal static void EnableGlobalConstraint(
+    private static void EnableGlobalConstraint(
         SQLiteConnection db, string username, int projectId, int globalConstraintId)
     {
         bool active = db.Table<DevGlobalProgrammingConstraint>()
@@ -846,7 +799,7 @@ public class DevWorkflowService
             .FirstOrDefault(x => NormalizeConstraintText(x.Text) == normalized);
     }
 
-    internal static int NextAppliedOrder(SQLiteConnection db, string username, int projectId)
+    private static int NextAppliedOrder(SQLiteConnection db, string username, int projectId)
     {
         var rows = db.Table<DevProjectConstraintOrder>()
             .Where(x => x.Username == username && x.ProjectId == projectId)
@@ -906,9 +859,8 @@ public class DevWorkflowService
     public async Task<string> GetProjectFolderAsync(int projectId)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
-        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowProjectFolder>()
-            .Where(x => x.ProjectId == projectId && x.MachineName == machineName)
+            .Where(x => x.ProjectId == projectId && x.MachineName == Environment.MachineName)
             .FirstOrDefaultAsync();
         return row?.FolderPath ?? "";
     }
@@ -916,13 +868,12 @@ public class DevWorkflowService
     public async Task SetProjectFolderAsync(int projectId, string folder)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
-        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowProjectFolder>()
-            .Where(x => x.ProjectId == projectId && x.MachineName == machineName)
+            .Where(x => x.ProjectId == projectId && x.MachineName == Environment.MachineName)
             .FirstOrDefaultAsync();
         if (row == null)
             await conn.InsertAsync(new DevWorkflowProjectFolder
-            { ProjectId = projectId, MachineName = machineName, FolderPath = folder });
+            { ProjectId = projectId, MachineName = Environment.MachineName, FolderPath = folder });
         else { row.FolderPath = folder; await conn.UpdateAsync(row); }
     }
 
@@ -948,9 +899,8 @@ public class DevWorkflowService
     public async Task<int?> GetLastUsedProjectIdAsync()
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
-        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
+            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
         return row?.LastUsedProjectId;
     }
 
@@ -994,31 +944,26 @@ public class DevWorkflowService
         await conn.UpdateAsync(setting);
     }
 
-    private static Task<DevWorkflowDeviceSetting?> GetDeviceSettingAsync(SQLite.ISQLiteAsyncConnection conn)
-    {
-        string machineName = Environment.MachineName;
-        return conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
-    }
+    private static Task<DevWorkflowDeviceSetting?> GetDeviceSettingAsync(SQLite.ISQLiteAsyncConnection conn) =>
+        conn.Table<DevWorkflowDeviceSetting>()
+            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
 
     public async Task<int?> GetLastUsedWorkflowIdAsync()
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
-        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
+            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
         return row?.LastUsedWorkflowId;
     }
 
     public async Task SetLastUsedWorkflowIdAsync(int? workflowId)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
-        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowDeviceSetting>()
-            .Where(x => x.MachineName == machineName).FirstOrDefaultAsync();
+            .Where(x => x.MachineName == Environment.MachineName).FirstOrDefaultAsync();
         if (row == null)
             await conn.InsertAsync(new DevWorkflowDeviceSetting
-            { MachineName = machineName, LastUsedWorkflowId = workflowId });
+            { MachineName = Environment.MachineName, LastUsedWorkflowId = workflowId });
         else { row.LastUsedWorkflowId = workflowId; await conn.UpdateAsync(row); }
     }
 
@@ -1140,7 +1085,7 @@ public class DevWorkflowService
         !string.IsNullOrWhiteSpace(first) ? first.Trim() :
         !string.IsNullOrWhiteSpace(second) ? second.Trim() : "Unknown error";
 
-    internal static async Task<(bool Started, int ExitCode, string Output, string Error)> RunGitAsync(
+    private static async Task<(bool Started, int ExitCode, string Output, string Error)> RunGitAsync(
         string gitPath, string folder, params string[] arguments)
     {
         try
@@ -1157,10 +1102,10 @@ public class DevWorkflowService
             foreach (var argument in arguments) info.ArgumentList.Add(argument);
             using var process = Process.Start(info);
             if (process == null) return (false, -1, "", "Process.Start returned no process.");
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
+            string output = await process.StandardOutput.ReadToEndAsync();
+            string error = await process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();
-            return (true, process.ExitCode, await stdout, await stderr);
+            return (true, process.ExitCode, output, error);
         }
         catch (Exception ex) { return (false, -1, "", ex.Message); }
     }

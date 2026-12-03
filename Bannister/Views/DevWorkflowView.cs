@@ -27,8 +27,6 @@ public class DevWorkflowView : ContentView
     private readonly string? _hostKey, _hostRecordId;
     private Dictionary<string,string> _outputs = new();
     private Dictionary<int, StepChecklistState> _runStates = new();
-    private bool _showAllSteps;
-    private bool _showCompletedSteps;
 
     private sealed class StepChecklistState
     {
@@ -95,40 +93,6 @@ public class DevWorkflowView : ContentView
         await RefreshAsync();
     }
 
-    public async Task<bool> RunPromptShortcutAsync(string shortcutName)
-    {
-        var step = CurrentStep();
-        if (_run == null || step == null) return false;
-        string handlerKey = "Website Builder/" + shortcutName;
-        if (step.StepType != handlerKey || !_service.Handlers.TryGetValue(handlerKey, out var handler)) return false;
-        var copy = NextStep(step);
-        if (copy?.StepType != "Copy" || string.IsNullOrWhiteSpace(copy.InputName) ||
-            !handler.ProducedOutputs.Contains(copy.InputName)) return false;
-
-        await GuardRunAsync(async () =>
-        {
-            foreach (string key in handler.RequiredInputs) ReadInput(key);
-            var values = handler.Interactive == null
-                ? await handler.Evaluate(_run, _outputs, "")
-                : await handler.Interactive(PopupHostPage() ?? throw new InvalidOperationException("Workflow window unavailable."), _run, _outputs);
-            if (handler.ProducedOutputs.Any(key => !values.ContainsKey(key)))
-                throw new InvalidOperationException("Handler omitted a required output.");
-            foreach (var value in values) _outputs[value.Key] = value.Value;
-            var state = StateFor(step);
-            state.Done = true;
-            state.Skipped = false;
-            state.Message = "Prompt built";
-            Action<SQLite.SQLiteConnection>? apply = handler.ApplyApproved == null
-                ? null
-                : db => handler.ApplyApproved(db, _run, values);
-            await AdvanceAsync(step, handler.UseAlternateNext?.Invoke(values) == true, apply);
-            if (CurrentStep()?.Id != copy.Id) throw new InvalidOperationException("The shortcut no longer leads to its copy step.");
-            await CopyAndCompleteAsync(copy);
-            await ShowMessageAsync("Copied", $"Copied {shortcutName} prompt");
-        });
-        return true;
-    }
-
     private async Task RefreshAsync()
     {
         _workflows = await _service.GetWorkflowsAsync(Username);
@@ -180,94 +144,13 @@ public class DevWorkflowView : ContentView
             _content.Children.Add(BuildRunControls());
             if (_run != null)
                 _content.Children.Add((new Label { Text = $"Active run · started {_run.Started.ToLocalTime():g} · " +
-                    (CurrentStep() is { } next ? $"Current: {StepName(next)}" : "complete") }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+                    (CurrentStep() is { } next ? $"step {next.SortOrder + 1}" : "complete") }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
             if (_steps.Count == 0) _content.Children.Add((new Label { Text = "This workflow has no steps. Use Edit to add some." }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
-            if (CurrentStep() is { } current)
-            {
-                var currentStack = new VerticalStackLayout { Spacing = 7 };
-                currentStack.Children.Add((new Label { Text = "Current step", FontSize = 17, FontAttributes = FontAttributes.Bold })
-                    .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
-                currentStack.Children.Add(BuildRunStep(current));
-                _content.Children.Add(currentStack);
-                BuildProgress(current);
-            }
+            foreach (var step in _steps) _content.Children.Add(BuildRunStep(step));
             if (_steps.Count > 0 && CurrentStep() == null)
                 _content.Children.Add((new Label { Text = "Workflow complete", FontSize = 16, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1, classifyPageText: true));
         }
         BuildSettingsArea();
-    }
-
-    private static string StepName(DevWorkflowStep step) =>
-        string.IsNullOrWhiteSpace(step.Text) ? step.StepType : step.Text;
-
-    private void BuildProgress(DevWorkflowStep current)
-    {
-        var progress = new VerticalStackLayout { Spacing = 6 };
-        progress.Children.Add((new Label { Text = "Progress", FontSize = 16, FontAttributes = FontAttributes.Bold })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
-        var completed = _steps.Where(step => step.Id != current.Id && IsFinished(step))
-            .OrderBy(step => step.SortOrder).ToList();
-        if (completed.Count > 0)
-        {
-            var completedToggle = Small(_showCompletedSteps ? "Hide completed" : $"Completed ({completed.Count})");
-            completedToggle.Clicked += (_, _) => { _showCompletedSteps = !_showCompletedSteps; BuildRunUI(); };
-            progress.Children.Add(completedToggle);
-            if (_showCompletedSteps)
-                foreach (var step in completed) progress.Children.Add(CompactStep(step, "Done"));
-        }
-
-        if (_steps.Count <= 8)
-        {
-            foreach (var step in _steps.Where(step => step.Id != current.Id))
-                progress.Children.Add(BuildRunStep(step));
-        }
-        else
-        {
-            var upcoming = UpcomingSteps(current, 4);
-            if (upcoming.Count > 0)
-            {
-                progress.Children.Add((new Label { Text = "Up next", FontAttributes = FontAttributes.Bold })
-                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-                foreach (var step in upcoming) progress.Children.Add(CompactStep(step, "Upcoming"));
-            }
-            var showAll = Small(_showAllSteps ? "Hide all steps" : "Show all steps");
-            showAll.Clicked += (_, _) => { _showAllSteps = !_showAllSteps; BuildRunUI(); };
-            progress.Children.Add(showAll);
-            if (_showAllSteps)
-                foreach (var step in _steps.Where(step => step.Id != current.Id))
-                    progress.Children.Add(BuildRunStep(step));
-        }
-        _content.Children.Add(Card(progress));
-    }
-
-    private View CompactStep(DevWorkflowStep step, string status) => (new Label
-    {
-        Text = $"{status} - {StepName(step)}",
-        FontSize = 12,
-        LineBreakMode = LineBreakMode.WordWrap
-    }).ThemeColor(Label.TextColorProperty, status == "Done" ? ThemeKey.CardText3 : ThemeKey.CardText2);
-
-    private List<DevWorkflowStep> UpcomingSteps(DevWorkflowStep current, int count)
-    {
-        var result = new List<DevWorkflowStep>();
-        var seen = new HashSet<int> { current.Id };
-        var step = current;
-        while (result.Count < count)
-        {
-            var next = NextStep(step);
-            if (next == null || !seen.Add(next.Id)) break;
-            if (!IsFinished(next)) result.Add(next);
-            step = next;
-        }
-        return result;
-    }
-
-    private DevWorkflowStep? NextStep(DevWorkflowStep step)
-    {
-        if (step.ApprovedNext == "end") return null;
-        if (int.TryParse(step.ApprovedNext, out int number) && number >= 1 && number <= _steps.Count)
-            return _steps[number - 1];
-        return _steps.OrderBy(item => item.SortOrder).FirstOrDefault(item => item.SortOrder > step.SortOrder);
     }
 
     private View BuildRunControls()
@@ -352,7 +235,8 @@ public class DevWorkflowView : ContentView
         string text = step.StepType == "Check" ? "Git up to date" : step.UseAllConstraints ? "All programming constraints" : step.Text;
         var state = StateFor(step);
         bool current = CurrentStep()?.Id == step.Id;
-        var stack = new VerticalStackLayout { Spacing = 5 };
+        var stack = new VerticalStackLayout { Spacing = 5,
+            IsEnabled = current || !_steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)) };
         var heading = new Grid
         {
             ColumnDefinitions =
@@ -363,20 +247,18 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        var host = _run?.HostKey ?? _selected?.DefaultHostKey;
-        bool unavailableHost = host == "Website Builder" && !_service.Handlers.Keys.Any(k => k.StartsWith(host + "/", StringComparison.Ordinal));
-        bool extended = unavailableHost || step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy");
-        checkBox.IsEnabled = current && !extended;
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy");
+        checkBox.IsEnabled = !extended;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
-        heading.Add((new Label
+        heading.Add(new Label
         {
             Text = $"{step.SortOrder + 1}. [{step.StepType}] {text}", FontSize = 14,
             FontAttributes = current ? FontAttributes.Bold : FontAttributes.None,
             LineBreakMode = LineBreakMode.WordWrap, VerticalOptions = LayoutOptions.Center
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1, 0);
+        }, 1, 0);
         var headingActions = new HorizontalStackLayout { Spacing = 4 };
-        if (current && !unavailableHost && step.StepType is ("Check" or "Wrap & Copy"))
+        if (step.StepType is "Check" or "Wrap & Copy")
         {
             var run = Small(string.IsNullOrWhiteSpace(state.Message) ? "Run" : "Re-run", ThemeKey.HighlightVioletText);
             run.IsEnabled = !state.Skipped;
@@ -388,15 +270,14 @@ public class DevWorkflowView : ContentView
             headingActions.Children.Add(run);
         }
         string? handlerKey = step.StepType == "Paste & Apply" ? step.Parser : step.StepType;
-        bool missing = unavailableHost || extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
+        bool missing = extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
             !_service.Handlers.ContainsKey(handlerKey ?? "");
-        bool inlinePaste = current && step.StepType == "Paste & Apply";
-        if (current && extended && !state.Done && !state.Skipped)
+        if (extended && !state.Done && !state.Skipped)
         {
             if (missing)
-                stack.Children.Add((new Label { Text = $"This step needs {(unavailableHost ? host : handlerKey?.Split('/')[0])} — open it in Bannister" })
+                stack.Children.Add((new Label { Text = $"This step needs {handlerKey?.Split('/')[0]} — open it in Bannister" })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-            else if (!inlinePaste)
+            else
             {
                 var apply = Small("Run");
                 apply.Clicked += async (_, _) => await GuardRunAsync(() => EvaluateAsync(step));
@@ -404,7 +285,7 @@ public class DevWorkflowView : ContentView
             }
         }
         var skip = Small(missing && !state.Skipped ? "Override" : state.Skipped ? "Unskip" : "Skip");
-        skip.IsEnabled = current && !state.Done;
+        skip.IsEnabled = !state.Done;
         skip.Clicked += async (_, _) => await GuardRunAsync(async () =>
         {
             if (missing && !state.Skipped)
@@ -416,33 +297,7 @@ public class DevWorkflowView : ContentView
             await ToggleSkipAsync(step);
         });
         headingActions.Children.Add(skip);
-        if (!current && !state.Done && !state.Skipped)
-        {
-            var unavailable = Small(step.StepType == "Copy" ? "Copy" : "Run");
-            unavailable.Opacity = 0.55;
-            ToolTipProperties.SetText(unavailable, "Not the current step");
-            unavailable.Clicked += async (_, _) => await ShowMessageAsync("Workflow", "Not the current step");
-            headingActions.Children.Add(unavailable);
-        }
         heading.Add(headingActions, 2, 0); stack.Children.Add(heading);
-
-        if (inlinePaste && !missing && !state.Done && !state.Skipped)
-        {
-            var editor = (new Editor
-            {
-                Placeholder = "Paste the response here",
-                AutoSize = EditorAutoSizeOption.TextChanges,
-                MinimumHeightRequest = 110
-            }).ThemeColor(Editor.BackgroundColorProperty, ThemeKey.InputBackground)
-                .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
-                .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
-            var paste = Small("Paste from clipboard");
-            paste.Clicked += async (_, _) => editor.Text = (await Clipboard.GetTextAsync())?.ReplaceLineEndings("\n") ?? "";
-            var review = Small("Review & apply", ThemeKey.ButtonPrimaryBackground);
-            review.Clicked += async (_, _) => await GuardRunAsync(() => EvaluateAsync(step, editor.Text ?? ""));
-            stack.Children.Add(editor);
-            stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { paste, review } });
-        }
 
         if (state.Skipped)
             stack.Children.Add((new Label { Text = state.Overridden ? "overridden" : "skipped", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
@@ -450,7 +305,7 @@ public class DevWorkflowView : ContentView
             stack.Children.Add((new Label { Text = state.Message, FontSize = 12, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, state.Done ? ThemeKey.SuccessText : ThemeKey.ErrorText, ThemeKey.PageText3, classifyPageText: true));
 
         var actions = new HorizontalStackLayout { Spacing = 5 };
-        if (current && !unavailableHost && step.StepType == "Copy" && !state.Done && !state.Skipped)
+        if (step.StepType == "Copy" && !state.Done && !state.Skipped)
         {
             var copy = Small("Copy", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await GuardRunAsync(() => CopyAndCompleteAsync(step)); actions.Children.Add(copy);
         }
@@ -460,19 +315,11 @@ public class DevWorkflowView : ContentView
             if (NeedsProjectFolder(state.Message)) { var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground); folder.Clicked += async (_, _) => await GuardRunAsync(() => SetProjectFolderAndRecheckAsync(step)); actions.Children.Add(folder); }
         }
         if (actions.Children.Count > 0) stack.Children.Add(actions);
-        var border = (new Border
+        return (new Border
         {
             Content = stack, Padding = 10,
             StrokeThickness = current ? 2 : 1
         }).ThemeColor(Border.StrokeProperty, current ? ThemeKey.HighlightVioletText : ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, current ? ThemeKey.HighlightViolet : ThemeKey.CardBackground);
-        if (!current)
-        {
-            ToolTipProperties.SetText(border, "Not the current step");
-            var tap = new TapGestureRecognizer();
-            tap.Tapped += async (_, _) => await ShowMessageAsync("Workflow", "Not the current step");
-            border.GestureRecognizers.Add(tap);
-        }
-        return border;
     }
 
     private void BuildSettingsArea()
@@ -791,8 +638,7 @@ public class DevWorkflowView : ContentView
     private void BeginRun()
     {
         _run ??= new DevWorkflowRun { Username = Username, WorkflowId = _selected!.Id,
-            ProjectId = _selectedProject?.Id ?? 0, HostKey = _hostKey ?? _selected.DefaultHostKey,
-            HostRecordId = _hostRecordId ?? _selected.DefaultHostRecordId,
+            ProjectId = _selectedProject?.Id ?? 0, HostKey = _hostKey, HostRecordId = _hostRecordId,
             CurrentStepId = _steps.FirstOrDefault()?.Id ?? 0, Started = DateTime.UtcNow,
             StepsJson = JsonSerializer.Serialize(_steps) };
     }
@@ -816,21 +662,20 @@ public class DevWorkflowView : ContentView
         if (!string.IsNullOrWhiteSpace(step.OutputName)) _outputs[step.OutputName] = value;
     }
 
-    private async Task PersistAsync(Action<SQLite.SQLiteConnection>? apply = null)
+    private async Task PersistAsync()
     {
         foreach (var step in _steps) StateFor(step);
         _run!.StateJson = JsonSerializer.Serialize(_runStates);
         _run.OutputsJson = JsonSerializer.Serialize(_outputs);
-        await _service.SaveRunAsync(_run, apply);
+        await _service.SaveRunAsync(_run);
         BuildRunUI();
     }
 
-    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false, Action<SQLite.SQLiteConnection>? apply = null)
+    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false)
     {
         BeginRun();
         var target = rejected ? step.RejectedNext : step.ApprovedNext;
-        if (IsFinished(step) && target == "end") _run!.CurrentStepId = 0;
-        else if (IsFinished(step) && int.TryParse(target, out int number))
+        if (IsFinished(step) && int.TryParse(target, out int number))
         {
             if (number < 1 || number > _steps.Count) throw new InvalidOperationException("Transition target is outside this run.");
             var next = _steps[number - 1];
@@ -840,21 +685,17 @@ public class DevWorkflowView : ContentView
         else if (IsFinished(step) && _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)))
             _run!.CurrentStepId = _steps.Skip(step.SortOrder + 1).FirstOrDefault()?.Id ?? 0;
         else _run!.CurrentStepId = _steps.FirstOrDefault(x => !IsFinished(x))?.Id ?? 0;
-        if (_run!.CurrentStepId == 0 && _run.HostKey == "Website Builder") _run.Ended = DateTime.UtcNow;
-        await PersistAsync(apply);
-        if (_run.Ended != null) await RefreshAsync();
+        await PersistAsync();
     }
 
-    private async Task EvaluateAsync(DevWorkflowStep step, string? suppliedInput = null)
+    private async Task EvaluateAsync(DevWorkflowStep step)
     {
         bool paste = step.StepType == "Paste & Apply";
-        string? input = paste ? suppliedInput ?? await ShowMultilineInputAsync("Paste & Apply", "") : "";
+        string? input = paste ? await ShowMultilineInputAsync("Paste & Apply", "") : "";
         if (input == null) return;
         input = input.ReplaceLineEndings("\n");
         BeginRun();
         Dictionary<string,string> values;
-        Action<SQLite.SQLiteConnection>? apply = null;
-        bool alternate = false;
         if (paste && step.Parser == "marker block")
         {
             string begin = step.BeginMarker ?? "", end = step.EndMarker ?? "";
@@ -871,20 +712,17 @@ public class DevWorkflowView : ContentView
         {
             var handler = _service.Handlers[paste ? step.Parser! : step.StepType];
             foreach (string key in handler.RequiredInputs) ReadInput(key);
-            values = handler.Interactive == null ? await handler.Evaluate(_run!, _outputs, input)
-                : await handler.Interactive(PopupHostPage() ?? throw new InvalidOperationException("Workflow window unavailable."), _run!, _outputs);
+            values = await handler.Evaluate(_run!, _outputs, input);
             if (handler.ProducedOutputs.Any(k => !values.ContainsKey(k))) throw new InvalidOperationException("Handler omitted a required output.");
-            if (handler.ApplyApproved != null) apply = db => handler.ApplyApproved(db, _run!, values);
-            alternate = handler.UseAlternateNext?.Invoke(values) == true;
         }
-        bool approved = await ShowConfirmationAsync(step.Text, string.Join("\n\n", values.Select(x => $"{x.Key}\n{x.Value}")), "Approve");
+        bool approved = await ShowConfirmationAsync("Review result", string.Join("\n\n", values.Select(x => $"{x.Key}\n{x.Value}")), "Approve");
         if (!approved && (string.IsNullOrEmpty(step.RejectedNext) || !await ShowConfirmationAsync(
             "Reject result", $"Discard the result and go to step {step.RejectedNext}?", "Reject"))) return;
         if (approved) foreach (var value in values) _outputs[value.Key] = value.Value;
         var state = StateFor(step);
         state.Done = approved; state.Skipped = !approved;
         state.Message = approved ? "Approved" : "Rejected";
-        await AdvanceAsync(step, !approved || alternate, approved ? apply : null);
+        await AdvanceAsync(step, !approved);
     }
     private string ConstraintBlock() => string.Join(
         Environment.NewLine,
@@ -1106,13 +944,6 @@ public class DevWorkflowView : ContentView
         popup = ViewportPopup.Show(page, content, footer, header, maximumWidth: 680, maximumHeight: 700);
         name.Focus();
         return await result.Task;
-    }
-
-    private ModeThemedPage? _constraintHost;
-    public static Task EditProjectConstraintsAsync(ModeThemedPage host, DevWorkflowService service, DevWorkflowProject project)
-    {
-        var editor = new DevWorkflowView(() => project.Username, service) { _constraintHost = host };
-        return editor.ShowProjectConstraintsAsync(project);
     }
 
     private async Task ShowProjectConstraintsAsync(DevWorkflowProject project)
@@ -1492,7 +1323,7 @@ public class DevWorkflowView : ContentView
             maximumWidth: 820,
             maximumHeight: 760);
         await closed.Task;
-        if (_constraintHost == null) await RefreshAsync();
+        await RefreshAsync();
     }
 
     private async Task<HashSet<int>?> ShowCheckboxSelectionAsync(
@@ -1831,7 +1662,7 @@ public class DevWorkflowView : ContentView
         return Application.Current?.Windows.FirstOrDefault()?.Page;
     }
 
-    private ModeThemedPage? PopupHostPage() => _constraintHost ?? HostPage() as ModeThemedPage;
+    private ModeThemedPage? PopupHostPage() => HostPage() as ModeThemedPage;
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
     private static Button Button(string text, ThemeKey color) => (new Button(){ Text = text, FontSize = 12, CornerRadius = 6, HeightRequest = 36, Padding = new Thickness(10, 0) }).ThemeColor(VisualElement.BackgroundColorProperty, color).ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
     private static Button Small(string text, ThemeKey color = ThemeKey.NeutralDarkButton) => (new Button(){ Text = text, FontSize = 10, CornerRadius = 5, HeightRequest = 30, Padding = new Thickness(7, 0) }).ThemeColor(VisualElement.BackgroundColorProperty, color).ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);

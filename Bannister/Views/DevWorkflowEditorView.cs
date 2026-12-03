@@ -208,7 +208,7 @@ public class DevWorkflowEditorView : ContentView
             if (parser.IsVisible && ((parser.SelectedIndex == 0 && string.IsNullOrWhiteSpace(Value(output))) ||
                 (begin.IsVisible && string.IsNullOrWhiteSpace(Value(begin))))) return;
             foreach (var target in new[] { Value(yes), Value(no) })
-                if (!string.IsNullOrEmpty(target) && target != "end" && (!int.TryParse(target, out int n) || n < 1)) return;
+                if (!string.IsNullOrEmpty(target) && (!int.TryParse(target, out int n) || n < 1)) return;
             item.InputName = input.IsVisible ? Value(input) : null;
             item.OutputName = output.IsVisible ? Value(output) : null;
             item.Parser = parser.IsVisible ? parserNames[parser.SelectedIndex] : null;
