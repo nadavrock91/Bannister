@@ -179,6 +179,8 @@ public class DevWorkflowRun
     public DateTime Started { get; set; }
     public DateTime Updated { get; set; }
     public DateTime? Ended { get; set; }
+    public DateTime? ParkedAt { get; set; }
+    public string? ResumeRunId { get; set; }
     public string StepsJson { get; set; } = "[]";
     public string StateJson { get; set; } = "{}";
     public string OutputsJson { get; set; } = "{}";

@@ -181,11 +181,13 @@ public class WebsiteProjectService
     }
 
     internal async Task<DevWorkflowRun?> PrepareWebsiteRunAsync(WebsiteProject site, DevWorkflow workflow,
-        bool start, string? action = null)
+        bool start, string? action = null, bool parkActive = false)
     {
         EnsureWritable();
         var conn = await _db.GetConnectionAsync();
         DevWorkflowRun? run = null;
+        string? resumeRunId = null;
+        string hostRecordId = site.Id.ToString();
         await conn.RunInTransactionAsync(db =>
         {
             var stored = db.Get<WebsiteProject>(site.Id);
@@ -193,15 +195,21 @@ public class WebsiteProjectService
                 stored.DevProjectId.GetValueOrDefault() <= 0) throw new InvalidOperationException("Website link changed.");
             int projectId = stored.DevProjectId.Value;
             run = db.Table<DevWorkflowRun>().FirstOrDefault(r => r.Username == stored.Username &&
-                r.ProjectId == projectId && r.WorkflowId == workflow.Id && r.Ended == null);
+                r.ProjectId == projectId && r.WorkflowId == workflow.Id && r.Ended == null && r.ParkedAt == null);
             bool migrating = stored.WorkflowState != 0 && stored.MigratedWorkflowRunId == null;
             if (run != null)
             {
-                if (run.HostKey != "Website Builder" || run.HostRecordId != site.Id.ToString())
+                if (run.HostKey != "Website Builder" || run.HostRecordId != hostRecordId)
                     throw new InvalidOperationException("The active run belongs to a different host.");
                 if (migrating && !start)
                     throw new InvalidOperationException("Migration is pending. Open the active Dev Workflow run and finish or reset it first. The legacy work has been preserved.");
-                return;
+                if (!parkActive) return;
+                resumeRunId = run.Id;
+                run.ParkedAt = DateTime.UtcNow;
+                run.Updated = DateTime.UtcNow;
+                run.Revision++;
+                db.Update(run);
+                run = null;
             }
             if (!start && !migrating) return;
             var steps = db.Table<DevWorkflowStep>().Where(s => s.WorkflowId == workflow.Id && s.Username == site.Username)
@@ -236,9 +244,10 @@ public class WebsiteProjectService
             }
             else if (action != null) step = Find(action);
             run = new DevWorkflowRun { Username = stored.Username, WorkflowId = workflow.Id, ProjectId = projectId,
-                HostKey = "Website Builder", HostRecordId = site.Id.ToString(), CurrentStepId = step.Id,
+                HostKey = "Website Builder", HostRecordId = hostRecordId, CurrentStepId = step.Id,
                 Started = DateTime.UtcNow, Updated = DateTime.UtcNow, StepsJson = JsonSerializer.Serialize(steps),
-                OutputsJson = JsonSerializer.Serialize(outputs), CheckpointsJson = JsonSerializer.Serialize(checkpoints) };
+                OutputsJson = JsonSerializer.Serialize(outputs), CheckpointsJson = JsonSerializer.Serialize(checkpoints),
+                ResumeRunId = resumeRunId };
             db.Insert(run);
             if (migrating)
             {

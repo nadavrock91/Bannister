@@ -880,11 +880,36 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
                 if (site?.LinkedProject == null) return;
             }
             var workflow = await _projectService.GetOrCreateWebsiteTaskAsync(site);
-            await _projectService.PrepareWebsiteRunAsync(site, workflow, true, action);
+            bool autoRunPrompt = action != null;
+            bool parkActive = false;
+            var active = await _projectService.Dev.ActiveRunAsync(site.Username, workflow.Id, site.LinkedProject.Id);
+            if (active != null && action != null)
+            {
+                var activeSteps = System.Text.Json.JsonSerializer.Deserialize<List<DevWorkflowStep>>(active.StepsJson) ?? new();
+                var current = activeSteps.FirstOrDefault(step => step.Id == active.CurrentStepId);
+                string actionKey = "Website Builder/" + action;
+                bool alreadyAtShortcut = current?.StepType == actionKey || current?.Parser == actionKey;
+                if (!alreadyAtShortcut)
+                {
+                    string currentName = current?.Text ?? "the current step";
+                    int choice = await LinkChoiceAsync("A workflow is already in progress",
+                        LinkText($"The current run is waiting at {currentName}."),
+                        $"Continue current run at {currentName}", $"Start {action} now");
+                    if (choice == 0)
+                    {
+                        action = null;
+                        autoRunPrompt = false;
+                    }
+                    else parkActive = true;
+                }
+            }
+            await _projectService.PrepareWebsiteRunAsync(site, workflow, true, action, parkActive);
             var view = new DevWorkflowView(() => _auth.CurrentUsername, _projectService.Dev,
                 hostKey: "Website Builder", hostRecordId: site.Id.ToString());
             await view.ActivateAsync(workflow.Id, site.LinkedProject.Id);
             await Navigation.PushAsync(new ModeThemedPage { Title = site.Title + " - Dev Workflow", Content = view });
+            if (autoRunPrompt && action != null)
+                await view.RunPromptShortcutAsync(action);
         }
         catch (Exception ex) { await LinkChoiceAsync("Website task", LinkText(ex.Message), "Close"); }
     }

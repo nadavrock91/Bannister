@@ -45,7 +45,8 @@ public class DevWorkflowService
     {
         await InitAsync();
         return await (await _db.GetConnectionAsync()).Table<DevWorkflowRun>()
-            .Where(r => r.Username == user && r.WorkflowId == workflow && r.ProjectId == project && r.Ended == null)
+            .Where(r => r.Username == user && r.WorkflowId == workflow && r.ProjectId == project &&
+                        r.Ended == null && r.ParkedAt == null)
             .FirstOrDefaultAsync();
     }
 
@@ -55,12 +56,23 @@ public class DevWorkflowService
         await conn.RunInTransactionAsync(db =>
         {
             var saved = db.Find<DevWorkflowRun>(run.Id);
-            if (saved?.Ended != null || (saved?.Revision ?? 0) != run.Revision)
+            if (saved?.Ended != null || saved?.ParkedAt != null || (saved?.Revision ?? 0) != run.Revision)
                 throw new InvalidOperationException("This run changed in another window. Reload it to resume.");
             run.Updated = DateTime.UtcNow;
             apply?.Invoke(db);
             run.Revision++;
             if (saved == null) db.Insert(run); else db.Update(run);
+            if (run.Ended != null && !string.IsNullOrWhiteSpace(run.ResumeRunId))
+            {
+                var parked = db.Find<DevWorkflowRun>(run.ResumeRunId);
+                if (parked?.Ended == null && parked.ParkedAt != null)
+                {
+                    parked.ParkedAt = null;
+                    parked.Updated = DateTime.UtcNow;
+                    parked.Revision++;
+                    db.Update(parked);
+                }
+            }
         });
     }
 
@@ -69,7 +81,10 @@ public class DevWorkflowService
         if (_initialized) return;
         var conn = await _db.GetConnectionAsync();
         await conn.CreateTableAsync<DevWorkflowRun>();
-        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_one_active_run ON dev_workflow_runs(Username, WorkflowId, ProjectId) WHERE Ended IS NULL");
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN ParkedAt TEXT"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN ResumeRunId TEXT"); } catch { }
+        await conn.ExecuteAsync("DROP INDEX IF EXISTS dev_one_active_run");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_one_active_run ON dev_workflow_runs(Username, WorkflowId, ProjectId) WHERE Ended IS NULL AND ParkedAt IS NULL");
         await conn.CreateTableAsync<DevWorkflow>();
         await conn.CreateTableAsync<DevWorkflowStep>();
         await conn.CreateTableAsync<DevProgrammingConstraint>();
