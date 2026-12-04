@@ -33,6 +33,8 @@ public class DevWorkflowStep
     public string? ApprovedNext { get; set; }
     public string? RejectedNext { get; set; }
     public bool AppendConstraints { get; set; }
+    public int? PickCount { get; set; } = 5;
+    public string IncludedGroups { get; set; } = "";
 }
 
 [Table("dev_programming_constraints")]

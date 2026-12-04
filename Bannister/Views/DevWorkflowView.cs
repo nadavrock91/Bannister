@@ -37,6 +37,7 @@ public class DevWorkflowView : ContentView
     private Dictionary<string,string> _outputs = new();
     private Dictionary<int, StepChecklistState> _runStates = new();
     private readonly Dictionary<int, List<string>> _missingVariablesByStep = new();
+    private readonly Dictionary<int, List<string>> _missingOutputsByStep = new();
 
     private sealed class StepChecklistState
     {
@@ -122,17 +123,22 @@ public class DevWorkflowView : ContentView
     public async Task ActivateAsync(DevWorkflowSelection? initialSelection)
     {
         await _service.InitAsync();
-        await _service.EnsureSeedsAsync(Username);
+        var seedResults = await _service.EnsureSeedsAsync(Username);
+        if (seedResults.Count > 0)
+            _migrationNotice = string.Join(Environment.NewLine, seedResults.Select(x => x.Message));
         var migration = await _service.EnsureConstraintModelMigrationAsync(Username);
         if (migration.Performed)
         {
-            _migrationNotice =
+            string notice =
                 $"Project constraints converted: {migration.GlobalLinkCount} global link(s) and " +
                 $"{migration.ProjectOnlyCount} project-only constraint(s) across " +
                 $"{migration.ProjectCount} project(s)." +
                 (string.IsNullOrWhiteSpace(migration.ReportText)
                     ? ""
                     : Environment.NewLine + migration.ReportText);
+            _migrationNotice = string.IsNullOrWhiteSpace(_migrationNotice)
+                ? notice
+                : _migrationNotice + Environment.NewLine + notice;
         }
         var promptMigration = await _service.EnsureProjectPromptMigrationAsync(Username);
         if (promptMigration.Performed)
@@ -340,7 +346,7 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy");
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Pick items");
         checkBox.IsEnabled = !extended;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
@@ -405,6 +411,14 @@ public class DevWorkflowView : ContentView
         {
             var copy = Small("Copy", ThemeKey.ButtonPrimaryBackground); copy.Clicked += async (_, _) => await GuardRunAsync(() => CopyAndCompleteAsync(step)); actions.Children.Add(copy);
         }
+        if (step.StepType == "Paste list" && !state.Done && !state.Skipped)
+        {
+            var pasteList = Small("Paste list", ThemeKey.ButtonPrimaryBackground);
+            pasteList.Clicked += async (_, _) => await GuardRunAsync(() => RunPasteListAsync(step));
+            actions.Children.Add(pasteList);
+        }
+        if (step.StepType == "Pick items" && !state.Done && !state.Skipped)
+            stack.Children.Add(BuildPickItemsControls(step));
         if (step.StepType == "Check" && !state.Done && !state.Skipped && !string.IsNullOrWhiteSpace(state.Message))
         {
             if (state.Behind) { var pull = Small("Pull", ThemeKey.ButtonPrimaryBackground); pull.Clicked += async (_, _) => await GuardRunAsync(() => PullAndRecheckAsync(step)); actions.Children.Add(pull); }
@@ -414,6 +428,9 @@ public class DevWorkflowView : ContentView
         if (_missingVariablesByStep.TryGetValue(step.Id, out var missingVariables) &&
             missingVariables.Count > 0)
             stack.Children.Add(BuildMissingVariables(step, missingVariables));
+        if (_missingOutputsByStep.TryGetValue(step.Id, out var missingOutputs) &&
+            missingOutputs.Count > 0)
+            stack.Children.Add(BuildMissingOutputs(missingOutputs));
         return (new Border
         {
             Content = stack, Padding = 10,
@@ -421,15 +438,25 @@ public class DevWorkflowView : ContentView
         }).ThemeColor(Border.StrokeProperty, current ? ThemeKey.HighlightVioletText : ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, current ? ThemeKey.HighlightViolet : ThemeKey.CardBackground);
     }
 
-    private bool HandleMissingVariables(
-        DevWorkflowStep step, IReadOnlyList<string> missingVariables)
+    private bool HandleMissingReferences(
+        DevWorkflowStep step, IReadOnlyList<string> missingVariables,
+        IReadOnlyList<string> missingOutputs)
     {
-        if (missingVariables.Count == 0) return true;
-        _missingVariablesByStep[step.Id] = missingVariables
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (missingVariables.Count == 0 && missingOutputs.Count == 0) return true;
+        if (missingVariables.Count > 0)
+            _missingVariablesByStep[step.Id] = missingVariables
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (missingOutputs.Count > 0)
+            _missingOutputsByStep[step.Id] = missingOutputs
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var state = StateFor(step);
         string projectName = _selectedProject?.Name ?? "no selected project";
-        state.Message = $"Missing {string.Join(", ", missingVariables)} for {projectName}";
+        var messages = new List<string>();
+        if (missingVariables.Count > 0)
+            messages.Add($"Missing variable(s) {string.Join(", ", missingVariables)} for {projectName}");
+        if (missingOutputs.Count > 0)
+            messages.Add($"Missing saved output(s): {string.Join(", ", missingOutputs)}");
+        state.Message = string.Join(". ", messages);
         BuildRunUI();
         return false;
     }
@@ -474,6 +501,127 @@ public class DevWorkflowView : ContentView
             BuildRunUI();
         });
         stack.Children.Add(save);
+        return stack;
+    }
+
+    private static View BuildMissingOutputs(IReadOnlyList<string> names) =>
+        (new Label
+        {
+            Text = $"Run the earlier step that produces {string.Join(", ", names.Select(x => $"{{output.{x}}}"))}, then run this step again.",
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText2,
+            classifyPageText: true);
+
+    private async Task RunPasteListAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        if (string.IsNullOrWhiteSpace(step.OutputName))
+        {
+            state.Message = "This step needs an output name. Edit the workflow to add one.";
+            BuildRunUI();
+            return;
+        }
+        string? input = await ShowMultilineInputAsync(
+            "Paste list", state.LastInput, "Paste a JSON list or a ```json code block");
+        if (input == null) return;
+        input = input.ReplaceLineEndings("\n");
+        state.LastInput = input;
+        try
+        {
+            var parsed = DevWorkflowService.ParseList(input);
+            _outputs[step.OutputName] = parsed.Json;
+            state.Done = true;
+            state.Skipped = false;
+            string counts = parsed.GroupCounts.Count == 0
+                ? "no groups"
+                : string.Join(", ", parsed.GroupCounts.Select(x => $"{x.Key}: {x.Value}"));
+            state.Message = $"Saved {parsed.Items.Count} item(s) to {step.OutputName} ({counts}).";
+            await AdvanceAsync(step);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            state.Done = false;
+            state.Message = "Invalid list: " + ex.Message;
+            BuildRunUI();
+        }
+    }
+
+    private View BuildPickItemsControls(DevWorkflowStep step)
+    {
+        var stack = new VerticalStackLayout { Spacing = 6 };
+        var count = ThemedEntry("Count");
+        count.Text = Math.Max(1, step.PickCount ?? 5).ToString();
+        count.Keyboard = Keyboard.Numeric;
+        var pick = Small("Pick", ThemeKey.ButtonPrimaryBackground);
+        pick.Clicked += async (_, _) => await GuardRunAsync(async () =>
+        {
+            if (string.IsNullOrWhiteSpace(step.InputName))
+            {
+                StateFor(step).Message = "This step needs a source output name.";
+                BuildRunUI();
+                return;
+            }
+            if (!_outputs.TryGetValue(step.InputName, out string? source) ||
+                string.IsNullOrWhiteSpace(source))
+            {
+                HandleMissingReferences(step, Array.Empty<string>(), [step.InputName]);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(step.OutputName))
+            {
+                StateFor(step).Message = "This step needs a result output name.";
+                BuildRunUI();
+                return;
+            }
+            if (!int.TryParse((count.Text ?? "").ReplaceLineEndings("\n").Trim(), out int requested) ||
+                requested < 1)
+            {
+                StateFor(step).Message = "Count must be a whole number greater than zero.";
+                BuildRunUI();
+                return;
+            }
+            string historyKey = "__picked_list_" + step.InputName.ToLowerInvariant();
+            _outputs.TryGetValue(historyKey, out string? history);
+            var groups = (step.IncludedGroups ?? "").ReplaceLineEndings("\n")
+                .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            try
+            {
+                var result = DevWorkflowService.PickListItems(source, history, requested, groups);
+                if (result.PickedCount == 0)
+                {
+                    StateFor(step).Message = "No unpicked items remain in the included groups.";
+                    BuildRunUI();
+                    return;
+                }
+                _outputs[historyKey] = result.PickedIndexesJson;
+                _outputs[step.OutputName] = result.Text;
+                _missingOutputsByStep.Remove(step.Id);
+                var state = StateFor(step);
+                state.Done = true;
+                state.Skipped = false;
+                string shortage = result.PickedCount < requested
+                    ? $" Requested {requested}, but only {result.PickedCount} remained."
+                    : "";
+                string breakdown = string.Join(", ", result.GroupCounts.Select(x => $"{x.Key}: {x.Value}"));
+                state.Message = $"Picked {result.PickedCount} item(s).{shortage}" +
+                    (breakdown.Length > 0 ? $" ({breakdown})" : "") + "\n\n" + result.Text;
+                await AdvanceAsync(step);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                StateFor(step).Message = "Could not pick items: " + ex.Message;
+                BuildRunUI();
+            }
+        });
+        stack.Children.Add((new Label
+        {
+            Text = "Count",
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { count, pick } });
         return stack;
     }
 
@@ -819,12 +967,14 @@ public class DevWorkflowView : ContentView
             value = ConstraintBlock();
         else
         {
-            var expansion = await _service.ExpandProjectTemplateAsync(Username, step.Text, _selectedProject);
-            if (!HandleMissingVariables(step, expansion.MissingVariables)) return;
+            var expansion = await _service.ExpandProjectTemplateAsync(
+                Username, step.Text, _selectedProject, _outputs);
+            if (!HandleMissingReferences(step, expansion.MissingVariables, expansion.MissingOutputs)) return;
             value = expansion.Text;
         }
         await Clipboard.SetTextAsync(value);
         _missingVariablesByStep.Remove(step.Id);
+        _missingOutputsByStep.Remove(step.Id);
         SaveOutput(step, value);
         var state = StateFor(step); state.Done = true; state.Skipped = false; state.Message = "Copied";
         await AdvanceAsync(step);
@@ -853,14 +1003,18 @@ public class DevWorkflowView : ContentView
     {
         var state = StateFor(step);
         var prefixExpansion = await _service.ExpandProjectTemplateAsync(
-            Username, step.WrapPrefix, _selectedProject);
+            Username, step.WrapPrefix, _selectedProject, _outputs);
         var suffixExpansion = await _service.ExpandProjectTemplateAsync(
-            Username, step.WrapSuffix, _selectedProject);
+            Username, step.WrapSuffix, _selectedProject, _outputs);
         var missing = prefixExpansion.MissingVariables
             .Concat(suffixExpansion.MissingVariables)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (!HandleMissingVariables(step, missing)) return;
+        var missingOutputs = prefixExpansion.MissingOutputs
+            .Concat(suffixExpansion.MissingOutputs)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (!HandleMissingReferences(step, missing, missingOutputs)) return;
         string prefix = prefixExpansion.Text;
         string suffix = suffixExpansion.Text;
         string? input = string.IsNullOrEmpty(step.InputName)
@@ -876,6 +1030,7 @@ public class DevWorkflowView : ContentView
         string result = string.Join(Environment.NewLine + Environment.NewLine, parts);
         await Clipboard.SetTextAsync(result);
         _missingVariablesByStep.Remove(step.Id);
+        _missingOutputsByStep.Remove(step.Id);
         SaveOutput(step, result);
         state.LastInput = input;
         state.Done = true;
@@ -884,14 +1039,15 @@ public class DevWorkflowView : ContentView
         await AdvanceAsync(step);
     }
 
-    private async Task<string?> ShowMultilineInputAsync(string title, string initialValue)
+    private async Task<string?> ShowMultilineInputAsync(
+        string title, string initialValue, string placeholder = "Paste your task")
     {
         var page = PopupHostPage();
         if (page == null) return null;
         var result = new TaskCompletionSource<string?>();
         var editor = (new Editor
         {
-            Placeholder = "Paste your task",
+            Placeholder = placeholder,
             Text = initialValue,
             MinimumHeightRequest = 260,
             AutoSize = EditorAutoSizeOption.TextChanges
@@ -963,7 +1119,14 @@ public class DevWorkflowView : ContentView
             StepName = step.Text.Length > 0 ? step.Text : "Git up to date"
         });
 
-    private void ResetRunState() { _run = null; _runStates.Clear(); _outputs.Clear(); _missingVariablesByStep.Clear(); }
+    private void ResetRunState()
+    {
+        _run = null;
+        _runStates.Clear();
+        _outputs.Clear();
+        _missingVariablesByStep.Clear();
+        _missingOutputsByStep.Clear();
+    }
 
     private void BeginRun()
     {
@@ -1334,7 +1497,7 @@ public class DevWorkflowView : ContentView
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 (new Label
                 {
-                    Text = "Copy and Wrap & Copy placeholders: {project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}",
+                    Text = "Copy and Wrap & Copy placeholders: {project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name}",
                     FontSize = 11,
                     LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),

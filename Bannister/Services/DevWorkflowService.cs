@@ -43,8 +43,31 @@ public sealed record DevWorkflowSeedDefinition(
     string Key,
     string WorkflowName,
     IReadOnlyList<DevWorkflowVariableSeed> Variables,
-    IReadOnlyList<DevWorkflowStep> Steps);
-public sealed record DevTemplateExpansionResult(string Text, IReadOnlyList<string> MissingVariables);
+    IReadOnlyList<DevWorkflowStep> Steps,
+    string? PreviousKey = null,
+    IReadOnlyList<DevWorkflowStep>? PreviousSteps = null);
+public sealed record DevTemplateExpansionResult(
+    string Text,
+    IReadOnlyList<string> MissingVariables,
+    IReadOnlyList<string> MissingOutputs);
+public sealed record DevWorkflowSeedResult(string Key, string Message);
+public sealed record DevWorkflowListValue(string? Text, IReadOnlyList<string>? Items);
+public sealed record DevWorkflowListItem(
+    int SourceIndex,
+    string Title,
+    string Group,
+    IReadOnlyDictionary<string, DevWorkflowListValue> Fields);
+public sealed record DevWorkflowListParseResult(
+    string Json,
+    IReadOnlyList<DevWorkflowListItem> Items,
+    IReadOnlyDictionary<string, int> GroupCounts);
+public sealed record DevWorkflowPickResult(
+    string Text,
+    string PickedIndexesJson,
+    int RequestedCount,
+    int PickedCount,
+    int RemainingBeforePick,
+    IReadOnlyDictionary<string, int> GroupCounts);
 
 public class DevWorkflowService
 {
@@ -125,6 +148,8 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN WrapSuffix TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN Title TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickCount INTEGER NOT NULL DEFAULT 5"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN IncludedGroups TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -133,18 +158,22 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_global_programming_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_project_only_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET AppendConstraints = 0 WHERE AppendConstraints IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickCount = 5 WHERE PickCount IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET IncludedGroups = '' WHERE IncludedGroups IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
         _initialized = true;
     }
 
-    public async Task EnsureSeedsAsync(string username)
+    public async Task<IReadOnlyList<DevWorkflowSeedResult>> EnsureSeedsAsync(string username)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        var results = new List<DevWorkflowSeedResult>();
         foreach (var seed in _seeds)
         {
             string seedKey = seed.Key;
+            string message = "";
             await conn.RunInTransactionAsync(db =>
             {
                 var marker = db.Table<DevWorkflowSeedMarker>()
@@ -172,36 +201,50 @@ public class DevWorkflowService
                 }
 
                 var workflows = db.Table<DevWorkflow>().Where(x => x.Username == username).ToList();
-                var workflow = new DevWorkflow
+                DevWorkflow? workflow = null;
+                if (!string.IsNullOrWhiteSpace(seed.PreviousKey) && seed.PreviousSteps != null)
                 {
-                    Username = username,
-                    Name = seed.WorkflowName,
-                    SortOrder = workflows.Count == 0 ? 0 : workflows.Max(x => x.SortOrder) + 1
-                };
-                db.Insert(workflow);
-                foreach (var source in seed.Steps.OrderBy(x => x.SortOrder))
+                    string previousKey = seed.PreviousKey;
+                    bool previousSeeded = db.Table<DevWorkflowSeedMarker>()
+                        .FirstOrDefault(x => x.Username == username && x.SeedKey == previousKey) != null;
+                    if (previousSeeded)
+                    {
+                        var allSteps = db.Table<DevWorkflowStep>()
+                            .Where(x => x.Username == username).ToList();
+                        workflow = workflows.FirstOrDefault(candidate =>
+                        {
+                            var candidateSteps = allSteps.Where(x => x.WorkflowId == candidate.Id)
+                                .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToList();
+                            return StepsMatchSeed(candidateSteps, seed.PreviousSteps);
+                        });
+                        if (workflow == null)
+                            message = $"{seed.WorkflowName} was changed or deleted, so its seeded steps were left alone.";
+                    }
+                }
+
+                if (workflow == null && string.IsNullOrEmpty(message))
                 {
-                    db.Insert(new DevWorkflowStep
+                    workflow = new DevWorkflow
                     {
                         Username = username,
-                        WorkflowId = workflow.Id,
-                        SortOrder = source.SortOrder,
-                        StepType = source.StepType,
-                        Title = source.Title,
-                        Text = source.Text,
-                        UseAllConstraints = source.UseAllConstraints,
-                        CheckKind = source.CheckKind,
-                        WrapPrefix = source.WrapPrefix,
-                        WrapSuffix = source.WrapSuffix,
-                        InputName = source.InputName,
-                        OutputName = source.OutputName,
-                        Parser = source.Parser,
-                        BeginMarker = source.BeginMarker,
-                        EndMarker = source.EndMarker,
-                        ApprovedNext = source.ApprovedNext,
-                        RejectedNext = source.RejectedNext,
-                        AppendConstraints = source.AppendConstraints
-                    });
+                        Name = seed.WorkflowName,
+                        SortOrder = workflows.Count == 0 ? 0 : workflows.Max(x => x.SortOrder) + 1
+                    };
+                    db.Insert(workflow);
+                    message = $"Created {seed.WorkflowName}.";
+                }
+
+                if (workflow != null)
+                {
+                    int workflowId = workflow.Id;
+                    foreach (var oldStep in db.Table<DevWorkflowStep>()
+                                 .Where(x => x.Username == username && x.WorkflowId == workflowId).ToList())
+                        db.Delete(oldStep);
+                    foreach (var source in seed.Steps.OrderBy(x => x.SortOrder))
+                        db.Insert(CloneSeedStep(source, username, workflowId));
+                    if (!string.IsNullOrWhiteSpace(seed.PreviousKey) &&
+                        message.Length == 0)
+                        message = $"Updated {workflow.Name} because its steps still matched the previous seed.";
                 }
                 db.Insert(new DevWorkflowSeedMarker
                 {
@@ -210,7 +253,58 @@ public class DevWorkflowService
                     CreatedAt = DateTime.UtcNow
                 });
             });
+            if (message.Length > 0) results.Add(new(seedKey, message));
         }
+        return results;
+    }
+
+    private static DevWorkflowStep CloneSeedStep(
+        DevWorkflowStep source, string username, int workflowId) => new()
+    {
+        Username = username,
+        WorkflowId = workflowId,
+        SortOrder = source.SortOrder,
+        StepType = source.StepType,
+        Title = source.Title,
+        Text = source.Text,
+        UseAllConstraints = source.UseAllConstraints,
+        CheckKind = source.CheckKind,
+        WrapPrefix = source.WrapPrefix,
+        WrapSuffix = source.WrapSuffix,
+        InputName = source.InputName,
+        OutputName = source.OutputName,
+        Parser = source.Parser,
+        BeginMarker = source.BeginMarker,
+        EndMarker = source.EndMarker,
+        ApprovedNext = source.ApprovedNext,
+        RejectedNext = source.RejectedNext,
+        AppendConstraints = source.AppendConstraints,
+        PickCount = source.PickCount,
+        IncludedGroups = source.IncludedGroups
+    };
+
+    private static bool StepsMatchSeed(
+        IReadOnlyList<DevWorkflowStep> actual, IReadOnlyList<DevWorkflowStep> expected)
+    {
+        var orderedExpected = expected.OrderBy(x => x.SortOrder).ToList();
+        if (actual.Count != orderedExpected.Count) return false;
+        for (int i = 0; i < actual.Count; i++)
+        {
+            var left = actual[i];
+            var right = orderedExpected[i];
+            if (left.SortOrder != right.SortOrder || left.StepType != right.StepType ||
+                left.Title != right.Title || left.Text != right.Text ||
+                left.UseAllConstraints != right.UseAllConstraints || left.CheckKind != right.CheckKind ||
+                left.WrapPrefix != right.WrapPrefix || left.WrapSuffix != right.WrapSuffix ||
+                left.InputName != right.InputName || left.OutputName != right.OutputName ||
+                left.Parser != right.Parser || left.BeginMarker != right.BeginMarker ||
+                left.EndMarker != right.EndMarker || left.ApprovedNext != right.ApprovedNext ||
+                left.RejectedNext != right.RejectedNext || left.AppendConstraints != right.AppendConstraints ||
+                (left.PickCount ?? 5) != (right.PickCount ?? 5) ||
+                left.IncludedGroups != right.IncludedGroups)
+                return false;
+        }
+        return true;
     }
 
     public async Task<DevProjectPromptMigrationResult> EnsureProjectPromptMigrationAsync(string username)
@@ -376,7 +470,8 @@ public class DevWorkflowService
     }
 
     public async Task<DevTemplateExpansionResult> ExpandProjectTemplateAsync(
-        string username, string? template, DevWorkflowProject? project)
+        string username, string? template, DevWorkflowProject? project,
+        IReadOnlyDictionary<string, string>? outputs = null)
     {
         string expanded = (template ?? "").ReplaceLineEndings("\n");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectNamePlaceholder, project?.Name ?? "");
@@ -418,7 +513,203 @@ public class DevWorkflowService
                 expanded = expanded.Replace($"{{var.{name}}}", value, StringComparison.OrdinalIgnoreCase);
             }
         }
-        return new(expanded.Trim(), missing);
+        var missingOutputs = new List<string>();
+        var requestedOutputs = Regex.Matches(expanded, @"\{output\.([A-Za-z0-9_]+)\}", RegexOptions.IgnoreCase)
+            .Select(match => match.Groups[1].Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (string name in requestedOutputs)
+        {
+            var pair = outputs?.FirstOrDefault(x =>
+                string.Equals(x.Key, name, StringComparison.OrdinalIgnoreCase));
+            string value = pair?.Value ?? "";
+            if (value.Length == 0)
+            {
+                missingOutputs.Add(name);
+                continue;
+            }
+            expanded = expanded.Replace($"{{output.{name}}}", value, StringComparison.OrdinalIgnoreCase);
+        }
+        return new(expanded.Trim(), missing, missingOutputs);
+    }
+
+    public static DevWorkflowListParseResult ParseList(string input)
+    {
+        string normalized = (input ?? "").ReplaceLineEndings("\n").Trim();
+        var fenced = Regex.Match(normalized,
+            @"```json\s*(?<json>[\s\S]*?)```", RegexOptions.IgnoreCase);
+        string json = fenced.Success ? fenced.Groups["json"].Value.Trim() : normalized;
+        if (json.Length == 0) throw new InvalidOperationException("Paste a JSON list first.");
+
+        using var document = JsonDocument.Parse(json);
+        JsonElement array;
+        if (document.RootElement.ValueKind == JsonValueKind.Array)
+            array = document.RootElement;
+        else if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                 TryGetJsonProperty(document.RootElement, "items", out var itemsProperty) &&
+                 itemsProperty.ValueKind == JsonValueKind.Array)
+            array = itemsProperty;
+        else
+            throw new InvalidOperationException("Expected a bare JSON array or an object containing an items array.");
+
+        var items = new List<DevWorkflowListItem>();
+        int sourceIndex = 0;
+        foreach (var element in array.EnumerateArray())
+        {
+            sourceIndex++;
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException($"Item {sourceIndex} must be a JSON object.");
+            if (!TryGetJsonProperty(element, "title", out var titleProperty) ||
+                titleProperty.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(titleProperty.GetString()))
+                throw new InvalidOperationException($"Item {sourceIndex} needs a non-empty title.");
+            string group = "";
+            if (TryGetJsonProperty(element, "group", out var groupProperty))
+            {
+                if (groupProperty.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException($"Item {sourceIndex} group must be a string.");
+                group = groupProperty.GetString()?.Trim() ?? "";
+            }
+            var fields = new Dictionary<string, DevWorkflowListValue>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in element.EnumerateObject())
+            {
+                if (property.Name.Equals("title", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("group", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (property.Value.ValueKind == JsonValueKind.String)
+                    fields[property.Name] = new(property.Value.GetString() ?? "", null);
+                else if (property.Value.ValueKind == JsonValueKind.Array)
+                {
+                    var values = new List<string>();
+                    foreach (var value in property.Value.EnumerateArray())
+                    {
+                        if (value.ValueKind != JsonValueKind.String)
+                            throw new InvalidOperationException(
+                                $"Item {sourceIndex} field '{property.Name}' must contain only strings.");
+                        values.Add(value.GetString() ?? "");
+                    }
+                    fields[property.Name] = new(null, values);
+                }
+                else
+                    throw new InvalidOperationException(
+                        $"Item {sourceIndex} field '{property.Name}' must be a string or an array of strings.");
+            }
+            items.Add(new(sourceIndex, titleProperty.GetString()!.Trim(), group, fields));
+        }
+        var counts = items.GroupBy(x => string.IsNullOrWhiteSpace(x.Group) ? "(no group)" : x.Group,
+                StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
+        return new(JsonSerializer.Serialize(items), items, counts);
+    }
+
+    public static DevWorkflowPickResult PickListItems(
+        string sourceJson, string? pickedIndexesJson, int requestedCount,
+        IReadOnlyList<string> includedGroups)
+    {
+        var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(sourceJson) ??
+            throw new InvalidOperationException("The source output is not a saved list.");
+        var alreadyPicked = string.IsNullOrWhiteSpace(pickedIndexesJson)
+            ? new HashSet<int>()
+            : (JsonSerializer.Deserialize<List<int>>(pickedIndexesJson) ?? new()).ToHashSet();
+        var allowedGroups = includedGroups.Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim()).ToList();
+        var candidates = items.Where(item => !alreadyPicked.Contains(item.SourceIndex) &&
+            (allowedGroups.Count == 0 || allowedGroups.Contains(item.Group,
+                StringComparer.OrdinalIgnoreCase))).ToList();
+        int target = Math.Min(Math.Max(1, requestedCount), candidates.Count);
+        var picks = new List<DevWorkflowListItem>();
+        var groupOrder = allowedGroups.Count > 0
+            ? allowedGroups
+            : candidates.Select(x => x.Group).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        foreach (string group in groupOrder)
+        {
+            if (picks.Count >= target) break;
+            var groupCandidates = candidates.Where(x =>
+                    string.Equals(x.Group, group, StringComparison.OrdinalIgnoreCase) &&
+                    !picks.Contains(x))
+                .OrderBy(_ => Random.Shared.Next()).ToList();
+            if (groupCandidates.Count > 0) picks.Add(groupCandidates[0]);
+        }
+        foreach (var item in candidates.Where(x => !picks.Contains(x))
+                     .OrderBy(_ => Random.Shared.Next()))
+        {
+            if (picks.Count >= target) break;
+            picks.Add(item);
+        }
+        picks = picks.OrderBy(_ => Random.Shared.Next()).ToList();
+        foreach (var item in picks) alreadyPicked.Add(item.SourceIndex);
+        string text = string.Join("\n\n", picks.Select(FormatPickedItem));
+        var counts = picks.GroupBy(x => string.IsNullOrWhiteSpace(x.Group) ? "(no group)" : x.Group,
+                StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
+        return new(text, JsonSerializer.Serialize(alreadyPicked.OrderBy(x => x)),
+            requestedCount, picks.Count, candidates.Count, counts);
+    }
+
+    private static string FormatPickedItem(DevWorkflowListItem item)
+    {
+        var body = new System.Text.StringBuilder(item.Title);
+        if (item.Fields.TryGetValue("steps", out var steps))
+        {
+            var values = steps.Items?.Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ??
+                (string.IsNullOrWhiteSpace(steps.Text)
+                    ? new List<string>()
+                    : new List<string> { steps.Text! });
+            if (values.Count > 0)
+            {
+                body.AppendLine();
+                body.AppendLine();
+                body.Append("Steps to reproduce: ");
+                body.Append(values[0]);
+                foreach (string value in values.Skip(1)) body.Append("\n  - " + value);
+            }
+        }
+        if (item.Fields.TryGetValue("detail", out var detail) &&
+            !string.IsNullOrWhiteSpace(detail.Text))
+        {
+            body.AppendLine();
+            body.AppendLine();
+            body.Append(detail.Text);
+        }
+        if (item.Fields.TryGetValue("url", out var url) &&
+            !string.IsNullOrWhiteSpace(url.Text))
+        {
+            body.AppendLine();
+            body.Append("URL: ");
+            body.Append(url.Text);
+        }
+        foreach (var field in item.Fields.Where(x =>
+                     !x.Key.Equals("steps", StringComparison.OrdinalIgnoreCase) &&
+                     !x.Key.Equals("detail", StringComparison.OrdinalIgnoreCase) &&
+                     !x.Key.Equals("url", StringComparison.OrdinalIgnoreCase)))
+        {
+            string value = field.Value.Items != null
+                ? string.Join(" | ", field.Value.Items)
+                : field.Value.Text ?? "";
+            if (value.Length > 0)
+            {
+                body.AppendLine();
+                body.AppendLine();
+                body.Append(field.Key + ": " + value);
+            }
+        }
+        string groupPrefix = string.IsNullOrWhiteSpace(item.Group)
+            ? ""
+            : $"[{item.Group.ToUpperInvariant()}] ";
+        return groupPrefix + body.ToString().Trim();
+    }
+
+    private static bool TryGetJsonProperty(
+        JsonElement element, string name, out JsonElement value)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            value = property.Value;
+            return true;
+        }
+        value = default;
+        return false;
     }
 
     private static string ReplaceProjectPlaceholder(string text, string placeholder, string value)

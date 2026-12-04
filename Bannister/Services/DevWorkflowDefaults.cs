@@ -4,32 +4,110 @@ namespace Bannister.Services;
 
 public static class DevWorkflowDefaults
 {
+    private static readonly IReadOnlyList<DevWorkflowStep> OriginalWebsiteSteps =
+    [
+        new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" },
+        new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = OriginalWebsiteQaTemplate }
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStep> WebsiteSteps =
+    [
+        new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" },
+        new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = WebsiteQaTemplate },
+        new DevWorkflowStep { SortOrder = 2, StepType = "Paste list", Title = "Paste QA report", OutputName = "qa_items" },
+        new DevWorkflowStep
+        {
+            SortOrder = 3, StepType = "Pick items", Title = "Pick 5 from QA report",
+            InputName = "qa_items", OutputName = "picked", PickCount = 5,
+            IncludedGroups = "Missing\nBroken\nRough"
+        },
+        new DevWorkflowStep { SortOrder = 4, StepType = "Copy", Title = "Copy picked QA prompt", Text = WebsiteArcPrompt },
+        new DevWorkflowStep
+        {
+            SortOrder = 5, StepType = "Pick items", Title = "Pick random batch from QA",
+            InputName = "qa_items", OutputName = "picked", PickCount = 5,
+            IncludedGroups = "Missing\nBroken\nRough"
+        },
+        new DevWorkflowStep { SortOrder = 6, StepType = "Copy", Title = "Copy Batch Prompt", Text = WebsiteArcPrompt }
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         new DevWorkflowSeedDefinition(
-            "website-builder-flow-v1",
-            "Website builder flow",
+            "website-builder-flow-v2", "Website builder flow",
             [new DevWorkflowVariableSeed("site_url", "The website address to test")],
-            [
-                new DevWorkflowStep
-                {
-                    SortOrder = 0,
-                    StepType = "Check",
-                    Title = "Check git is up to date",
-                    CheckKind = "GitUpToDate",
-                    Text = "Check git is up to date"
-                },
-                new DevWorkflowStep
-                {
-                    SortOrder = 1,
-                    StepType = "Copy",
-                    Title = "Copy QA template",
-                    Text = WebsiteQaTemplate
-                }
-            ])
+            WebsiteSteps,
+            PreviousKey: "website-builder-flow-v1",
+            PreviousSteps: OriginalWebsiteSteps)
     ];
 
     private const string WebsiteQaTemplate = """
+SITE TO TEST: {var.site_url}
+
+I need a QA report of the current state of the website.
+
+Test the site thoroughly. Report findings in a specific JSON format that my tool parses.
+
+=== REPORT FORMAT ===
+
+Output ONLY a single JSON code block. No preamble, no closing remarks, no commentary outside the code block.
+
+```json
+{
+  "capturedAt": "<ISO 8601 UTC timestamp>",
+  "items": [
+    { "group": "Working", "title": "One-line summary of what works." },
+    { "group": "Broken", "title": "One-line summary of what's broken", "steps": ["Step 1", "Step 2", "Step 3"], "detail": "Impact and context.", "url": "https://the-url-where-issue-lives.com" },
+    { "group": "Rough", "title": "...", "detail": "...", "url": "..." },
+    { "group": "Missing", "title": "No user accounts" }
+  ]
+}
+```
+
+=== RULES ===
+
+- group is one of: Working, Broken, Rough, Missing.
+- Working items: title only.
+- Broken items: title, steps, detail and url are all required.
+- Rough items: title, detail and url are required. steps optional.
+- Missing items: title required. steps, detail and url optional.
+- steps is an array of short strings, one per step.
+- Must be valid JSON: escape double quotes inside strings as \", no line breaks inside strings, no trailing commas, no comments.
+- Include ALL findings. Do not summarize or omit.
+
+Output ONLY the JSON code block.
+
+{project.constraints}
+""";
+
+    private const string WebsiteArcPrompt = """
+You're planning the next arc of work for a website project as a single combined Codex prompt. Below are 5 items picked at random from the latest QA report, spanning BROKEN, ROUGH, and MISSING categories. Bundle them into ONE Codex prompt that describes all 5 tasks' worth of changes as a coherent arc.
+
+Plan the arc so each piece of work builds on the previous where possible. Order the changes so they compound sensibly. Be specific about file paths, function names, and expected behavior for every piece of the arc.
+
+MISSING items must always make progress — never fully defer a MISSING item. If a MISSING item is too large for a single arc, break it into a tractable first step: define the data model, create the UI skeleton, add a placeholder page, build the API route, or scaffold the feature with a clear TODO for the next arc. Explicitly state what this arc accomplishes toward the MISSING item and what remains for future arcs. The goal is incremental progress every time a MISSING item is picked, not infinite deferral. Do not add net-new items — work only from the 5 below.
+
+Output format — return ONLY these two sections in this order, no explanation, no preamble, no closing remarks:
+
+ARC TITLE:
+<one short title, 6-12 words>
+
+CODEX PROMPT:
+<the full combined codex prompt covering the picked items>
+
+The CODEX PROMPT section should end with these instructions to Codex verbatim:
+
+"IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. Do NOT stage or commit changes. Only edit files. Bannister will run the commit and push for you after you output the commit message below.
+At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing everything you did across all changes>"
+
+THE 5 PICKED ITEMS:
+
+{output.picked}
+
+{project.constraints}
+""";
+
+    private const string OriginalWebsiteQaTemplate = """
 SITE TO TEST: {var.site_url}
 
 I need a QA report of the current state of the website.

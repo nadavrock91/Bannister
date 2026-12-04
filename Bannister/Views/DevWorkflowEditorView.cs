@@ -112,7 +112,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Pick items" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -155,14 +155,14 @@ public class DevWorkflowEditorView : ContentView
         };
         var prefix = new Editor
         {
-            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name})",
+            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name})",
             Text = current?.WrapPrefix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
         };
         var suffix = new Editor
         {
-            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name})",
+            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name})",
             Text = current?.WrapSuffix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
@@ -182,6 +182,17 @@ public class DevWorkflowEditorView : ContentView
             .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3);
         var input = Field("Saved input name (optional)", current?.InputName);
         var output = Field("Save output as", current?.OutputName);
+        var pickCount = Field("Default count", Math.Max(1, current?.PickCount ?? 5).ToString());
+        pickCount.Keyboard = Keyboard.Numeric;
+        var includedGroups = new Editor
+        {
+            Placeholder = "Included groups (optional; comma-separated or one per line)",
+            Text = current?.IncludedGroups ?? "",
+            AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 70
+        }.ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
+         .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3)
+         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         var begin = Field("BEGIN marker or label", current?.BeginMarker);
         var end = Field("END marker (empty for label)", current?.EndMarker);
         var yes = Field("Approved next step number (optional)", current?.ApprovedNext);
@@ -193,12 +204,19 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected != "Check";
+            text.IsVisible = selected is not ("Check" or "Paste list" or "Pick items");
             text.Placeholder = selected == "Wrap & Copy" ? "Step name" : "Step text";
-            input.IsVisible = selected is "Copy" or "Wrap & Copy";
+            input.IsVisible = selected is "Copy" or "Wrap & Copy" or "Pick items";
+            input.Placeholder = selected == "Pick items"
+                ? "Source output name"
+                : "Saved input name (optional)";
             parser.IsVisible = selected == "Paste & Apply";
             begin.IsVisible = end.IsVisible = parser.IsVisible && parser.SelectedIndex == 0;
-            output.IsVisible = begin.IsVisible || input.IsVisible;
+            output.IsVisible = begin.IsVisible || input.IsVisible || selected == "Paste list";
+            output.Placeholder = selected == "Paste list"
+                ? "Output name"
+                : selected == "Pick items" ? "Result output name" : "Save output as";
+            pickCount.IsVisible = includedGroups.IsVisible = selected == "Pick items";
             allRow.IsVisible = selected == "Copy";
             checkPicker.IsVisible = selected == "Check";
             prefix.IsVisible = selected == "Wrap & Copy";
@@ -215,11 +233,15 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Wrap & Copy" &&
                 (string.IsNullOrWhiteSpace(text.Text) ||
                  (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
-            if (selected != "Check" && !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
+            if (selected is not ("Check" or "Paste list" or "Pick items") &&
+                !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
             var item = current ?? new DevWorkflowStep();
             string? Value(Entry field) => field.Text?.ReplaceLineEndings("\n").Trim();
             if (parser.IsVisible && ((parser.SelectedIndex == 0 && string.IsNullOrWhiteSpace(Value(output))) ||
                 (begin.IsVisible && string.IsNullOrWhiteSpace(Value(begin))))) return;
+            if (selected == "Paste list" && string.IsNullOrWhiteSpace(Value(output))) return;
+            if (selected == "Pick items" &&
+                (string.IsNullOrWhiteSpace(Value(input)) || string.IsNullOrWhiteSpace(Value(output)))) return;
             foreach (var target in new[] { Value(yes), Value(no) })
                 if (!string.IsNullOrEmpty(target) && (!int.TryParse(target, out int n) || n < 1)) return;
             item.InputName = input.IsVisible ? Value(input) : null;
@@ -239,6 +261,12 @@ public class DevWorkflowEditorView : ContentView
                 ? suffix.Text?.ReplaceLineEndings("\n").Trim() ?? ""
                 : "";
             item.AppendConstraints = selected == "Wrap & Copy" && appendConstraints.IsChecked;
+            if (pickCount.IsVisible &&
+                (!int.TryParse(Value(pickCount), out int parsedCount) || parsedCount < 1)) return;
+            item.PickCount = pickCount.IsVisible ? int.Parse(Value(pickCount)!) : 5;
+            item.IncludedGroups = includedGroups.IsVisible
+                ? (includedGroups.Text ?? "").ReplaceLineEndings("\n").Trim()
+                : "";
             if (current == null) _steps.Add(item);
             _editingStep = null;
             BuildUI();
@@ -249,7 +277,8 @@ public class DevWorkflowEditorView : ContentView
             Children =
             {
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
-                type, title, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow, input, parser, begin, end, output, yes, no, apply
+                type, title, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow,
+                input, pickCount, includedGroups, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
