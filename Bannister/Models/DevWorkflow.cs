@@ -19,6 +19,7 @@ public class DevWorkflowStep
     [Indexed] public int WorkflowId { get; set; }
     public int SortOrder { get; set; }
     public string StepType { get; set; } = "Manual";
+    public string Title { get; set; } = "";
     public string Text { get; set; } = "";
     public bool UseAllConstraints { get; set; }
     public string CheckKind { get; set; } = "";
@@ -146,6 +147,35 @@ public class DevWorkflowProject
     public int SortOrder { get; set; }
     public string ProjectContext { get; set; } = "";
     public string PromptClosing { get; set; } = "";
+}
+
+[Table("dev_workflow_variable_definitions")]
+public class DevWorkflowVariableDefinition
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public bool? IsArchived { get; set; } = false;
+}
+
+[Table("dev_workflow_project_variable_values")]
+public class DevWorkflowProjectVariableValue
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    [Indexed] public int VariableDefinitionId { get; set; }
+    public string Value { get; set; } = "";
+}
+
+[Table("dev_workflow_seeds")]
+public class DevWorkflowSeedMarker
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public string SeedKey { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
 [Table("dev_project_prompt_migrations")]

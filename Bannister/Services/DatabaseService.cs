@@ -544,10 +544,19 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<DevWorkflowProject>();
             await _db!.CreateTableAsync<DevWorkflowProjectFolder>();
             await _db!.CreateTableAsync<DevProjectPromptMigration>();
+            await _db!.CreateTableAsync<DevWorkflowVariableDefinition>();
+            await _db!.CreateTableAsync<DevWorkflowProjectVariableValue>();
+            await _db!.CreateTableAsync<DevWorkflowSeedMarker>();
+            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_variable_name ON dev_workflow_variable_definitions(Username, Name COLLATE NOCASE)");
+            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_variable ON dev_workflow_project_variable_values(Username, ProjectId, VariableDefinitionId)");
+            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed ON dev_workflow_seeds(Username, SeedKey)");
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN Title TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PromptClosing TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_variable_definitions ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
+            await _db!.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
             await _db!.ExecuteAsync("UPDATE dev_global_programming_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");

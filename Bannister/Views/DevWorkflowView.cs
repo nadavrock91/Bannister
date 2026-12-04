@@ -22,6 +22,8 @@ public class DevWorkflowView : ContentView
     private List<DevWorkflowStep> _steps = new();
     private List<DevGlobalProgrammingConstraint> _globalConstraints = new();
     private List<DevGlobalProgrammingConstraint> _archivedGlobalConstraints = new();
+    private List<DevWorkflowVariableDefinition> _variableDefinitions = new();
+    private List<DevWorkflowVariableDefinition> _archivedVariableDefinitions = new();
     private List<DevAppliedConstraint> _selectedProjectConstraints = new();
     private List<DevWorkflowProject> _projects = new();
     private Dictionary<int, int> _projectConstraintCounts = new();
@@ -34,6 +36,7 @@ public class DevWorkflowView : ContentView
     private readonly string? _hostKey, _hostRecordId;
     private Dictionary<string,string> _outputs = new();
     private Dictionary<int, StepChecklistState> _runStates = new();
+    private readonly Dictionary<int, List<string>> _missingVariablesByStep = new();
 
     private sealed class StepChecklistState
     {
@@ -119,6 +122,7 @@ public class DevWorkflowView : ContentView
     public async Task ActivateAsync(DevWorkflowSelection? initialSelection)
     {
         await _service.InitAsync();
+        await _service.EnsureSeedsAsync(Username);
         var migration = await _service.EnsureConstraintModelMigrationAsync(Username);
         if (migration.Performed)
         {
@@ -168,6 +172,7 @@ public class DevWorkflowView : ContentView
     public async Task ActivateAsync(int workflowId, int projectId)
     {
         await _service.InitAsync();
+        await _service.EnsureSeedsAsync(Username);
         await _service.EnsureProjectPromptMigrationAsync(Username);
         _selected = (await _service.GetWorkflowsAsync(Username)).Single(w => w.Id == workflowId);
         _selectedProject = (await _service.GetProjectsAsync(Username)).Single(p => p.Id == projectId);
@@ -181,6 +186,8 @@ public class DevWorkflowView : ContentView
         _steps = _selected == null ? new() : await _service.GetStepsAsync(Username, _selected.Id);
         _globalConstraints = await _service.GetGlobalConstraintsAsync(Username);
         _archivedGlobalConstraints = await _service.GetArchivedGlobalConstraintsAsync(Username);
+        _variableDefinitions = await _service.GetVariableDefinitionsAsync(Username);
+        _archivedVariableDefinitions = await _service.GetArchivedVariableDefinitionsAsync(Username);
         _projects = await _service.GetProjectsAsync(Username);
         _projectConstraintCounts = await _service.GetProjectConstraintCountsAsync(Username);
         if (_selectedProject != null)
@@ -314,7 +321,11 @@ public class DevWorkflowView : ContentView
 
     private View BuildRunStep(DevWorkflowStep step)
     {
-        string text = step.StepType == "Check" ? "Git up to date" : step.UseAllConstraints ? "All programming constraints" : step.Text;
+        string text = !string.IsNullOrWhiteSpace(step.Title)
+            ? step.Title
+            : step.StepType == "Check" ? "Git up to date"
+            : step.UseAllConstraints ? "All programming constraints"
+            : step.Text;
         var state = StateFor(step);
         bool current = CurrentStep()?.Id == step.Id;
         var stack = new VerticalStackLayout { Spacing = 5,
@@ -400,6 +411,9 @@ public class DevWorkflowView : ContentView
             if (NeedsProjectFolder(state.Message)) { var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground); folder.Clicked += async (_, _) => await GuardRunAsync(() => SetProjectFolderAndRecheckAsync(step)); actions.Children.Add(folder); }
         }
         if (actions.Children.Count > 0) stack.Children.Add(actions);
+        if (_missingVariablesByStep.TryGetValue(step.Id, out var missingVariables) &&
+            missingVariables.Count > 0)
+            stack.Children.Add(BuildMissingVariables(step, missingVariables));
         return (new Border
         {
             Content = stack, Padding = 10,
@@ -407,11 +421,68 @@ public class DevWorkflowView : ContentView
         }).ThemeColor(Border.StrokeProperty, current ? ThemeKey.HighlightVioletText : ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, current ? ThemeKey.HighlightViolet : ThemeKey.CardBackground);
     }
 
+    private bool HandleMissingVariables(
+        DevWorkflowStep step, IReadOnlyList<string> missingVariables)
+    {
+        if (missingVariables.Count == 0) return true;
+        _missingVariablesByStep[step.Id] = missingVariables
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var state = StateFor(step);
+        string projectName = _selectedProject?.Name ?? "no selected project";
+        state.Message = $"Missing {string.Join(", ", missingVariables)} for {projectName}";
+        BuildRunUI();
+        return false;
+    }
+
+    private View BuildMissingVariables(DevWorkflowStep step, IReadOnlyList<string> names)
+    {
+        var stack = new VerticalStackLayout { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+        string projectName = _selectedProject?.Name ?? "no selected project";
+        stack.Children.Add((new Label
+        {
+            Text = $"Missing variable value for {projectName}. Save it here, then run Copy again.",
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText2,
+            classifyPageText: true));
+        var editors = new Dictionary<string, Editor>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in names)
+        {
+            stack.Children.Add((new Label
+            {
+                Text = $"{{var.{name}}}",
+                FontSize = 12,
+                FontAttributes = FontAttributes.Bold
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+            var editor = ThemedEditor($"Value for {name}");
+            editors[name] = editor;
+            stack.Children.Add(editor);
+        }
+        var save = Small("Save variable value", ThemeKey.ButtonPrimaryBackground);
+        save.IsEnabled = _selectedProject != null;
+        save.Clicked += async (_, _) => await GuardRunAsync(async () =>
+        {
+            if (_selectedProject == null)
+                throw new InvalidOperationException("Select a project before saving variable values.");
+            foreach (var pair in editors)
+                await _service.SaveMissingProjectVariableAsync(
+                    Username, _selectedProject.Id, pair.Key,
+                    (pair.Value.Text ?? "").ReplaceLineEndings("\n"));
+            _missingVariablesByStep.Remove(step.Id);
+            StateFor(step).Message = "Variable value saved. Run Copy again.";
+            BuildRunUI();
+        });
+        stack.Children.Add(save);
+        return stack;
+    }
+
     private void BuildSettingsArea()
     {
         var toggle = Button("⋮ Settings / Constraints", ThemeKey.NeutralDarkButton);
         var panel = new VerticalStackLayout { Spacing = 10, IsVisible = false }; toggle.Clicked += (_, _) => panel.IsVisible = !panel.IsVisible;
-        panel.Children.Add(BuildProjects()); panel.Children.Add(BuildGlobalConstraints()); panel.Children.Add(BuildOverrideLog());
+        panel.Children.Add(BuildProjects()); panel.Children.Add(BuildVariables());
+        panel.Children.Add(BuildGlobalConstraints()); panel.Children.Add(BuildOverrideLog());
         _content.Children.Add(toggle); _content.Children.Add(panel);
     }
 
@@ -453,6 +524,156 @@ public class DevWorkflowView : ContentView
         }
         var add = Button("Add Project", ThemeKey.SuccessButtonBackground); add.Clicked += async (_, _) => await AddProjectAsync(); stack.Children.Add(add);
         return Card(stack);
+    }
+
+    private View BuildVariables()
+    {
+        var stack = new VerticalStackLayout { Spacing = 7 };
+        stack.Children.Add((new Label
+        {
+            Text = "Variables",
+            FontSize = 17,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        stack.Children.Add((new Label
+        {
+            Text = "Shared definitions. Each project stores its own multi-line value and templates use {var.name}.",
+            FontSize = 11,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+        foreach (var definition in _variableDefinitions)
+        {
+            var row = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto)
+                },
+                ColumnSpacing = 5
+            };
+            string details = string.IsNullOrWhiteSpace(definition.Description)
+                ? $"{{var.{definition.Name}}}"
+                : $"{{var.{definition.Name}}}\n{definition.Description}";
+            row.Add((new Label
+            {
+                Text = details,
+                FontSize = 12,
+                LineBreakMode = LineBreakMode.WordWrap,
+                VerticalOptions = LayoutOptions.Center
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
+            var actions = new HorizontalStackLayout { Spacing = 2 };
+            var edit = Small("Edit");
+            edit.Clicked += async (_, _) => await EditVariableDefinitionAsync(definition);
+            var archive = Small("Archive", ThemeKey.ErrorButtonBackground);
+            archive.Clicked += async (_, _) =>
+            {
+                await _service.SetVariableDefinitionArchivedAsync(definition, true);
+                await RefreshAsync();
+            };
+            actions.Children.Add(edit);
+            actions.Children.Add(archive);
+            row.Add(actions, 1, 0);
+            stack.Children.Add(row);
+        }
+        if (_variableDefinitions.Count == 0)
+            stack.Children.Add((new Label { Text = "No variables yet.", FontSize = 12 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+
+        var name = ThemedEntry("Variable name (letters, digits, underscores)");
+        var description = ThemedEditor("Optional description");
+        var add = Button("Add variable", ThemeKey.SuccessButtonBackground);
+        add.Clicked += async (_, _) => await GuardRunAsync(async () =>
+        {
+            await _service.AddVariableDefinitionAsync(
+                Username, name.Text ?? "", description.Text ?? "");
+            await RefreshAsync();
+        });
+        stack.Children.Add(name);
+        stack.Children.Add(description);
+        stack.Children.Add(add);
+
+        var archivedRows = new VerticalStackLayout { Spacing = 6, IsVisible = false };
+        var archivedToggle = Button(
+            $"Archived variables ({_archivedVariableDefinitions.Count})",
+            ThemeKey.NeutralDarkButton);
+        archivedToggle.Clicked += (_, _) => archivedRows.IsVisible = !archivedRows.IsVisible;
+        foreach (var definition in _archivedVariableDefinitions)
+        {
+            var row = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto)
+                }
+            };
+            row.Add((new Label
+            {
+                Text = $"{{var.{definition.Name}}}",
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
+            var restore = Small("Restore", ThemeKey.SuccessButtonBackground);
+            restore.Clicked += async (_, _) =>
+            {
+                await _service.SetVariableDefinitionArchivedAsync(definition, false);
+                await RefreshAsync();
+            };
+            row.Add(restore, 1, 0);
+            archivedRows.Children.Add(row);
+        }
+        if (_archivedVariableDefinitions.Count == 0)
+            archivedRows.Children.Add((new Label { Text = "No archived variables.", FontSize = 12 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+        stack.Children.Add(archivedToggle);
+        stack.Children.Add(archivedRows);
+        return Card(stack);
+    }
+
+    private async Task EditVariableDefinitionAsync(DevWorkflowVariableDefinition definition)
+    {
+        var page = PopupHostPage();
+        if (page == null) return;
+        var result = new TaskCompletionSource<(string Name, string Description)?>();
+        var name = ThemedEntry("Variable name");
+        name.Text = definition.Name;
+        var description = ThemedEditor("Optional description");
+        description.Text = definition.Description;
+        var save = Button("Save", ThemeKey.ButtonPrimaryBackground);
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        void Complete((string Name, string Description)? value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        save.Clicked += (_, _) => Complete((name.Text ?? "", description.Text ?? ""));
+        cancel.Clicked += (_, _) => Complete(null);
+        var body = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                (new Label { Text = "Name", FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                name,
+                (new Label { Text = "Description", FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                description
+            }
+        };
+        popup = ViewportPopup.Show(page, body, PopupButtons(save, cancel),
+            (new Label { Text = "Edit variable", FontSize = 20, FontAttributes = FontAttributes.Bold })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+            maximumWidth: 620, maximumHeight: 650);
+        var edited = await result.Task;
+        if (edited == null) return;
+        await GuardRunAsync(async () =>
+        {
+            await _service.RenameVariableDefinitionAsync(
+                definition, edited.Value.Name, edited.Value.Description);
+            await RefreshAsync();
+        });
     }
 
     private View BuildGlobalConstraints()
@@ -591,8 +812,19 @@ public class DevWorkflowView : ContentView
 
     private async Task CopyAndCompleteAsync(DevWorkflowStep step)
     {
-        string value = string.IsNullOrEmpty(step.InputName) ? step.UseAllConstraints ? ConstraintBlock() : step.Text : ReadInput(step.InputName);
+        string value;
+        if (!string.IsNullOrEmpty(step.InputName))
+            value = ReadInput(step.InputName);
+        else if (step.UseAllConstraints)
+            value = ConstraintBlock();
+        else
+        {
+            var expansion = await _service.ExpandProjectTemplateAsync(Username, step.Text, _selectedProject);
+            if (!HandleMissingVariables(step, expansion.MissingVariables)) return;
+            value = expansion.Text;
+        }
         await Clipboard.SetTextAsync(value);
+        _missingVariablesByStep.Remove(step.Id);
         SaveOutput(step, value);
         var state = StateFor(step); state.Done = true; state.Skipped = false; state.Message = "Copied";
         await AdvanceAsync(step);
@@ -620,11 +852,21 @@ public class DevWorkflowView : ContentView
     private async Task RunWrapAndCopyAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
-        string? input = string.IsNullOrEmpty(step.InputName) ? await ShowMultilineInputAsync("Paste your task", state.LastInput) : ReadInput(step.InputName);
+        var prefixExpansion = await _service.ExpandProjectTemplateAsync(
+            Username, step.WrapPrefix, _selectedProject);
+        var suffixExpansion = await _service.ExpandProjectTemplateAsync(
+            Username, step.WrapSuffix, _selectedProject);
+        var missing = prefixExpansion.MissingVariables
+            .Concat(suffixExpansion.MissingVariables)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (!HandleMissingVariables(step, missing)) return;
+        string prefix = prefixExpansion.Text;
+        string suffix = suffixExpansion.Text;
+        string? input = string.IsNullOrEmpty(step.InputName)
+            ? await ShowMultilineInputAsync("Paste your task", state.LastInput)
+            : ReadInput(step.InputName);
         if (string.IsNullOrWhiteSpace(input)) return;
-
-        string prefix = DevWorkflowService.ExpandProjectTemplate(step.WrapPrefix, _selectedProject);
-        string suffix = DevWorkflowService.ExpandProjectTemplate(step.WrapSuffix, _selectedProject);
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(prefix)) parts.Add(prefix);
         parts.Add(input.Trim());
@@ -633,6 +875,7 @@ public class DevWorkflowView : ContentView
             parts.Add(ConstraintBlock().Trim());
         string result = string.Join(Environment.NewLine + Environment.NewLine, parts);
         await Clipboard.SetTextAsync(result);
+        _missingVariablesByStep.Remove(step.Id);
         SaveOutput(step, result);
         state.LastInput = input;
         state.Done = true;
@@ -720,7 +963,7 @@ public class DevWorkflowView : ContentView
             StepName = step.Text.Length > 0 ? step.Text : "Git up to date"
         });
 
-    private void ResetRunState() { _run = null; _runStates.Clear(); _outputs.Clear(); }
+    private void ResetRunState() { _run = null; _runStates.Clear(); _outputs.Clear(); _missingVariablesByStep.Clear(); }
 
     private void BeginRun()
     {
@@ -1037,6 +1280,8 @@ public class DevWorkflowView : ContentView
     {
         var page = PopupHostPage();
         if (page == null) return;
+        var variableDefinitions = await _service.GetVariableDefinitionsAsync(Username);
+        var variableValues = await _service.GetProjectVariableValuesAsync(Username, project.Id);
         var closed = new TaskCompletionSource<bool>();
         var globalRows = new VerticalStackLayout { Spacing = 6 };
         var projectRows = new VerticalStackLayout { Spacing = 6 };
@@ -1048,7 +1293,33 @@ public class DevWorkflowView : ContentView
         projectContext.Text = (project.ProjectContext ?? "").ReplaceLineEndings("\n");
         var promptClosing = ThemedEditor("Prompt closing used by {project.closing}");
         promptClosing.Text = (project.PromptClosing ?? "").ReplaceLineEndings("\n");
-        var savePromptFields = Button("Save project prompt fields", ThemeKey.ButtonPrimaryBackground);
+        var variableRows = new VerticalStackLayout { Spacing = 8 };
+        var variableEditors = new Dictionary<int, Editor>();
+        foreach (var definition in variableDefinitions)
+        {
+            variableRows.Children.Add((new Label
+            {
+                Text = string.IsNullOrWhiteSpace(definition.Description)
+                    ? $"{{var.{definition.Name}}}"
+                    : $"{{var.{definition.Name}}} — {definition.Description}",
+                FontSize = 12,
+                FontAttributes = FontAttributes.Bold,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+            var editor = ThemedEditor($"Value for {definition.Name}; empty means not set");
+            editor.Text = variableValues.TryGetValue(definition.Id, out string? value)
+                ? value.ReplaceLineEndings("\n") : "";
+            variableEditors[definition.Id] = editor;
+            variableRows.Children.Add(editor);
+        }
+        if (variableDefinitions.Count == 0)
+            variableRows.Children.Add((new Label
+            {
+                Text = "No variable definitions yet. Add them from Settings / Constraints → Variables.",
+                FontSize = 12,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        var savePromptFields = Button("Save project fields and variables", ThemeKey.ButtonPrimaryBackground);
         var addEntry = ThemedEditor("One or more project-specific programming constraints");
         var add = Button("Add", ThemeKey.SuccessButtonBackground);
         var archivedToggle = Button("Archived project-only constraints (0)", ThemeKey.NeutralDarkButton);
@@ -1063,7 +1334,7 @@ public class DevWorkflowView : ContentView
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 (new Label
                 {
-                    Text = "Wrap & Copy placeholders: {project.name}, {project.context}, {project.closing}",
+                    Text = "Copy and Wrap & Copy placeholders: {project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}",
                     FontSize = 11,
                     LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
@@ -1073,6 +1344,9 @@ public class DevWorkflowView : ContentView
                 (new Label { Text = "Prompt closing", FontSize = 12, FontAttributes = FontAttributes.Bold })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 promptClosing,
+                (new Label { Text = "Variables", FontSize = 12, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                variableRows,
                 PopupButtons(savePromptFields),
                 (new Label
                 {
@@ -1113,8 +1387,13 @@ public class DevWorkflowView : ContentView
             project.ProjectContext = (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim();
             project.PromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
             await _service.SaveProjectAsync(project);
+            await _service.SaveProjectVariableValuesAsync(
+                Username, project.Id,
+                variableEditors.ToDictionary(
+                    pair => pair.Key,
+                    pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n")));
             if (_selectedProject?.Id == project.Id) _selectedProject = project;
-            status.Text = "Project prompt fields saved.";
+            status.Text = "Project fields and variable values saved.";
         };
 
         async Task ReloadRowsAsync()

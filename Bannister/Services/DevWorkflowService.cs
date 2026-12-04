@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using Bannister.Models;
 using SQLite;
@@ -37,6 +38,14 @@ public sealed record DevProjectPromptMigrationResult(
     int ClosingLength,
     string ReportText);
 
+public sealed record DevWorkflowVariableSeed(string Name, string Description);
+public sealed record DevWorkflowSeedDefinition(
+    string Key,
+    string WorkflowName,
+    IReadOnlyList<DevWorkflowVariableSeed> Variables,
+    IReadOnlyList<DevWorkflowStep> Steps);
+public sealed record DevTemplateExpansionResult(string Text, IReadOnlyList<string> MissingVariables);
+
 public class DevWorkflowService
 {
     public const string GlobalConstraintKind = "Global";
@@ -44,11 +53,17 @@ public class DevWorkflowService
     public const string ProjectNamePlaceholder = "{project.name}";
     public const string ProjectContextPlaceholder = "{project.context}";
     public const string ProjectClosingPlaceholder = "{project.closing}";
+    public const string ProjectConstraintsPlaceholder = "{project.constraints}";
+    public const string ProjectConstraintsHeading =
+        "PROJECT CONSTRAINTS (MANDATORY — violating any of these will cause deployment failures or wasted work):";
     private const string NeutralPromptInstruction = "Turn the task below into a Codex prompt.";
     private readonly DatabaseService _db;
+    private readonly List<DevWorkflowSeedDefinition> _seeds = new();
     private bool _initialized;
 
     public DevWorkflowService(DatabaseService db) => _db = db;
+
+    public void RegisterSeed(DevWorkflowSeedDefinition seed) => _seeds.Add(seed);
 
     public Dictionary<string, DevRunHandler> Handlers { get; } = new(StringComparer.Ordinal);
     // Register host actions and parsers on the shared service at application startup.
@@ -97,21 +112,105 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowProject>();
         await conn.CreateTableAsync<DevWorkflowProjectFolder>();
         await conn.CreateTableAsync<DevProjectPromptMigration>();
+        await conn.CreateTableAsync<DevWorkflowVariableDefinition>();
+        await conn.CreateTableAsync<DevWorkflowProjectVariableValue>();
+        await conn.CreateTableAsync<DevWorkflowSeedMarker>();
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_variable_name ON dev_workflow_variable_definitions(Username, Name COLLATE NOCASE)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_variable ON dev_workflow_project_variable_values(Username, ProjectId, VariableDefinitionId)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed ON dev_workflow_seeds(Username, SeedKey)");
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedWorkflowId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedProjectId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN WrapPrefix TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN WrapSuffix TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN Title TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PromptClosing TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_variable_definitions ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         await conn.ExecuteAsync("UPDATE dev_global_programming_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_project_only_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET AppendConstraints = 0 WHERE AppendConstraints IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
         _initialized = true;
+    }
+
+    public async Task EnsureSeedsAsync(string username)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        foreach (var seed in _seeds)
+        {
+            string seedKey = seed.Key;
+            await conn.RunInTransactionAsync(db =>
+            {
+                var marker = db.Table<DevWorkflowSeedMarker>()
+                    .FirstOrDefault(x => x.Username == username && x.SeedKey == seedKey);
+                if (marker != null) return;
+
+                var definitions = db.Table<DevWorkflowVariableDefinition>()
+                    .Where(x => x.Username == username).ToList();
+                foreach (var variable in seed.Variables)
+                {
+                    var existing = definitions.FirstOrDefault(x =>
+                        string.Equals(x.Name, variable.Name, StringComparison.OrdinalIgnoreCase));
+                    if (existing == null)
+                    {
+                        existing = new DevWorkflowVariableDefinition
+                        {
+                            Username = username,
+                            Name = variable.Name,
+                            Description = variable.Description,
+                            IsArchived = false
+                        };
+                        db.Insert(existing);
+                        definitions.Add(existing);
+                    }
+                }
+
+                var workflows = db.Table<DevWorkflow>().Where(x => x.Username == username).ToList();
+                var workflow = new DevWorkflow
+                {
+                    Username = username,
+                    Name = seed.WorkflowName,
+                    SortOrder = workflows.Count == 0 ? 0 : workflows.Max(x => x.SortOrder) + 1
+                };
+                db.Insert(workflow);
+                foreach (var source in seed.Steps.OrderBy(x => x.SortOrder))
+                {
+                    db.Insert(new DevWorkflowStep
+                    {
+                        Username = username,
+                        WorkflowId = workflow.Id,
+                        SortOrder = source.SortOrder,
+                        StepType = source.StepType,
+                        Title = source.Title,
+                        Text = source.Text,
+                        UseAllConstraints = source.UseAllConstraints,
+                        CheckKind = source.CheckKind,
+                        WrapPrefix = source.WrapPrefix,
+                        WrapSuffix = source.WrapSuffix,
+                        InputName = source.InputName,
+                        OutputName = source.OutputName,
+                        Parser = source.Parser,
+                        BeginMarker = source.BeginMarker,
+                        EndMarker = source.EndMarker,
+                        ApprovedNext = source.ApprovedNext,
+                        RejectedNext = source.RejectedNext,
+                        AppendConstraints = source.AppendConstraints
+                    });
+                }
+                db.Insert(new DevWorkflowSeedMarker
+                {
+                    Username = username,
+                    SeedKey = seedKey,
+                    CreatedAt = DateTime.UtcNow
+                });
+            });
+        }
     }
 
     public async Task<DevProjectPromptMigrationResult> EnsureProjectPromptMigrationAsync(string username)
@@ -276,13 +375,50 @@ public class DevWorkflowService
         return false;
     }
 
-    public static string ExpandProjectTemplate(string? template, DevWorkflowProject? project)
+    public async Task<DevTemplateExpansionResult> ExpandProjectTemplateAsync(
+        string username, string? template, DevWorkflowProject? project)
     {
         string expanded = (template ?? "").ReplaceLineEndings("\n");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectNamePlaceholder, project?.Name ?? "");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectContextPlaceholder, project?.ProjectContext ?? "");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectClosingPlaceholder, project?.PromptClosing ?? "");
-        return expanded.Trim();
+        string constraints = "";
+        if (project != null)
+        {
+            var applied = await GetAppliedConstraintsAsync(username, project.Id);
+            if (applied.Count > 0)
+                constraints = ProjectConstraintsHeading + "\n" +
+                    string.Join("\n", applied.Select(x => x.Text));
+        }
+        expanded = ReplaceProjectPlaceholder(expanded, ProjectConstraintsPlaceholder, constraints);
+
+        var requestedNames = Regex.Matches(expanded, @"\{var\.([A-Za-z0-9_]+)\}", RegexOptions.IgnoreCase)
+            .Select(match => match.Groups[1].Value)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var missing = new List<string>();
+        if (requestedNames.Count > 0)
+        {
+            var definitions = await GetVariableDefinitionsAsync(username, includeArchived: false);
+            var values = project == null
+                ? new Dictionary<int, string>()
+                : await GetProjectVariableValuesAsync(username, project.Id);
+            foreach (string name in requestedNames)
+            {
+                var definition = definitions.FirstOrDefault(x =>
+                    string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+                string value = definition != null && values.TryGetValue(definition.Id, out string? saved)
+                    ? (saved ?? "").ReplaceLineEndings("\n").Trim()
+                    : "";
+                if (definition == null || value.Length == 0)
+                {
+                    missing.Add(name);
+                    continue;
+                }
+                expanded = expanded.Replace($"{{var.{name}}}", value, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return new(expanded.Trim(), missing);
     }
 
     private static string ReplaceProjectPlaceholder(string text, string placeholder, string value)
@@ -308,6 +444,218 @@ public class DevWorkflowService
         while (joined.Contains("\n\n\n", StringComparison.Ordinal))
             joined = joined.Replace("\n\n\n", "\n\n", StringComparison.Ordinal);
         return joined;
+    }
+
+    public static bool IsValidVariableName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && Regex.IsMatch(name.Trim(), "^[A-Za-z0-9_]+$");
+
+    public async Task<List<DevWorkflowVariableDefinition>> GetVariableDefinitionsAsync(
+        string username, bool includeArchived = false)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var all = await conn.Table<DevWorkflowVariableDefinition>()
+            .Where(x => x.Username == username).OrderBy(x => x.Id).ToListAsync();
+        return includeArchived ? all : all.Where(x => x.IsArchived != true).ToList();
+    }
+
+    public async Task<List<DevWorkflowVariableDefinition>> GetArchivedVariableDefinitionsAsync(
+        string username)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevWorkflowVariableDefinition>()
+            .Where(x => x.Username == username && x.IsArchived == true)
+            .OrderBy(x => x.Id).ToListAsync();
+    }
+
+    public async Task<DevWorkflowVariableDefinition> AddVariableDefinitionAsync(
+        string username, string name, string description)
+    {
+        await InitAsync();
+        name = name.Trim();
+        if (!IsValidVariableName(name))
+            throw new InvalidOperationException("Variable names may contain only letters, digits and underscores.");
+        var conn = await _db.GetConnectionAsync();
+        var existing = (await conn.Table<DevWorkflowVariableDefinition>()
+                .Where(x => x.Username == username).ToListAsync())
+            .FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+            throw new InvalidOperationException(existing.IsArchived == true
+                ? $"{name} already exists in Archived — restore it instead."
+                : $"A variable named {name} already exists.");
+        var definition = new DevWorkflowVariableDefinition
+        {
+            Username = username,
+            Name = name,
+            Description = (description ?? "").ReplaceLineEndings("\n").Trim(),
+            IsArchived = false
+        };
+        await conn.InsertAsync(definition);
+        return definition;
+    }
+
+    public async Task RenameVariableDefinitionAsync(
+        DevWorkflowVariableDefinition definition, string name, string description)
+    {
+        await InitAsync();
+        name = name.Trim();
+        if (!IsValidVariableName(name))
+            throw new InvalidOperationException("Variable names may contain only letters, digits and underscores.");
+        var conn = await _db.GetConnectionAsync();
+        string definitionUsername = definition.Username;
+        int definitionId = definition.Id;
+        var duplicate = (await conn.Table<DevWorkflowVariableDefinition>()
+                .Where(x => x.Username == definitionUsername).ToListAsync())
+            .FirstOrDefault(x => x.Id != definitionId &&
+                string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (duplicate != null)
+            throw new InvalidOperationException($"A variable named {name} already exists.");
+
+        string oldPlaceholder = $"{{var.{definition.Name}}}";
+        string newPlaceholder = $"{{var.{name}}}";
+        await conn.RunInTransactionAsync(db =>
+        {
+            var steps = db.Table<DevWorkflowStep>()
+                .Where(x => x.Username == definitionUsername).ToList();
+            foreach (var step in steps)
+            {
+                step.Text = (step.Text ?? "").Replace(oldPlaceholder, newPlaceholder,
+                    StringComparison.OrdinalIgnoreCase);
+                step.WrapPrefix = (step.WrapPrefix ?? "").Replace(oldPlaceholder, newPlaceholder,
+                    StringComparison.OrdinalIgnoreCase);
+                step.WrapSuffix = (step.WrapSuffix ?? "").Replace(oldPlaceholder, newPlaceholder,
+                    StringComparison.OrdinalIgnoreCase);
+                db.Update(step);
+            }
+            var activeRuns = db.Table<DevWorkflowRun>()
+                .Where(x => x.Username == definitionUsername && x.Ended == null).ToList();
+            foreach (var run in activeRuns)
+            {
+                var runSteps = JsonSerializer.Deserialize<List<DevWorkflowStep>>(run.StepsJson) ?? new();
+                bool changed = false;
+                foreach (var step in runSteps)
+                {
+                    string text = (step.Text ?? "").Replace(oldPlaceholder, newPlaceholder,
+                        StringComparison.OrdinalIgnoreCase);
+                    string prefix = (step.WrapPrefix ?? "").Replace(oldPlaceholder, newPlaceholder,
+                        StringComparison.OrdinalIgnoreCase);
+                    string suffix = (step.WrapSuffix ?? "").Replace(oldPlaceholder, newPlaceholder,
+                        StringComparison.OrdinalIgnoreCase);
+                    changed |= text != step.Text || prefix != step.WrapPrefix || suffix != step.WrapSuffix;
+                    step.Text = text;
+                    step.WrapPrefix = prefix;
+                    step.WrapSuffix = suffix;
+                }
+                if (!changed) continue;
+                run.StepsJson = JsonSerializer.Serialize(runSteps);
+                run.Updated = DateTime.UtcNow;
+                run.Revision++;
+                db.Update(run);
+            }
+            definition.Name = name;
+            definition.Description = (description ?? "").ReplaceLineEndings("\n").Trim();
+            db.Update(definition);
+        });
+    }
+
+    public async Task SetVariableDefinitionArchivedAsync(
+        DevWorkflowVariableDefinition definition, bool archived)
+    {
+        await InitAsync();
+        definition.IsArchived = archived;
+        await (await _db.GetConnectionAsync()).UpdateAsync(definition);
+    }
+
+    public async Task<Dictionary<int, string>> GetProjectVariableValuesAsync(
+        string username, int projectId)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        return (await conn.Table<DevWorkflowProjectVariableValue>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToListAsync())
+            .GroupBy(x => x.VariableDefinitionId)
+            .ToDictionary(x => x.Key, x => x.Last().Value ?? "");
+    }
+
+    public async Task SaveProjectVariableValuesAsync(
+        string username, int projectId, IReadOnlyDictionary<int, string> values)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var existing = db.Table<DevWorkflowProjectVariableValue>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToList()
+                .ToDictionary(x => x.VariableDefinitionId);
+            foreach (var pair in values)
+            {
+                string value = (pair.Value ?? "").ReplaceLineEndings("\n").Trim();
+                if (existing.TryGetValue(pair.Key, out var row))
+                {
+                    row.Value = value;
+                    db.Update(row);
+                }
+                else if (value.Length > 0)
+                {
+                    db.Insert(new DevWorkflowProjectVariableValue
+                    {
+                        Username = username,
+                        ProjectId = projectId,
+                        VariableDefinitionId = pair.Key,
+                        Value = value
+                    });
+                }
+            }
+        });
+    }
+
+    public async Task SaveMissingProjectVariableAsync(
+        string username, int projectId, string name, string value)
+    {
+        value = (value ?? "").ReplaceLineEndings("\n").Trim();
+        if (value.Length == 0) throw new InvalidOperationException($"Enter a value for {name}.");
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var definitions = db.Table<DevWorkflowVariableDefinition>()
+                .Where(x => x.Username == username).ToList();
+            var definition = definitions.FirstOrDefault(x =>
+                string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (definition == null)
+            {
+                definition = new DevWorkflowVariableDefinition
+                {
+                    Username = username,
+                    Name = name,
+                    IsArchived = false
+                };
+                db.Insert(definition);
+            }
+            else if (definition.IsArchived == true)
+            {
+                definition.IsArchived = false;
+                db.Update(definition);
+            }
+            int variableDefinitionId = definition.Id;
+            var row = db.Table<DevWorkflowProjectVariableValue>()
+                .FirstOrDefault(x => x.Username == username && x.ProjectId == projectId &&
+                                     x.VariableDefinitionId == variableDefinitionId);
+            if (row == null)
+                db.Insert(new DevWorkflowProjectVariableValue
+                {
+                    Username = username,
+                    ProjectId = projectId,
+                    VariableDefinitionId = definition.Id,
+                    Value = value
+                });
+            else
+            {
+                row.Value = value;
+                db.Update(row);
+            }
+        });
     }
 
     public async Task<List<DevWorkflow>> GetWorkflowsAsync(string username)
@@ -1048,19 +1396,24 @@ public class DevWorkflowService
     public async Task DeleteProjectAsync(DevWorkflowProject project)
     {
         await EnsureConstraintModelMigrationAsync(project.Username); var conn = await _db.GetConnectionAsync();
+        int projectId = project.Id;
+        string projectUsername = project.Username;
         await conn.RunInTransactionAsync(db =>
         {
             foreach (var folder in db.Table<DevWorkflowProjectFolder>()
-                         .Where(x => x.ProjectId == project.Id).ToList())
+                         .Where(x => x.ProjectId == projectId).ToList())
                 db.Delete(folder);
+            foreach (var value in db.Table<DevWorkflowProjectVariableValue>()
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
+                db.Delete(value);
             foreach (var constraint in db.Table<DevProjectOnlyConstraint>()
-                         .Where(x => x.Username == project.Username && x.ProjectId == project.Id).ToList())
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
                 db.Delete(constraint);
             foreach (var link in db.Table<DevProjectGlobalConstraint>()
-                         .Where(x => x.Username == project.Username && x.ProjectId == project.Id).ToList())
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
                 db.Delete(link);
             foreach (var order in db.Table<DevProjectConstraintOrder>()
-                         .Where(x => x.Username == project.Username && x.ProjectId == project.Id).ToList())
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
                 db.Delete(order);
             db.Delete(project);
         });
@@ -1071,8 +1424,9 @@ public class DevWorkflowService
     public async Task<string> GetProjectFolderAsync(int projectId)
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
+        string machineName = Environment.MachineName;
         var row = await conn.Table<DevWorkflowProjectFolder>()
-            .Where(x => x.ProjectId == projectId && x.MachineName == Environment.MachineName)
+            .Where(x => x.ProjectId == projectId && x.MachineName == machineName)
             .FirstOrDefaultAsync();
         return row?.FolderPath ?? "";
     }

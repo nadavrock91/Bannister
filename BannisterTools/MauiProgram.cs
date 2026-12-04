@@ -55,7 +55,12 @@ public static class MauiProgram
         builder.Services.AddSingleton<DailyDeadlineService>();
         builder.Services.AddSingleton<AppSettingsService>();
         builder.Services.AddSingleton<TimedPopupService>();
-        builder.Services.AddSingleton<DevWorkflowService>();
+        builder.Services.AddSingleton(sp =>
+        {
+            var service = new DevWorkflowService(sp.GetRequiredService<DatabaseService>());
+            foreach (var seed in DevWorkflowDefaults.Seeds) service.RegisterSeed(seed);
+            return service;
+        });
         builder.Services.AddSingleton<GameService>();
         builder.Services.AddSingleton<PrivacyModeService>();
         builder.Services.AddSingleton<LoginMaster>();

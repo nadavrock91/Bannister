@@ -83,9 +83,11 @@ public class DevWorkflowEditorView : ContentView
 
     private View BuildStepRow(DevWorkflowStep step, int index)
     {
-        string text = step.StepType == "Check"
-            ? "Git up to date"
-            : step.UseAllConstraints ? "All programming constraints" : step.Text;
+        string text = !string.IsNullOrWhiteSpace(step.Title)
+            ? step.Title
+            : step.StepType == "Check"
+                ? "Git up to date"
+                : step.UseAllConstraints ? "All programming constraints" : step.Text;
         var stack = new VerticalStackLayout { Spacing = 5 };
         stack.Children.Add(new Label
         {
@@ -119,11 +121,22 @@ public class DevWorkflowEditorView : ContentView
             ItemsSource = stepTypes.Select(DisplayHandler).ToList(),
             SelectedIndex = Math.Max(0, Array.IndexOf(stepTypes, current?.StepType ?? "Manual"))
         };
-        var text = new Entry
+        var title = (new Entry
+        {
+            Placeholder = "Step title (optional)",
+            Text = current?.Title ?? ""
+        }).ThemeColor(Entry.TextColorProperty, ThemeKey.CardText1)
+          .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3)
+          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var text = new Editor
         {
             Placeholder = "Step text",
-            Text = current?.Text ?? ""
-        };
+            Text = current?.Text ?? "",
+            AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 80
+        }.ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
+         .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3)
+         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         var all = new CheckBox { IsChecked = current?.UseAllConstraints ?? false };
         var allRow = new HorizontalStackLayout
         {
@@ -142,14 +155,14 @@ public class DevWorkflowEditorView : ContentView
         };
         var prefix = new Editor
         {
-            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing})",
+            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name})",
             Text = current?.WrapPrefix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
         };
         var suffix = new Editor
         {
-            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing})",
+            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name})",
             Text = current?.WrapSuffix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
@@ -215,6 +228,7 @@ public class DevWorkflowEditorView : ContentView
             item.BeginMarker = Value(begin); item.EndMarker = Value(end);
             item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
+            item.Title = title.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.Text = text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
             item.CheckKind = selected == "Check" ? "GitUpToDate" : "";
@@ -235,7 +249,7 @@ public class DevWorkflowEditorView : ContentView
             Children =
             {
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
-                type, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow, input, parser, begin, end, output, yes, no, apply
+                type, title, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow, input, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
