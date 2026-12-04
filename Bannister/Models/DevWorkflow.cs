@@ -277,6 +277,7 @@ public sealed record DevCheckContext(
 public sealed record DevCheckHandler(
     string Kind,
     string DisplayName,
+    string Description,
     bool RequiresProjectFolder,
     Func<DevCheckContext, CancellationToken, Task<DevCheckResult>> Evaluate);
 

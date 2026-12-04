@@ -5,6 +5,17 @@ namespace Bannister.Services;
 
 public static class DevWorkflowDefaults
 {
+    private static readonly IReadOnlySet<string> WebsiteSetupRepeatedGuideStepKeys =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "git-origin",
+            "git-push",
+            "vercel-login",
+            "vercel-link",
+            "vercel-git",
+            "site-url"
+        };
+
     private static readonly DevWorkflowStep WebsiteDeployCommandStep = new()
     {
         SortOrder = 11,
@@ -137,10 +148,12 @@ public static class DevWorkflowDefaults
                 new("git_user_email", "Email used for Git commits"),
                 new("github_repository", "GitHub repository URL")
             ],
-            WebsiteSetupSteps()))
+            WebsiteSetupSteps(includeRepeatedGuideText: false),
+            Replacements: WebsiteSetupGuideTextReplacements()))
     ];
 
-    private static IReadOnlyList<DevWorkflowStepSeed> WebsiteSetupSteps()
+    private static IReadOnlyList<DevWorkflowStepSeed> WebsiteSetupSteps(
+        bool includeRepeatedGuideText)
     {
         var guide = WebsiteSetupGuideDefinition.Steps.ToDictionary(step => step.Key);
         var result = new List<DevWorkflowStepSeed>();
@@ -148,12 +161,19 @@ public static class DevWorkflowDefaults
         void Add(string key, string sourceKey, string type, string? checkKind = null, string? title = null)
         {
             var source = guide[sourceKey];
-            result.Add(new(key, new DevWorkflowStep
+            string seedKey = includeRepeatedGuideText ||
+                             !WebsiteSetupRepeatedGuideStepKeys.Contains(key)
+                ? key
+                : key + "-guide-v2";
+            result.Add(new(seedKey, new DevWorkflowStep
             {
                 SortOrder = order++,
                 StepType = type,
                 Title = title ?? source.Title,
-                Text = source.Text,
+                Text = includeRepeatedGuideText ||
+                       !WebsiteSetupRepeatedGuideStepKeys.Contains(key)
+                    ? source.Text
+                    : "",
                 CheckKind = checkKind ?? "",
                 LinksJson = JsonSerializer.Serialize(source.Actions
                     .Where(action => action.Kind == WebsiteSetupActionKind.ExternalLink)
@@ -191,6 +211,23 @@ public static class DevWorkflowDefaults
         Add("site-url", "connect-domain", "Check", DevWorkflowChecks.SiteUrlKnown,
             "Save site URL");
         return result;
+    }
+
+    private static IReadOnlyList<DevWorkflowSeedReplacement>
+        WebsiteSetupGuideTextReplacements()
+    {
+        var legacy = WebsiteSetupSteps(includeRepeatedGuideText: true)
+            .ToDictionary(step => step.Key, StringComparer.Ordinal);
+        var current = WebsiteSetupSteps(includeRepeatedGuideText: false)
+            .ToDictionary(step => step.Key, StringComparer.Ordinal);
+        return WebsiteSetupRepeatedGuideStepKeys.Select(key =>
+            new DevWorkflowSeedReplacement(
+                key,
+                legacy[key].Step,
+                current[key + "-guide-v2"],
+                "Website setup: repeated guide text was removed from derived checks.",
+                "Website setup: customized check text was left unchanged."))
+            .ToList();
     }
 
     private const string TaskPlanSections =

@@ -518,16 +518,22 @@ public class DevWorkflowService
                 db.Update(stored);
                 InsertAppliedSeedStep(
                     db, username, seedKey, workflowId, newKey, stored.Id);
-                messages.Add(replacement.ReplacedMessage);
+                AddReplacementMessage(messages, replacement.ReplacedMessage);
             }
             else
             {
                 InsertAppliedSeedStep(
                     db, username, seedKey, workflowId, newKey, stepId);
-                messages.Add(replacement.ChangedMessage);
+                AddReplacementMessage(messages, replacement.ChangedMessage);
             }
         }
         return messages;
+    }
+
+    private static void AddReplacementMessage(List<string> messages, string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message) && !messages.Contains(message, StringComparer.Ordinal))
+            messages.Add(message);
     }
 
     private static bool SeedStepsEquivalent(DevWorkflowStep left, DevWorkflowStep right) =>

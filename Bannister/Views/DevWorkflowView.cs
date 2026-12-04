@@ -421,7 +421,25 @@ public class DevWorkflowView : ContentView
         headingActions.Children.Add(skip);
         heading.Add(headingActions, 2, 0); stack.Children.Add(heading);
 
-        if (!string.IsNullOrWhiteSpace(step.Text) && (step.StepType is "Check" or "Manual"))
+        if (step.StepType == "Check" &&
+            _service.CheckHandlers.TryGetValue(step.CheckKind ?? "", out var checkHandler) &&
+            !string.IsNullOrWhiteSpace(checkHandler.Description))
+            stack.Children.Add((new Label
+            {
+                Text = checkHandler.Description,
+                FontSize = 12,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        string normalizedStepText = (step.Text ?? "").ReplaceLineEndings("\n").Trim();
+        bool earlierStepShowsText = normalizedStepText.Length > 0 && _steps
+            .TakeWhile(candidate => candidate.Id != step.Id)
+            .Any(candidate => candidate.StepType is "Check" or "Manual" &&
+                string.Equals(
+                    (candidate.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                    normalizedStepText,
+                    StringComparison.Ordinal));
+        if (normalizedStepText.Length > 0 && !earlierStepShowsText &&
+            (step.StepType is "Check" or "Manual"))
             stack.Children.Add((new Label
             {
                 Text = step.Text,
@@ -430,7 +448,7 @@ public class DevWorkflowView : ContentView
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
         foreach (var link in ReadLinks(step.LinksJson))
         {
-            var linkButton = Small(link.Label, ThemeKey.InfoBackground);
+            var linkButton = Small(link.Label, ThemeKey.SecondaryButtonBackground);
             linkButton.Clicked += async (_, _) =>
             {
                 try { await Launcher.OpenAsync(link.Url); }
