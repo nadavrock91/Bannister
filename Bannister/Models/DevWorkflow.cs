@@ -188,6 +188,28 @@ public class DevWorkflowSeedMarker
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
+[Table("dev_workflow_seed_workflows")]
+public class DevWorkflowSeedWorkflow
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public string SeedKey { get; set; } = "";
+    [Indexed] public int WorkflowId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("dev_workflow_seed_steps")]
+public class DevWorkflowSeedStep
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public string SeedKey { get; set; } = "";
+    [Indexed] public int WorkflowId { get; set; }
+    [Indexed] public string StepKey { get; set; } = "";
+    public int StepId { get; set; }
+    public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
+}
+
 [Table("dev_project_prompt_migrations")]
 public class DevProjectPromptMigration
 {

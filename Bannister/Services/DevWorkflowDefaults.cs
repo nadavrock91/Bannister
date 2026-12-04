@@ -4,60 +4,66 @@ namespace Bannister.Services;
 
 public static class DevWorkflowDefaults
 {
-    private static readonly IReadOnlyList<DevWorkflowStep> OriginalWebsiteSteps =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> OriginalWebsiteSteps =
     [
-        new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" },
-        new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = OriginalWebsiteQaTemplate }
+        new("check-git", new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" }),
+        new("copy-qa-template", new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = OriginalWebsiteQaTemplate })
     ];
 
-    private static readonly IReadOnlyList<DevWorkflowStep> WebsiteStepsV2 =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV2 =
     [
-        new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" },
-        new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = WebsiteQaTemplate },
-        new DevWorkflowStep { SortOrder = 2, StepType = "Paste list", Title = "Paste QA report", OutputName = "qa_items" },
-        new DevWorkflowStep
+        new("check-git", new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" }),
+        new("copy-qa-template", new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = WebsiteQaTemplate }),
+        new("paste-qa-report", new DevWorkflowStep { SortOrder = 2, StepType = "Paste list", Title = "Paste QA report", OutputName = "qa_items" }),
+        new("pick-first-qa-batch", new DevWorkflowStep
         {
             SortOrder = 3, StepType = "Pick items", Title = "Pick 5 from QA report",
             InputName = "qa_items", OutputName = "picked", PickCount = 5,
             IncludedGroups = "Missing\nBroken\nRough"
-        },
-        new DevWorkflowStep { SortOrder = 4, StepType = "Copy", Title = "Copy picked QA prompt", Text = WebsiteArcPrompt },
-        new DevWorkflowStep
+        }),
+        new("copy-picked-qa-prompt", new DevWorkflowStep { SortOrder = 4, StepType = "Copy", Title = "Copy picked QA prompt", Text = WebsiteArcPrompt }),
+        new("pick-random-qa-batch", new DevWorkflowStep
         {
             SortOrder = 5, StepType = "Pick items", Title = "Pick random batch from QA",
             InputName = "qa_items", OutputName = "picked", PickCount = 5,
             IncludedGroups = "Missing\nBroken\nRough"
-        },
-        new DevWorkflowStep { SortOrder = 6, StepType = "Copy", Title = "Copy Batch Prompt", Text = WebsiteArcPrompt }
+        }),
+        new("copy-batch-prompt", new DevWorkflowStep { SortOrder = 6, StepType = "Copy", Title = "Copy Batch Prompt", Text = WebsiteArcPrompt })
     ];
 
-    private static readonly IReadOnlyList<DevWorkflowStep> WebsiteStepsV3 =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV3 =
     [
         .. WebsiteStepsV2,
-        new DevWorkflowStep
+        new("paste-task-plan", new DevWorkflowStep
         {
             SortOrder = 7,
             StepType = "Paste sections",
             Title = "Paste task plan",
             SectionsJson = TaskPlanSections
-        },
-        new DevWorkflowStep
+        }),
+        new("copy-codex-prompt", new DevWorkflowStep
         {
             SortOrder = 8,
             StepType = "Copy",
             Title = "Copy Codex prompt",
             Text = "{output.codex_prompt}"
-        }
+        })
     ];
 
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
-        new DevWorkflowSeedDefinition(
-            "website-builder-flow-v3", "Website builder flow",
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-builder-flow", "Website builder flow",
             [new DevWorkflowVariableSeed("site_url", "The website address to test")],
             WebsiteStepsV3,
-            PreviousKey: "website-builder-flow-v2",
-            PreviousSteps: WebsiteStepsV2)
+            new DevWorkflowSeedRecovery(
+                "website-builder-flow-recovery-v4",
+                ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
+                [
+                    new DevWorkflowSeedVersion(OriginalWebsiteSteps),
+                    new DevWorkflowSeedVersion(WebsiteStepsV2),
+                    new DevWorkflowSeedVersion(WebsiteStepsV3)
+                ])))
     ];
 
     private const string TaskPlanSections =

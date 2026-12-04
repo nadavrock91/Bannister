@@ -39,13 +39,18 @@ public sealed record DevProjectPromptMigrationResult(
     string ReportText);
 
 public sealed record DevWorkflowVariableSeed(string Name, string Description);
+public sealed record DevWorkflowStepSeed(string Key, DevWorkflowStep Step);
+public sealed record DevWorkflowSeedVersion(IReadOnlyList<DevWorkflowStepSeed> Steps);
+public sealed record DevWorkflowSeedRecovery(
+    string MarkerKey,
+    IReadOnlyList<string> LegacyMarkerKeys,
+    IReadOnlyList<DevWorkflowSeedVersion> Versions);
 public sealed record DevWorkflowSeedDefinition(
     string Key,
     string WorkflowName,
     IReadOnlyList<DevWorkflowVariableSeed> Variables,
-    IReadOnlyList<DevWorkflowStep> Steps,
-    string? PreviousKey = null,
-    IReadOnlyList<DevWorkflowStep>? PreviousSteps = null);
+    IReadOnlyList<DevWorkflowStepSeed> Steps,
+    DevWorkflowSeedRecovery? Recovery = null);
 public sealed record DevTemplateExpansionResult(
     string Text,
     IReadOnlyList<string> MissingVariables,
@@ -82,11 +87,13 @@ public class DevWorkflowService
     private const string NeutralPromptInstruction = "Turn the task below into a Codex prompt.";
     private readonly DatabaseService _db;
     private readonly List<DevWorkflowSeedDefinition> _seeds = new();
+    private readonly SemaphoreSlim _seedGate = new(1, 1);
     private bool _initialized;
 
     public DevWorkflowService(DatabaseService db) => _db = db;
 
-    public void RegisterSeed(DevWorkflowSeedDefinition seed) => _seeds.Add(seed);
+    public void RegisterSeed(DevWorkflowSeedDefinition seed) =>
+        _seeds.Add(NormalizeSeedDefinition(seed));
 
     public Dictionary<string, DevRunHandler> Handlers { get; } = new(StringComparer.Ordinal);
     // Register host actions and parsers on the shared service at application startup.
@@ -138,9 +145,13 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowVariableDefinition>();
         await conn.CreateTableAsync<DevWorkflowProjectVariableValue>();
         await conn.CreateTableAsync<DevWorkflowSeedMarker>();
+        await conn.CreateTableAsync<DevWorkflowSeedWorkflow>();
+        await conn.CreateTableAsync<DevWorkflowSeedStep>();
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_variable_name ON dev_workflow_variable_definitions(Username, Name COLLATE NOCASE)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_variable ON dev_workflow_project_variable_values(Username, ProjectId, VariableDefinitionId)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed ON dev_workflow_seeds(Username, SeedKey)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_workflow ON dev_workflow_seed_workflows(Username, SeedKey)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_step ON dev_workflow_seed_steps(Username, SeedKey, WorkflowId, StepKey)");
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedWorkflowId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedProjectId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
@@ -169,19 +180,18 @@ public class DevWorkflowService
 
     public async Task<IReadOnlyList<DevWorkflowSeedResult>> EnsureSeedsAsync(string username)
     {
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        var results = new List<DevWorkflowSeedResult>();
-        foreach (var seed in _seeds)
+        await _seedGate.WaitAsync();
+        try
         {
-            string seedKey = seed.Key;
-            string message = "";
-            await conn.RunInTransactionAsync(db =>
+            await InitAsync();
+            var conn = await _db.GetConnectionAsync();
+            var results = new List<DevWorkflowSeedResult>();
+            foreach (var seed in _seeds)
             {
-                var marker = db.Table<DevWorkflowSeedMarker>()
-                    .FirstOrDefault(x => x.Username == username && x.SeedKey == seedKey);
-                if (marker != null) return;
-
+                string message = "";
+                bool recordRecoveryMarker = false;
+                await conn.RunInTransactionAsync(db =>
+                {
                 var definitions = db.Table<DevWorkflowVariableDefinition>()
                     .Where(x => x.Username == username).ToList();
                 foreach (var variable in seed.Variables)
@@ -202,62 +212,241 @@ public class DevWorkflowService
                     }
                 }
 
-                var workflows = db.Table<DevWorkflow>().Where(x => x.Username == username).ToList();
-                DevWorkflow? workflow = null;
-                if (!string.IsNullOrWhiteSpace(seed.PreviousKey) && seed.PreviousSteps != null)
+                string seedKey = seed.Key;
+                var provenance = db.Table<DevWorkflowSeedWorkflow>()
+                    .FirstOrDefault(x => x.Username == username && x.SeedKey == seedKey);
+                DevWorkflow? workflow;
+                if (provenance == null)
                 {
-                    string previousKey = seed.PreviousKey;
-                    bool previousSeeded = db.Table<DevWorkflowSeedMarker>()
-                        .FirstOrDefault(x => x.Username == username && x.SeedKey == previousKey) != null;
-                    if (previousSeeded)
+                    var recovery = FindRecoveryTarget(db, username, seed);
+                    if (recovery.Target != null)
                     {
-                        var allSteps = db.Table<DevWorkflowStep>()
-                            .Where(x => x.Username == username).ToList();
-                        workflow = workflows.FirstOrDefault(candidate =>
+                        workflow = recovery.Target;
+                        provenance = new DevWorkflowSeedWorkflow
                         {
-                            var candidateSteps = allSteps.Where(x => x.WorkflowId == candidate.Id)
-                                .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToList();
-                            return StepsMatchSeed(candidateSteps, seed.PreviousSteps);
-                        });
-                        if (workflow == null)
-                            message = $"{seed.WorkflowName} was changed or deleted, so its seeded steps were left alone.";
+                            Username = username,
+                            SeedKey = seedKey,
+                            WorkflowId = workflow.Id,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        db.Insert(provenance);
+                        foreach (var pair in recovery.AppliedSteps)
+                            InsertAppliedSeedStep(db, username, seedKey, workflow.Id, pair.Key, pair.Value.Id);
+                        recordRecoveryMarker = seed.Recovery != null;
+                        if (recovery.CandidateCount > 1)
+                            message = $"{seed.WorkflowName}: recovered '{workflow.Name}' (workflow {workflow.Id}), the closest of {recovery.CandidateCount} possible workflows.";
+                    }
+                    else if (HasLegacySeedMarker(db, username, seed))
+                    {
+                        message = $"{seed.WorkflowName}: recovery could not find the previously seeded workflow; it will retry next time.";
+                        return;
+                    }
+                    else
+                    {
+                        var workflows = db.Table<DevWorkflow>().Where(x => x.Username == username).ToList();
+                        workflow = new DevWorkflow
+                        {
+                            Username = username,
+                            Name = seed.WorkflowName,
+                            SortOrder = workflows.Count == 0 ? 0 : workflows.Max(x => x.SortOrder) + 1
+                        };
+                        db.Insert(workflow);
+                        provenance = new DevWorkflowSeedWorkflow
+                        {
+                            Username = username,
+                            SeedKey = seedKey,
+                            WorkflowId = workflow.Id,
+                            CreatedAt = DateTime.UtcNow
+                        };
+                        db.Insert(provenance);
+                        var createdTitles = AddMissingSeedSteps(db, username, seed, workflow);
+                        message = $"Created {seed.WorkflowName} with {createdTitles.Count} built-in step(s).";
+                        return;
                     }
                 }
-
-                if (workflow == null && string.IsNullOrEmpty(message))
+                else
                 {
-                    workflow = new DevWorkflow
-                    {
-                        Username = username,
-                        Name = seed.WorkflowName,
-                        SortOrder = workflows.Count == 0 ? 0 : workflows.Max(x => x.SortOrder) + 1
-                    };
-                    db.Insert(workflow);
-                    message = $"Created {seed.WorkflowName}.";
+                    int workflowId = provenance.WorkflowId;
+                    workflow = db.Table<DevWorkflow>().FirstOrDefault(x =>
+                        x.Username == username && x.Id == workflowId);
+                    if (workflow == null) return;
                 }
 
-                if (workflow != null)
+                var addedTitles = AddMissingSeedSteps(db, username, seed, workflow);
+                if (addedTitles.Count > 0)
                 {
-                    int workflowId = workflow.Id;
-                    foreach (var oldStep in db.Table<DevWorkflowStep>()
-                                 .Where(x => x.Username == username && x.WorkflowId == workflowId).ToList())
-                        db.Delete(oldStep);
-                    foreach (var source in seed.Steps.OrderBy(x => x.SortOrder))
-                        db.Insert(CloneSeedStep(source, username, workflowId));
-                    if (!string.IsNullOrWhiteSpace(seed.PreviousKey) &&
-                        message.Length == 0)
-                        message = $"Updated {workflow.Name} because its steps still matched the previous seed.";
+                    string added = $"{seed.WorkflowName}: added {string.Join(", ", addedTitles)}.";
+                    message = message.Length == 0 ? added : message + " " + added;
                 }
-                db.Insert(new DevWorkflowSeedMarker
+                if (recordRecoveryMarker && seed.Recovery != null)
                 {
-                    Username = username,
-                    SeedKey = seedKey,
-                    CreatedAt = DateTime.UtcNow
+                    string recoveryKey = seed.Recovery.MarkerKey;
+                    var marker = db.Table<DevWorkflowSeedMarker>().FirstOrDefault(x =>
+                        x.Username == username && x.SeedKey == recoveryKey);
+                    if (marker == null)
+                        db.Insert(new DevWorkflowSeedMarker
+                        {
+                            Username = username,
+                            SeedKey = recoveryKey,
+                            CreatedAt = DateTime.UtcNow
+                        });
+                }
                 });
-            });
-            if (message.Length > 0) results.Add(new(seedKey, message));
+                if (message.Length > 0) results.Add(new(seed.Key, message));
+            }
+            return results;
         }
-        return results;
+        finally
+        {
+            _seedGate.Release();
+        }
+    }
+
+    private sealed record SeedRecoveryTarget(
+        DevWorkflow? Target,
+        IReadOnlyDictionary<string, DevWorkflowStep> AppliedSteps,
+        int CandidateCount);
+
+    private static SeedRecoveryTarget FindRecoveryTarget(
+        SQLiteConnection db, string username, DevWorkflowSeedDefinition seed)
+    {
+        if (seed.Recovery == null)
+            return new(null, new Dictionary<string, DevWorkflowStep>(), 0);
+
+        var workflows = db.Table<DevWorkflow>().Where(x => x.Username == username).ToList();
+        var allSteps = db.Table<DevWorkflowStep>().Where(x => x.Username == username).ToList();
+        var versions = seed.Recovery.Versions.Append(new DevWorkflowSeedVersion(seed.Steps)).ToList();
+        var candidates = new List<(DevWorkflow Workflow, Dictionary<string, DevWorkflowStep> Applied,
+            bool Exact, bool Named)>();
+        foreach (var workflow in workflows)
+        {
+            var actual = allSteps.Where(x => x.WorkflowId == workflow.Id)
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToList();
+            Dictionary<string, DevWorkflowStep> best = new(StringComparer.Ordinal);
+            bool exact = false;
+            foreach (var version in versions)
+            {
+                var matched = MatchSeedSteps(actual, version.Steps);
+                if (matched.Count > best.Count) best = matched;
+                if (matched.Count == version.Steps.Count && actual.Count == version.Steps.Count)
+                    exact = true;
+            }
+            bool named = string.Equals(workflow.Name, seed.WorkflowName, StringComparison.OrdinalIgnoreCase);
+            if (named || exact)
+                candidates.Add((workflow, best, exact, named));
+        }
+
+        var selected = candidates
+            .OrderByDescending(x => x.Applied.Count)
+            .ThenByDescending(x => x.Exact)
+            .ThenByDescending(x => x.Named)
+            .ThenBy(x => x.Workflow.SortOrder)
+            .ThenBy(x => x.Workflow.Id)
+            .FirstOrDefault();
+        return selected.Workflow == null
+            ? new(null, new Dictionary<string, DevWorkflowStep>(), 0)
+            : new(selected.Workflow, selected.Applied, candidates.Count);
+    }
+
+    private static Dictionary<string, DevWorkflowStep> MatchSeedSteps(
+        IReadOnlyList<DevWorkflowStep> actual, IReadOnlyList<DevWorkflowStepSeed> expected)
+    {
+        var matched = new Dictionary<string, DevWorkflowStep>(StringComparer.Ordinal);
+        var usedIds = new HashSet<int>();
+        foreach (var seeded in expected)
+        {
+            var found = actual.FirstOrDefault(step =>
+                !usedIds.Contains(step.Id) && SeedStepSignatureMatches(step, seeded.Step));
+            if (found == null) continue;
+            usedIds.Add(found.Id);
+            matched[seeded.Key] = found;
+        }
+        return matched;
+    }
+
+    private static bool SeedStepSignatureMatches(DevWorkflowStep left, DevWorkflowStep right) =>
+        NormalizeComparable(left.StepType) == NormalizeComparable(right.StepType) &&
+        NormalizeComparable(left.Title) == NormalizeComparable(right.Title) &&
+        NormalizeComparable(left.Text) == NormalizeComparable(right.Text);
+
+    private static string NormalizeComparable(string? value) =>
+        (value ?? "").ReplaceLineEndings("\n").Trim();
+
+    private static bool HasLegacySeedMarker(
+        SQLiteConnection db, string username, DevWorkflowSeedDefinition seed)
+    {
+        if (seed.Recovery == null) return false;
+        foreach (string markerKey in seed.Recovery.LegacyMarkerKeys)
+        {
+            string key = markerKey;
+            if (db.Table<DevWorkflowSeedMarker>().FirstOrDefault(x =>
+                    x.Username == username && x.SeedKey == key) != null)
+                return true;
+        }
+        return false;
+    }
+
+    private static List<string> AddMissingSeedSteps(
+        SQLiteConnection db, string username, DevWorkflowSeedDefinition seed, DevWorkflow workflow)
+    {
+        int workflowId = workflow.Id;
+        string seedKey = seed.Key;
+        var existingSteps = db.Table<DevWorkflowStep>()
+            .Where(x => x.Username == username && x.WorkflowId == workflowId)
+            .ToList();
+        var applied = db.Table<DevWorkflowSeedStep>()
+            .Where(x => x.Username == username && x.SeedKey == seedKey && x.WorkflowId == workflowId)
+            .ToList()
+            .ToDictionary(x => x.StepKey, StringComparer.Ordinal);
+        bool useSeedOrder = existingSteps.Count == 0 && applied.Count == 0;
+        var addedTitles = new List<string>();
+        for (int i = 0; i < seed.Steps.Count; i++)
+        {
+            var seeded = seed.Steps[i];
+            if (applied.ContainsKey(seeded.Key)) continue;
+
+            int sortOrder = useSeedOrder
+                ? seeded.Step.SortOrder
+                : existingSteps.Count == 0 ? 0 : existingSteps.Max(x => x.SortOrder) + 1;
+            if (!useSeedOrder && i > 0 &&
+                applied.TryGetValue(seed.Steps[i - 1].Key, out var preceding))
+            {
+                var precedingStep = existingSteps.FirstOrDefault(x => x.Id == preceding.StepId);
+                if (precedingStep != null)
+                {
+                    var lastStep = existingSteps.OrderBy(x => x.SortOrder).ThenBy(x => x.Id).Last();
+                    sortOrder = lastStep.Id == precedingStep.Id
+                        ? precedingStep.SortOrder + 1
+                        : precedingStep.SortOrder;
+                }
+            }
+            var step = CloneSeedStep(seeded.Step, username, workflowId);
+            step.SortOrder = sortOrder;
+            db.Insert(step);
+            existingSteps.Add(step);
+            var appliedStep = InsertAppliedSeedStep(
+                db, username, seedKey, workflowId, seeded.Key, step.Id);
+            applied[seeded.Key] = appliedStep;
+            addedTitles.Add(string.IsNullOrWhiteSpace(step.Title) ? seeded.Key : step.Title);
+        }
+        return addedTitles;
+    }
+
+    private static DevWorkflowSeedStep InsertAppliedSeedStep(
+        SQLiteConnection db, string username, string seedKey, int workflowId,
+        string stepKey, int stepId)
+    {
+        var applied = new DevWorkflowSeedStep
+        {
+            Username = username,
+            SeedKey = seedKey,
+            WorkflowId = workflowId,
+            StepKey = stepKey,
+            StepId = stepId,
+            AppliedAt = DateTime.UtcNow
+        };
+        db.Insert(applied);
+        return applied;
     }
 
     private static DevWorkflowStep CloneSeedStep(
@@ -286,29 +475,52 @@ public class DevWorkflowService
         SectionsJson = source.SectionsJson
     };
 
-    private static bool StepsMatchSeed(
-        IReadOnlyList<DevWorkflowStep> actual, IReadOnlyList<DevWorkflowStep> expected)
-    {
-        var orderedExpected = expected.OrderBy(x => x.SortOrder).ToList();
-        if (actual.Count != orderedExpected.Count) return false;
-        for (int i = 0; i < actual.Count; i++)
+    public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
+        seed with
         {
-            var left = actual[i];
-            var right = orderedExpected[i];
-            if (left.SortOrder != right.SortOrder || left.StepType != right.StepType ||
-                left.Title != right.Title || left.Text != right.Text ||
-                left.UseAllConstraints != right.UseAllConstraints || left.CheckKind != right.CheckKind ||
-                left.WrapPrefix != right.WrapPrefix || left.WrapSuffix != right.WrapSuffix ||
-                left.InputName != right.InputName || left.OutputName != right.OutputName ||
-                left.Parser != right.Parser || left.BeginMarker != right.BeginMarker ||
-                left.EndMarker != right.EndMarker || left.ApprovedNext != right.ApprovedNext ||
-                left.RejectedNext != right.RejectedNext || left.AppendConstraints != right.AppendConstraints ||
-                (left.PickCount ?? 5) != (right.PickCount ?? 5) ||
-                left.IncludedGroups != right.IncludedGroups || left.SectionsJson != right.SectionsJson)
-                return false;
-        }
-        return true;
-    }
+            Steps = seed.Steps.Select(NormalizeSeedStep).ToList(),
+            Recovery = seed.Recovery == null
+                ? null
+                : seed.Recovery with
+                {
+                    Versions = seed.Recovery.Versions
+                        .Select(version => new DevWorkflowSeedVersion(
+                            version.Steps.Select(NormalizeSeedStep).ToList()))
+                        .ToList()
+                }
+        };
+
+    private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
+        seeded with { Step = NormalizeSeedStep(seeded.Step) };
+
+    private static DevWorkflowStep NormalizeSeedStep(DevWorkflowStep source) => new()
+    {
+        SortOrder = source.SortOrder,
+        StepType = NormalizeSeedText(source.StepType),
+        Title = NormalizeSeedText(source.Title),
+        Text = NormalizeSeedText(source.Text),
+        UseAllConstraints = source.UseAllConstraints,
+        CheckKind = NormalizeSeedText(source.CheckKind),
+        WrapPrefix = NormalizeSeedText(source.WrapPrefix),
+        WrapSuffix = NormalizeSeedText(source.WrapSuffix),
+        InputName = NormalizeNullableSeedText(source.InputName),
+        OutputName = NormalizeNullableSeedText(source.OutputName),
+        Parser = NormalizeNullableSeedText(source.Parser),
+        BeginMarker = NormalizeNullableSeedText(source.BeginMarker),
+        EndMarker = NormalizeNullableSeedText(source.EndMarker),
+        ApprovedNext = NormalizeNullableSeedText(source.ApprovedNext),
+        RejectedNext = NormalizeNullableSeedText(source.RejectedNext),
+        AppendConstraints = source.AppendConstraints,
+        PickCount = source.PickCount,
+        IncludedGroups = NormalizeSeedText(source.IncludedGroups),
+        SectionsJson = NormalizeSeedText(source.SectionsJson)
+    };
+
+    private static string NormalizeSeedText(string? value) =>
+        (value ?? "").ReplaceLineEndings("\n");
+
+    private static string? NormalizeNullableSeedText(string? value) =>
+        value?.ReplaceLineEndings("\n");
 
     public async Task<DevProjectPromptMigrationResult> EnsureProjectPromptMigrationAsync(string username)
     {
