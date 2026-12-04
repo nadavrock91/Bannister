@@ -212,19 +212,63 @@ public static class DevWorkflowDefaults
         .. CreateWebsiteCompletionTail(4)
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteAddMissingFeatureSteps =
+    [
+        CheckGitStep,
+        new("paste-qa-report", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Paste list",
+            Title = "Paste QA report",
+            OutputName = "qa_items"
+        }),
+        new("pick-missing-feature", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Pick items",
+            Title = "Pick a missing feature",
+            InputName = "qa_items",
+            OutputName = "missing_feature",
+            PickCount = 1,
+            IncludedGroups = "Missing"
+        }),
+        new("copy-missing-progress-qa", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Copy",
+            Title = "Copy missing progress QA",
+            Text = WebsiteMissingProgressQaPrompt
+        }),
+        new("copy-next-missing-task", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Wrap & Copy",
+            Title = "Paste progress QA and copy next task",
+            Text = "Paste the focused QA result. It will be wrapped in the next-task planning prompt.",
+            WrapPrefix = WebsiteMissingTaskPrefix,
+            WrapSuffix = WebsiteMissingTaskSuffix
+        }),
+        CreatePasteTaskPlanStep(5),
+        CreateCopyCodexPromptStep(6),
+        .. CreateWebsiteCompletionTail(7)
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowVariableSeed> WebsiteWorkflowVariables =
+    [
+        new("site_url", "The website address to test"),
+        new(
+            "deploy_check_url",
+            "Page where you can see whether the latest deploy finished, e.g. your Vercel deployments page https://vercel.com/<team>/~/deployments, or the live site."),
+        new(
+            "deploy_command",
+            "Command that deploys this project, run in its folder")
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-builder-flow", "Website builder flow",
-            [
-                new DevWorkflowVariableSeed("site_url", "The website address to test"),
-                new DevWorkflowVariableSeed(
-                    "deploy_check_url",
-                    "Page where you can see whether the latest deploy finished, e.g. your Vercel deployments page https://vercel.com/<team>/~/deployments, or the live site."),
-                new DevWorkflowVariableSeed(
-                    "deploy_command",
-                    "Command that deploys this project, run in its folder")
-            ],
+            WebsiteWorkflowVariables,
             WebsiteStepsV7,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
@@ -266,16 +310,12 @@ public static class DevWorkflowDefaults
             ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-manual-task-flow", "Website manual task",
-            [
-                new DevWorkflowVariableSeed("site_url", "The website address to test"),
-                new DevWorkflowVariableSeed(
-                    "deploy_check_url",
-                    "Page where you can see whether the latest deploy finished, e.g. your Vercel deployments page https://vercel.com/<team>/~/deployments, or the live site."),
-                new DevWorkflowVariableSeed(
-                    "deploy_command",
-                    "Command that deploys this project, run in its folder")
-            ],
+            WebsiteWorkflowVariables,
             WebsiteManualTaskSteps)),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-add-missing-feature-flow", "Website add missing feature",
+            WebsiteWorkflowVariables,
+            WebsiteAddMissingFeatureSteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",
             [
@@ -468,6 +508,74 @@ public static class DevWorkflowDefaults
     The CODEX PROMPT must end with these instructions verbatim:
     IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. Do NOT stage or commit changes. Only edit files. Bannister will run the commit and push for you after you output the commit message below.
     At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing everything you did>
+
+    {project.constraints}
+    """;
+
+    private const string WebsiteMissingProgressQaPrompt = """
+    I need a focused QA report on a specific MISSING feature being actively developed.
+
+    MISSING FEATURE AND DESCRIPTION:
+    {output.missing_feature}
+
+    TASKS COMPLETED SO FAR: 0
+
+    Visit the live site and evaluate ONLY the progress toward implementing this specific missing feature.
+
+    Report in strict C# format:
+
+    ```csharp
+    qaReport.CapturedAt = "<ISO 8601 UTC timestamp>";
+
+    // What parts of the missing feature are now working
+    qaReport.Working[1] = "...";
+
+    // What is broken in the implementation so far (bugs blocking progress)
+    qaReport.Broken[1].Title = "...";
+    qaReport.Broken[1].Detail = "...";
+
+    // What is rough/incomplete in the implementation
+    qaReport.Rough[1].Title = "...";
+    qaReport.Rough[1].Detail = "...";
+
+    // What sub-parts of this feature are still missing
+    qaReport.Missing[1].Title = "...";
+    qaReport.Missing[1].Detail = "...";
+    ```
+
+    Focus ONLY on this feature. Do not report on unrelated site issues.
+
+    {project.constraints}
+    """;
+
+    private const string WebsiteMissingTaskPrefix = """
+    You are planning the next task toward implementing a specific MISSING feature for a website project.
+
+    MISSING FEATURE AND DESCRIPTION:
+    {output.missing_feature}
+
+    TASKS COMPLETED SO FAR: 0
+
+    CURRENT PROGRESS QA REPORT:
+    """;
+
+    private const string WebsiteMissingTaskSuffix = """
+    RULE: Every task MUST advance this missing feature. The only exception is if a BROKEN item in the progress QA is a fatal bug that blocks further progress — in that case, fix that bug as the task, then continue toward the missing feature in the next cycle.
+
+    Break the next step into a single tractable Codex task. Be specific about file paths, function names, and expected behavior.
+
+    Output format — return ONLY these two sections in this order, no explanation, no preamble, no closing remarks:
+
+    ARC TITLE:
+    <one short title, 6-12 words>
+
+    CODEX PROMPT:
+    <the full codex prompt for this single task>
+
+    The CODEX PROMPT section should end with these instructions to Codex verbatim:
+
+    "IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. Do NOT stage or commit changes. Only edit files. Bannister will run the commit and push for you after you output the commit message below.
+    At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing everything you did across all changes>"
 
     {project.constraints}
     """;
