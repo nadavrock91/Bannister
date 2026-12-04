@@ -55,6 +55,7 @@
     <Compile Include="..\Bannister\Views\DevWorkflowView.cs" Link="Views\DevWorkflowView.cs" />
     <Compile Include="..\Bannister\Views\DevWorkflowEditorView.cs" Link="Views\DevWorkflowEditorView.cs" />
     <Compile Include="..\Bannister\Views\ModeThemedPage.cs" Link="Views\ModeThemedPage.cs" />
+    <Compile Include="..\Bannister\Views\StreamingCommandView.cs" Link="Views\StreamingCommandView.cs" />
     <Compile Include="..\Bannister\Views\ViewportPopup.cs" Link="Views\ViewportPopup.cs" />
     <Compile Include="..\Bannister\Security\PasswordHasher.cs" Link="Security\PasswordHasher.cs" />
     <None Include="..\Bannister\Services\SyncService.cs" Link="Services\SyncService.cs" />

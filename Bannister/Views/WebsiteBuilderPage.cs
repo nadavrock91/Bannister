@@ -334,11 +334,8 @@ Output ONLY the C# code block.
     private readonly Button _editDeployCommandButton;
     private readonly Label _promptConstraintsLabel;
     private readonly Button _editPromptConstraintsButton;
-    private readonly Editor _deployLogEditor;
-    private readonly Frame _deployLogFrame;
-    private readonly Button _cancelDeployButton;
+    private readonly StreamingCommandView _deployCommandView;
     private bool _deployRetryMode;
-    private CancellationTokenSource? _deployCts;
     private readonly Button _copyCodexCommandButton;
     private readonly Button _openTerminalButton;
     private readonly Button _deleteProjectButton;
@@ -1258,50 +1255,13 @@ Output ONLY the C# code block.
         };
 
         // Deploy log panel — hidden by default, shown during deploy
-        _deployLogEditor = (new Editor
+        _deployCommandView = new StreamingCommandView(
+            outputHeight: 200,
+            headingText: "Deploy Output",
+            cancelButtonText: "Cancel Deploy")
         {
-            IsReadOnly = true,
-            AutoSize = EditorAutoSizeOption.Disabled,
-            HeightRequest = 200,
-            FontFamily = "Consolas",
-            FontSize = 11,
             IsVisible = false
-        }).ThemeColor(Editor.BackgroundColorProperty, ThemeKey.MediaBackground).ThemeColor(Editor.TextColorProperty, ThemeKey.MediaText);
-
-        _cancelDeployButton = (new Button
-        {
-            Text = "Cancel Deploy",
-            CornerRadius = 8,
-            HeightRequest = 36,
-            FontSize = 12,
-            IsVisible = false
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.ErrorButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        _cancelDeployButton.Clicked += (_, _) =>
-        {
-            _deployCts?.Cancel();
         };
-
-        _deployLogFrame = (new Frame
-        {
-            Padding = 8,
-            CornerRadius = 8,
-            IsVisible = false,
-            Content = new VerticalStackLayout
-            {
-                Spacing = 6,
-                Children =
-                {
-                    (new Label
-                    {
-                        Text = "Deploy Output",
-                        FontSize = 13,
-                        FontAttributes = FontAttributes.Bold
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.MediaText, ThemeKey.PageText1),
-                    _deployLogEditor,
-                    _cancelDeployButton
-                }
-            }
-        }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.NeutralDarkButton).ThemeColor(Microsoft.Maui.Controls.Frame.BackgroundColorProperty, ThemeKey.MediaBackground);
 
         _copyCodexCommandButton = (new Button
         {
@@ -1390,7 +1350,7 @@ Output ONLY the C# code block.
                 _editDeployDashboardButton,
                 _deployCommandLabel,
                 _editDeployCommandButton,
-                _deployLogFrame,
+                _deployCommandView,
                 _promptConstraintsLabel,
                 _editPromptConstraintsButton,
                 restoreDefaultConstraintsButton
@@ -1987,7 +1947,7 @@ Output ONLY the C# code block.
     {
         _deployRetryMode = false;
         _commitAndPushButton.Text = "Commit & Push";
-        _deployLogFrame.IsVisible = false;
+        _deployCommandView.IsVisible = false;
         _currentProjectId = project.Id;
         _currentIdeaId = 0;
         UpdateTaskCounterDisplay(project);
@@ -4220,7 +4180,7 @@ Output ONLY the C# code block.
 
         _deployRetryMode = false;
         _commitAndPushButton.Text = "Commit & Push";
-        _deployLogFrame.IsVisible = false;
+        _deployCommandView.IsVisible = false;
 
         try
         {
@@ -4512,143 +4472,68 @@ Output ONLY the C# code block.
             return false;
         }
 
-        _deployLogEditor.Text = "";
-        _deployLogFrame.IsVisible = true;
-        _deployLogEditor.IsVisible = true;
-        _cancelDeployButton.IsVisible = true;
+        _deployCommandView.IsVisible = true;
+        var result = await _deployCommandView.RunShellCommandAsync(
+            project.CodebasePath, project.DeployCommand);
+        var logLines = result.OutputLines;
 
-        var logLines = new List<string>();
-
-        void AppendLog(string line)
+        if (result.Succeeded)
         {
-            logLines.Add(line);
-            // Keep last 200 lines to avoid memory issues
-            if (logLines.Count > 200)
-                logLines.RemoveAt(0);
-            _deployLogEditor.Text = string.Join("\n", logLines);
-        }
+            _deployCommandView.AppendLine("");
+            _deployCommandView.AppendLine("Deploy succeeded (exit code 0).");
 
-        AppendLog($"$ cd {project.CodebasePath}");
-        AppendLog($"$ {project.DeployCommand}");
-        AppendLog("");
+            // Try to parse production URL from output
+            var productionUrl = logLines
+                .Select(l => l.Trim())
+                .Where(l => l.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                .Where(l => !l.Contains(".vercel.app", StringComparison.OrdinalIgnoreCase))
+                .LastOrDefault();
 
-        _deployCts = new CancellationTokenSource();
-
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo
+            if (!string.IsNullOrWhiteSpace(productionUrl) &&
+                string.IsNullOrWhiteSpace(project.SiteUrl))
             {
-                FileName = "cmd.exe",
-                Arguments = $"/c {project.DeployCommand}",
-                WorkingDirectory = project.CodebasePath,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            using var process = new System.Diagnostics.Process { StartInfo = psi };
-
-            process.OutputDataReceived += (_, e) =>
-            {
-                if (e.Data != null)
-                    MainThread.BeginInvokeOnMainThread(() => AppendLog(e.Data));
-            };
-
-            process.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data != null)
-                    MainThread.BeginInvokeOnMainThread(() => AppendLog($"[stderr] {e.Data}"));
-            };
-
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            // Register cancellation
-            _deployCts.Token.Register(() =>
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-            });
-
-            await process.WaitForExitAsync(_deployCts.Token);
-
-            if (process.ExitCode == 0)
-            {
-                AppendLog("");
-                AppendLog("Deploy succeeded (exit code 0).");
-
-                // Try to parse production URL from output
-                var productionUrl = logLines
-                    .Select(l => l.Trim())
-                    .Where(l => l.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                    .Where(l => !l.Contains(".vercel.app", StringComparison.OrdinalIgnoreCase))
-                    .LastOrDefault();
-
-                if (!string.IsNullOrWhiteSpace(productionUrl) &&
-                    string.IsNullOrWhiteSpace(project.SiteUrl))
+                try
                 {
-                    try
-                    {
-                        project.SiteUrl = productionUrl;
-                        await _projectService.SaveAsync(project);
-                    }
-                    catch { }
+                    project.SiteUrl = productionUrl;
+                    await _projectService.SaveAsync(project);
                 }
-
-                _deployLogFrame.IsVisible = false;
-                _cancelDeployButton.IsVisible = false;
-
-                await DisplayAlert("Deploy Succeeded",
-                    !string.IsNullOrWhiteSpace(productionUrl)
-                        ? $"Production URL: {productionUrl}"
-                        : "Deploy completed successfully.",
-                    "OK");
-
-                return true;
+                catch { }
             }
-            else
-            {
-                AppendLog("");
-                AppendLog($"Deploy FAILED (exit code {process.ExitCode}).");
 
-                // Show last 20 lines
-                var lastLines = logLines.TakeLast(20).ToList();
-
-                _cancelDeployButton.IsVisible = false;
-
-                await DisplayAlert("Deploy Failed",
-                    $"Exit code: {process.ExitCode}\n\nLast output:\n{string.Join("\n", lastLines.TakeLast(10))}",
-                    "OK");
-
-                return false;
-            }
+            _deployCommandView.IsVisible = false;
+            await DisplayAlert("Deploy Succeeded",
+                !string.IsNullOrWhiteSpace(productionUrl)
+                    ? $"Production URL: {productionUrl}"
+                    : "Deploy completed successfully.",
+                "OK");
+            return true;
         }
-        catch (OperationCanceledException)
-        {
-            AppendLog("");
-            AppendLog("Deploy cancelled by user.");
-            _cancelDeployButton.IsVisible = false;
 
+        if (result.Cancelled)
+        {
+            _deployCommandView.AppendLine("");
+            _deployCommandView.AppendLine("Deploy cancelled by user.");
             await DisplayAlert("Deploy Cancelled", "Deploy was cancelled. You can retry.", "OK");
             return false;
         }
-        catch (Exception ex)
-        {
-            AppendLog("");
-            AppendLog($"Deploy error: {ex.Message}");
-            _cancelDeployButton.IsVisible = false;
 
+        if (!result.Started)
+        {
+            _deployCommandView.AppendLine("");
+            _deployCommandView.AppendLine($"Deploy error: {result.Error}");
             await DisplayAlert("Deploy Error",
-                $"Could not run deploy command:\n{ex.Message}\n\nMake sure the CLI tool is installed and accessible from PATH.",
+                $"Could not run deploy command:\n{result.Error}\n\nMake sure the CLI tool is installed and accessible from PATH.",
                 "OK");
             return false;
         }
-        finally
-        {
-            _deployCts?.Dispose();
-            _deployCts = null;
-        }
+
+        _deployCommandView.AppendLine("");
+        _deployCommandView.AppendLine($"Deploy FAILED (exit code {result.ExitCode}).");
+        var lastLines = _deployCommandView.Lines.TakeLast(20).ToList();
+        await DisplayAlert("Deploy Failed",
+            $"Exit code: {result.ExitCode}\n\nLast output:\n{string.Join("\n", lastLines.TakeLast(10))}",
+            "OK");
+        return false;
     }
 
     private async Task CheckDeploymentAsync()
@@ -4777,7 +4662,7 @@ Output ONLY the C# code block.
             if (await _projectService.CompleteWorkflowAsync(project.Id, project.PendingTaskTitle))
             {
                 _deployRetryMode = false;
-                _deployLogFrame.IsVisible = false;
+                _deployCommandView.IsVisible = false;
 
                 // Increment missing focus task count if in missing focus mode
                 if (!string.IsNullOrWhiteSpace(project.ActiveMissingTitle))

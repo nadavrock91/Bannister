@@ -75,7 +75,6 @@ public enum DevVercelFailureKind
 {
     None,
     NotInstalled,
-    NodeMissing,
     NotLoggedIn,
     NotLinked,
     Other
@@ -86,7 +85,7 @@ public sealed record DevVercelResult(
     DevVercelFailureKind FailureKind,
     string Explanation)
 {
-    public bool Succeeded => Process.Succeeded && !string.IsNullOrWhiteSpace(ProductionUrl);
+    public bool Succeeded => Process.Succeeded;
 }
 public sealed record DevWorkflowListValue(string? Text, IReadOnlyList<string>? Items);
 public sealed record DevWorkflowListItem(
@@ -2426,57 +2425,24 @@ public class DevWorkflowService
 #endif
     }
 
-    public async Task<DevVercelResult> VercelDeployAsync(
-        string folder,
-        Action<string> appendOutput,
-        CancellationToken cancellationToken)
+    public DevVercelResult InterpretVercelDeployResult(
+        DevProcessResult process,
+        IReadOnlyList<string> outputLines)
     {
 #if WINDOWS
-        if (string.IsNullOrWhiteSpace(folder))
-            return VercelFailure(
-                DevVercelFailureKind.Other, "No project folder is set on this machine.");
-        if (!Directory.Exists(folder))
-            return VercelFailure(
-                DevVercelFailureKind.Other, $"Project folder does not exist: {folder}");
-        var vercel = ResolveNpmCommand("vercel", "vercel", "dist", "index.js");
-        if (vercel == null)
-            return VercelFailure(
-                DevVercelFailureKind.NotInstalled,
-                "Vercel isn't installed on this computer.");
-        if (!Directory.Exists(Path.Combine(folder, ".vercel")))
-            return VercelFailure(
-                DevVercelFailureKind.NotLinked,
-                "This folder isn't linked to a Vercel project yet.");
-
-        var output = new List<string>();
-        object outputLock = new();
-        void Capture(string line)
-        {
-            lock (outputLock) output.Add(line);
-            appendOutput(line);
-        }
-
-        appendOutput("$ vercel --prod --yes");
-        appendOutput("");
-        var deployArguments = vercel.PrefixArguments
-            .Concat(["--prod", "--yes"])
-            .ToList();
-        var process = await RunStreamingProcessAsync(
-            vercel.FileName, folder, deployArguments, Capture, cancellationToken);
-        string combined;
-        lock (outputLock) combined = string.Join("\n", output);
+        string combined = string.Join("\n", outputLines);
         if (process.Succeeded)
         {
             string? url = FindVercelProductionUrl(combined);
-            return string.IsNullOrWhiteSpace(url)
-                ? new(process, null, DevVercelFailureKind.Other,
-                    "Vercel finished successfully, but no production URL was found in its output.")
-                : new(process, url, DevVercelFailureKind.None, "");
+            return new(process, url, DevVercelFailureKind.None, "");
         }
         if (process.Cancelled)
             return new(process, null, DevVercelFailureKind.Other, "Cancelled.");
 
         string normalized = StripAnsi(combined).ToLowerInvariant();
+        if (VercelOutputMeansNotInstalled(normalized))
+            return new(process, null, DevVercelFailureKind.NotInstalled,
+                "Vercel isn't installed on this computer.");
         if (VercelOutputNeedsLogin(normalized))
             return new(process, null, DevVercelFailureKind.NotLoggedIn,
                 "You're not logged in to Vercel on this computer.");
@@ -2488,42 +2454,8 @@ public class DevWorkflowService
             : $"Vercel exited with code {process.ExitCode}.";
         return new(process, null, DevVercelFailureKind.Other, explanation);
 #else
-        await Task.CompletedTask;
-        return VercelFailure(
-            DevVercelFailureKind.Other, "Local processes are not available in this host.");
-#endif
-    }
-
-    public async Task<DevVercelResult> InstallVercelAsync(
-        string folder,
-        Action<string> appendOutput,
-        CancellationToken cancellationToken)
-    {
-#if WINDOWS
-        var npm = ResolveNpmCommand("npm", "npm", "bin", "npm-cli.js");
-        if (npm == null)
-            return VercelFailure(
-                DevVercelFailureKind.NodeMissing,
-                "Node.js needs to be installed first.");
-        appendOutput("$ npm install -g vercel");
-        appendOutput("");
-        var installArguments = npm.PrefixArguments
-            .Concat(["install", "-g", "vercel"])
-            .ToList();
-        var process = await RunStreamingProcessAsync(
-            npm.FileName, folder, installArguments, appendOutput,
-            cancellationToken);
-        return process.Succeeded
-            ? new(process, null, DevVercelFailureKind.None,
-                "Vercel was installed. Retry the deploy.")
-            : new(process, null, DevVercelFailureKind.Other,
-                string.IsNullOrWhiteSpace(process.Error)
-                    ? $"npm exited with code {process.ExitCode}."
-                    : process.Error);
-#else
-        await Task.CompletedTask;
-        return VercelFailure(
-            DevVercelFailureKind.Other, "Local processes are not available in this host.");
+        return new(process, null, DevVercelFailureKind.Other,
+            "Local processes are not available in this host.");
 #endif
     }
 
@@ -2533,22 +2465,17 @@ public class DevWorkflowService
 #if WINDOWS
         if (!Directory.Exists(folder))
             return (false, $"Project folder does not exist: {folder}");
-        var vercel = ResolveNpmCommand("vercel", "vercel", "dist", "index.js");
-        if (vercel == null)
-            return (false, "Vercel isn't installed on this computer.");
         try
         {
             var info = new ProcessStartInfo
             {
-                FileName = vercel.FileName,
+                FileName = "cmd.exe",
+                Arguments = $"/k vercel {action}",
                 WorkingDirectory = folder,
                 UseShellExecute = true,
                 CreateNoWindow = false,
                 WindowStyle = ProcessWindowStyle.Normal
             };
-            foreach (string argument in vercel.PrefixArguments)
-                info.ArgumentList.Add(argument);
-            info.ArgumentList.Add(action);
             return (Process.Start(info) != null, "");
         }
         catch (Exception ex)
@@ -2560,79 +2487,7 @@ public class DevWorkflowService
 #endif
     }
 
-    private static DevVercelResult VercelFailure(
-        DevVercelFailureKind kind, string explanation) =>
-        new(new(false, -1, false, explanation), null, kind, explanation);
-
 #if WINDOWS
-    private sealed record ResolvedLocalCommand(
-        string FileName, IReadOnlyList<string> PrefixArguments);
-
-    private static ResolvedLocalCommand? ResolveNpmCommand(
-        string shimName, string packageName, params string[] entryPath)
-    {
-        string? shim = FindCommandExecutable(
-            shimName, includeNpmGlobalFolder: shimName == "vercel");
-        if (shim == null) return null;
-        if (string.Equals(Path.GetExtension(shim), ".exe", StringComparison.OrdinalIgnoreCase))
-            return new(shim, Array.Empty<string>());
-
-        string? shimFolder = Path.GetDirectoryName(shim);
-        string? nodePath = FindNodeExecutable();
-        if (shimFolder == null || nodePath == null) return null;
-        string entry = Path.Combine(
-            new[] { shimFolder, "node_modules", packageName }.Concat(entryPath).ToArray());
-        return File.Exists(entry) ? new(nodePath, [entry]) : null;
-    }
-
-    private static string? FindNodeExecutable()
-    {
-        string? fromPath = FindCommandExecutable("node", includeNpmGlobalFolder: false);
-        if (fromPath != null &&
-            string.Equals(Path.GetExtension(fromPath), ".exe", StringComparison.OrdinalIgnoreCase))
-            return fromPath;
-        string programFilesNode = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            "nodejs", "node.exe");
-        return File.Exists(programFilesNode) ? programFilesNode : null;
-    }
-
-    private static string? FindCommandExecutable(
-        string commandName, bool includeNpmGlobalFolder)
-    {
-        var candidates = new List<string>();
-        string? path = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            foreach (string directory in path.Split(
-                         Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-            {
-                try
-                {
-                    string cleanDirectory = directory.Trim().Trim('"');
-                    candidates.Add(Path.Combine(cleanDirectory, commandName + ".cmd"));
-                    candidates.Add(Path.Combine(cleanDirectory, commandName + ".exe"));
-                }
-                catch { }
-            }
-        }
-        if (includeNpmGlobalFolder)
-        {
-            string appData = Environment.GetFolderPath(
-                Environment.SpecialFolder.ApplicationData);
-            candidates.Add(Path.Combine(appData, "npm", commandName + ".cmd"));
-        }
-        else if (string.Equals(commandName, "npm", StringComparison.OrdinalIgnoreCase))
-        {
-            candidates.Add(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "nodejs", "npm.cmd"));
-        }
-        return candidates
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault(File.Exists);
-    }
-
     private static string? FindVercelProductionUrl(string output)
     {
         string clean = StripAnsi(output);
@@ -2650,6 +2505,12 @@ public class DevWorkflowService
 
     private static string StripAnsi(string text) =>
         Regex.Replace(text ?? "", @"\x1B\[[0-?]*[ -/]*[@-~]", "");
+
+    private static bool VercelOutputMeansNotInstalled(string output) =>
+        (output.Contains("vercel", StringComparison.Ordinal) &&
+         output.Contains("is not recognized", StringComparison.Ordinal)) ||
+        output.Contains("command not found: vercel", StringComparison.Ordinal) ||
+        output.Contains("'vercel' not found", StringComparison.Ordinal);
 
     private static bool VercelOutputNeedsLogin(string output) =>
         output.Contains("not logged in", StringComparison.Ordinal) ||

@@ -681,66 +681,44 @@ public class DevWorkflowView : ContentView
         }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText);
         var urlLink = Button("", ThemeKey.InfoBackground);
         urlLink.IsVisible = false;
-        var log = (new Editor
-        {
-            IsReadOnly = true,
-            AutoSize = EditorAutoSizeOption.Disabled,
-            HeightRequest = 320,
-            FontFamily = "Consolas",
-            FontSize = 11,
-            Text = ""
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
-          .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText);
+        var commandOutput = new StreamingCommandView(
+            outputHeight: 320,
+            showHeading: false,
+            showCancelButton: false);
         var content = new VerticalStackLayout
         {
             Spacing = 8,
-            Children = { folderLabel, valueLabel, explanation, urlLink, log }
+            Children = { folderLabel, valueLabel, explanation, urlLink, commandOutput }
         };
         var run = Button(
             git ? "Commit & Push" : vercel ? "Deploy" : "Run",
             ThemeKey.SuccessButtonBackground);
         var fix = Button("Fix", ThemeKey.SecondaryButtonBackground);
         fix.IsVisible = false;
-        var toggleOutput = Button("Hide full output", ThemeKey.NeutralButtonBackground);
-        toggleOutput.IsVisible = false;
         var cancel = Button("Cancel", ThemeKey.ErrorButtonBackground);
         cancel.IsVisible = false;
         var close = Button("Close", ThemeKey.NeutralDarkButton);
         var closed = new TaskCompletionSource<bool>();
         ViewportPopupHandle? popup = null;
         CancellationTokenSource? cancellation = null;
-        var logLines = new List<string>();
-        object logLock = new();
         DevVercelFailureKind vercelFailure = DevVercelFailureKind.None;
 
-        void AppendLog(string line)
-        {
-            string text;
-            lock (logLock)
-            {
-                logLines.Add(line);
-                if (logLines.Count > 200) logLines.RemoveAt(0);
-                text = string.Join("\n", logLines);
-            }
-            MainThread.BeginInvokeOnMainThread(() => log.Text = text);
-        }
+        void AppendLog(string line) => commandOutput.AppendLine(line);
 
         run.Clicked += async (_, _) =>
         {
             run.IsEnabled = false;
             fix.IsVisible = false;
-            toggleOutput.IsVisible = false;
             close.IsEnabled = false;
             cancel.IsVisible = true;
             explanation.IsVisible = false;
             urlLink.IsVisible = false;
-            log.IsVisible = true;
+            commandOutput.IsVisible = true;
             state.Done = false;
             state.Skipped = false;
             state.Message = "";
             BeginRun();
-            lock (logLock) logLines.Clear();
-            log.Text = "";
+            commandOutput.Reset();
             AppendLog($"$ cd {_projectFolder}");
             cancellation = new CancellationTokenSource();
             DevProcessResult result;
@@ -752,9 +730,15 @@ public class DevWorkflowView : ContentView
                         _projectFolder, expansion.Text, AppendLog, cancellation.Token);
                 else if (vercel)
                 {
-                    vercelResult = await _service.VercelDeployAsync(
-                        _projectFolder, AppendLog, cancellation.Token);
-                    result = vercelResult.Process;
+                    var commandResult = await commandOutput.RunShellCommandAsync(
+                        _projectFolder, "vercel --prod --yes", cancellation.Token);
+                    result = new DevProcessResult(
+                        commandResult.Started,
+                        commandResult.ExitCode,
+                        commandResult.Cancelled,
+                        commandResult.Error);
+                    vercelResult = _service.InterpretVercelDeployResult(
+                        result, commandResult.OutputLines);
                 }
                 else
                     result = await _service.RunCommandAsync(
@@ -789,7 +773,9 @@ public class DevWorkflowView : ContentView
                 state.Done = true;
                 state.Message = git
                     ? "Committed and pushed"
-                    : vercel ? $"Deployed: {vercelResult!.ProductionUrl}"
+                    : vercel && !string.IsNullOrWhiteSpace(vercelResult!.ProductionUrl)
+                        ? $"Deployed: {vercelResult.ProductionUrl}"
+                        : vercel ? "Deployed"
                     : "Command completed";
                 run.IsVisible = false;
                 await AdvanceAsync(step);
@@ -812,8 +798,6 @@ public class DevWorkflowView : ContentView
                 vercelFailure = vercelResult.FailureKind;
                 explanation.Text = error;
                 explanation.IsVisible = true;
-                toggleOutput.IsVisible = true;
-                toggleOutput.Text = "Hide full output";
                 fix.IsVisible = vercelFailure is DevVercelFailureKind.NotInstalled or
                     DevVercelFailureKind.NotLoggedIn or DevVercelFailureKind.NotLinked;
                 fix.Text = vercelFailure switch
@@ -823,11 +807,6 @@ public class DevWorkflowView : ContentView
                     DevVercelFailureKind.NotLinked => "Link project",
                     _ => "Fix"
                 };
-                if (vercelFailure == DevVercelFailureKind.Other)
-                {
-                    log.IsVisible = false;
-                    toggleOutput.Text = "Show full output";
-                }
             }
             await PersistAsync();
         };
@@ -839,14 +818,27 @@ public class DevWorkflowView : ContentView
                 fix.IsEnabled = false;
                 close.IsEnabled = false;
                 cancel.IsVisible = true;
-                log.IsVisible = true;
-                toggleOutput.Text = "Hide full output";
+                commandOutput.IsVisible = true;
                 cancellation = new CancellationTokenSource();
                 DevVercelResult install;
                 try
                 {
-                    install = await _service.InstallVercelAsync(
-                        _projectFolder, AppendLog, cancellation.Token);
+                    var commandResult = await commandOutput.RunShellCommandAsync(
+                        _projectFolder, "npm install -g vercel", cancellation.Token);
+                    var processResult = new DevProcessResult(
+                        commandResult.Started,
+                        commandResult.ExitCode,
+                        commandResult.Cancelled,
+                        commandResult.Error);
+                    install = new DevVercelResult(
+                        processResult,
+                        null,
+                        processResult.Succeeded
+                            ? DevVercelFailureKind.None
+                            : DevVercelFailureKind.Other,
+                        processResult.Succeeded
+                            ? "Vercel was installed. Retry the deploy."
+                            : processResult.Error);
                 }
                 catch (Exception ex)
                 {
@@ -897,11 +889,6 @@ public class DevWorkflowView : ContentView
             if (opened.Started) fix.IsVisible = false;
             await PersistAsync();
         };
-        toggleOutput.Clicked += (_, _) =>
-        {
-            log.IsVisible = !log.IsVisible;
-            toggleOutput.Text = log.IsVisible ? "Hide full output" : "Show full output";
-        };
         cancel.Clicked += (_, _) => cancellation?.Cancel();
         urlLink.Clicked += async (_, _) =>
         {
@@ -917,7 +904,7 @@ public class DevWorkflowView : ContentView
         popup = ViewportPopup.Show(
             page,
             content,
-            PopupButtons(run, fix, toggleOutput, cancel, close),
+            PopupButtons(run, fix, cancel, close),
             PopupHeader(git ? "Git commit & push" : vercel ? "Vercel deploy" : "Run command"),
             maximumWidth: 820,
             maximumHeight: 760);
