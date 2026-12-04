@@ -112,7 +112,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -266,7 +266,7 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items");
+            text.IsVisible = selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy");
             text.Placeholder = selected switch
             {
                 "Wrap & Copy" => "Step name",
@@ -302,7 +302,7 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Wrap & Copy" &&
                 (string.IsNullOrWhiteSpace(text.Text) ||
                  (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
-            if (selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items") &&
+            if (selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy") &&
                 !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
             var item = current ?? new DevWorkflowStep();
             string? Value(Entry field) => field.Text?.ReplaceLineEndings("\n").Trim();
@@ -339,7 +339,9 @@ public class DevWorkflowEditorView : ContentView
             item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
             item.Title = title.Text?.ReplaceLineEndings("\n").Trim() ?? "";
-            item.Text = text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
+            item.Text = selected == "Vercel deploy"
+                ? ""
+                : text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
             item.CheckKind = selected == "Check" ? "GitUpToDate" : "";
             item.WrapPrefix = selected == "Wrap & Copy"

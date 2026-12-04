@@ -346,8 +346,8 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        bool processStep = step.StepType is "Git commit & push" or "Run command";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command");
+        bool processStep = step.StepType is "Git commit & push" or "Run command" or "Vercel deploy";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy");
         checkBox.IsEnabled = !extended;
         if (processStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
@@ -391,7 +391,12 @@ public class DevWorkflowView : ContentView
             else
             {
                 string actionText = string.IsNullOrWhiteSpace(state.Message)
-                    ? step.StepType == "Git commit & push" ? "Commit & Push" : "Run"
+                    ? step.StepType switch
+                    {
+                        "Git commit & push" => "Commit & Push",
+                        "Vercel deploy" => "Deploy",
+                        _ => "Run"
+                    }
                     : "Retry";
                 var runProcess = Small(actionText, ThemeKey.ButtonPrimaryBackground);
                 runProcess.Clicked += async (_, _) =>
@@ -615,6 +620,8 @@ public class DevWorkflowView : ContentView
     private async Task RunProcessStepAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
+        bool git = step.StepType == "Git commit & push";
+        bool vercel = step.StepType == "Vercel deploy";
         var expansion = await _service.ExpandProjectTemplateAsync(
             Username, step.Text, _selectedProject, _outputs);
         if (!HandleMissingReferences(
@@ -651,7 +658,6 @@ public class DevWorkflowView : ContentView
             return;
         }
 
-        bool git = step.StepType == "Git commit & push";
         string valueName = git ? "Commit message" : "Command";
         var folderLabel = (new Label
         {
@@ -663,8 +669,18 @@ public class DevWorkflowView : ContentView
         {
             Text = $"{valueName}\n{expansion.Text}",
             FontSize = 12,
-            LineBreakMode = LineBreakMode.WordWrap
+            LineBreakMode = LineBreakMode.WordWrap,
+            IsVisible = !vercel
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var explanation = (new Label
+        {
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText);
+        var urlLink = Button("", ThemeKey.InfoBackground);
+        urlLink.IsVisible = false;
         var log = (new Editor
         {
             IsReadOnly = true,
@@ -678,9 +694,15 @@ public class DevWorkflowView : ContentView
         var content = new VerticalStackLayout
         {
             Spacing = 8,
-            Children = { folderLabel, valueLabel, log }
+            Children = { folderLabel, valueLabel, explanation, urlLink, log }
         };
-        var run = Button(git ? "Commit & Push" : "Run", ThemeKey.SuccessButtonBackground);
+        var run = Button(
+            git ? "Commit & Push" : vercel ? "Deploy" : "Run",
+            ThemeKey.SuccessButtonBackground);
+        var fix = Button("Fix", ThemeKey.SecondaryButtonBackground);
+        fix.IsVisible = false;
+        var toggleOutput = Button("Hide full output", ThemeKey.NeutralButtonBackground);
+        toggleOutput.IsVisible = false;
         var cancel = Button("Cancel", ThemeKey.ErrorButtonBackground);
         cancel.IsVisible = false;
         var close = Button("Close", ThemeKey.NeutralDarkButton);
@@ -689,6 +711,7 @@ public class DevWorkflowView : ContentView
         CancellationTokenSource? cancellation = null;
         var logLines = new List<string>();
         object logLock = new();
+        DevVercelFailureKind vercelFailure = DevVercelFailureKind.None;
 
         void AppendLog(string line)
         {
@@ -705,8 +728,13 @@ public class DevWorkflowView : ContentView
         run.Clicked += async (_, _) =>
         {
             run.IsEnabled = false;
+            fix.IsVisible = false;
+            toggleOutput.IsVisible = false;
             close.IsEnabled = false;
             cancel.IsVisible = true;
+            explanation.IsVisible = false;
+            urlLink.IsVisible = false;
+            log.IsVisible = true;
             state.Done = false;
             state.Skipped = false;
             state.Message = "";
@@ -716,12 +744,20 @@ public class DevWorkflowView : ContentView
             AppendLog($"$ cd {_projectFolder}");
             cancellation = new CancellationTokenSource();
             DevProcessResult result;
+            DevVercelResult? vercelResult = null;
             try
             {
-                result = git
-                    ? await _service.GitCommitAndPushAsync(
-                        _projectFolder, expansion.Text, AppendLog, cancellation.Token)
-                    : await _service.RunCommandAsync(
+                if (git)
+                    result = await _service.GitCommitAndPushAsync(
+                        _projectFolder, expansion.Text, AppendLog, cancellation.Token);
+                else if (vercel)
+                {
+                    vercelResult = await _service.VercelDeployAsync(
+                        _projectFolder, AppendLog, cancellation.Token);
+                    result = vercelResult.Process;
+                }
+                else
+                    result = await _service.RunCommandAsync(
                         _projectFolder, expansion.Text, AppendLog, cancellation.Token);
             }
             catch (Exception ex)
@@ -736,31 +772,143 @@ public class DevWorkflowView : ContentView
                 close.IsEnabled = true;
             }
 
-            if (result.Succeeded)
+            bool succeeded = vercel ? vercelResult?.Succeeded == true : result.Succeeded;
+            if (succeeded)
             {
                 AppendLog("");
-                AppendLog(git ? "Commit and push succeeded." : "Command succeeded (exit code 0).");
+                AppendLog(git
+                    ? "Commit and push succeeded."
+                    : vercel ? "Vercel production deploy succeeded."
+                    : "Command succeeded (exit code 0).");
+                if (vercel && vercelResult?.ProductionUrl is { } deployUrl)
+                {
+                    _outputs["deploy_url"] = deployUrl;
+                    urlLink.Text = deployUrl;
+                    urlLink.IsVisible = true;
+                }
                 state.Done = true;
-                state.Message = git ? "Committed and pushed" : "Command completed";
+                state.Message = git
+                    ? "Committed and pushed"
+                    : vercel ? $"Deployed: {vercelResult!.ProductionUrl}"
+                    : "Command completed";
                 run.IsVisible = false;
                 await AdvanceAsync(step);
                 return;
             }
 
-            string error = result.Cancelled
-                ? "Cancelled."
-                : string.IsNullOrWhiteSpace(result.Error)
-                    ? $"Process exited with code {result.ExitCode}."
-                    : result.Error;
+            string error = vercelResult?.Explanation ?? (result.Cancelled
+                    ? "Cancelled."
+                    : string.IsNullOrWhiteSpace(result.Error)
+                        ? $"Process exited with code {result.ExitCode}."
+                        : result.Error);
             AppendLog("");
             AppendLog(error);
             state.Done = false;
             state.Message = error;
             run.Text = "Retry";
             run.IsEnabled = true;
+            if (vercel && vercelResult != null)
+            {
+                vercelFailure = vercelResult.FailureKind;
+                explanation.Text = error;
+                explanation.IsVisible = true;
+                toggleOutput.IsVisible = true;
+                toggleOutput.Text = "Hide full output";
+                fix.IsVisible = vercelFailure is DevVercelFailureKind.NotInstalled or
+                    DevVercelFailureKind.NotLoggedIn or DevVercelFailureKind.NotLinked;
+                fix.Text = vercelFailure switch
+                {
+                    DevVercelFailureKind.NotInstalled => "Install Vercel",
+                    DevVercelFailureKind.NotLoggedIn => "Log in",
+                    DevVercelFailureKind.NotLinked => "Link project",
+                    _ => "Fix"
+                };
+                if (vercelFailure == DevVercelFailureKind.Other)
+                {
+                    log.IsVisible = false;
+                    toggleOutput.Text = "Show full output";
+                }
+            }
             await PersistAsync();
         };
+        fix.Clicked += async (_, _) =>
+        {
+            if (vercelFailure == DevVercelFailureKind.NotInstalled)
+            {
+                run.IsEnabled = false;
+                fix.IsEnabled = false;
+                close.IsEnabled = false;
+                cancel.IsVisible = true;
+                log.IsVisible = true;
+                toggleOutput.Text = "Hide full output";
+                cancellation = new CancellationTokenSource();
+                DevVercelResult install;
+                try
+                {
+                    install = await _service.InstallVercelAsync(
+                        _projectFolder, AppendLog, cancellation.Token);
+                }
+                catch (Exception ex)
+                {
+                    install = new DevVercelResult(
+                        new DevProcessResult(false, -1, false, ex.Message),
+                        null,
+                        DevVercelFailureKind.Other,
+                        ex.Message);
+                }
+                finally
+                {
+                    cancellation?.Dispose();
+                    cancellation = null;
+                    cancel.IsVisible = false;
+                    close.IsEnabled = true;
+                    fix.IsEnabled = true;
+                }
+                explanation.Text = install.Explanation;
+                state.Message = install.Explanation;
+                if (install.Process.Succeeded)
+                {
+                    fix.IsVisible = false;
+                    vercelFailure = DevVercelFailureKind.None;
+                    run.IsEnabled = true;
+                    run.Text = "Retry";
+                }
+                else
+                {
+                    vercelFailure = install.FailureKind;
+                    fix.IsVisible = false;
+                    run.IsEnabled = true;
+                }
+                await PersistAsync();
+                return;
+            }
+
+            string action = vercelFailure == DevVercelFailureKind.NotLoggedIn
+                ? "login"
+                : "link";
+            var opened = _service.OpenVercelInteractive(_projectFolder, action);
+            string message = opened.Started
+                ? action == "login"
+                    ? "Complete Vercel login in the opened window, then select Retry."
+                    : "Complete project linking in the opened window, then select Retry."
+                : opened.Error;
+            explanation.Text = message;
+            state.Message = message;
+            if (opened.Started) fix.IsVisible = false;
+            await PersistAsync();
+        };
+        toggleOutput.Clicked += (_, _) =>
+        {
+            log.IsVisible = !log.IsVisible;
+            toggleOutput.Text = log.IsVisible ? "Hide full output" : "Show full output";
+        };
         cancel.Clicked += (_, _) => cancellation?.Cancel();
+        urlLink.Clicked += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(urlLink.Text)) return;
+            try { await Launcher.OpenAsync(new Uri(urlLink.Text)); }
+            catch (Exception ex) { await ShowMessageAsync("Open deploy URL", ex.Message); }
+        };
         close.Clicked += (_, _) =>
         {
             if (!closed.TrySetResult(true)) return;
@@ -769,8 +917,8 @@ public class DevWorkflowView : ContentView
         popup = ViewportPopup.Show(
             page,
             content,
-            PopupButtons(run, cancel, close),
-            PopupHeader(git ? "Git commit & push" : "Run command"),
+            PopupButtons(run, fix, toggleOutput, cancel, close),
+            PopupHeader(git ? "Git commit & push" : vercel ? "Vercel deploy" : "Run command"),
             maximumWidth: 820,
             maximumHeight: 760);
         await closed.Task;

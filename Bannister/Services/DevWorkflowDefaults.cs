@@ -4,6 +4,23 @@ namespace Bannister.Services;
 
 public static class DevWorkflowDefaults
 {
+    private static readonly DevWorkflowStep WebsiteDeployCommandStep = new()
+    {
+        SortOrder = 11,
+        StepType = "Run command",
+        Title = "Deploy",
+        Text = "{var.deploy_command}"
+    };
+
+    private static readonly DevWorkflowStepSeed VercelDeployStep = new(
+        "vercel-deploy",
+        new DevWorkflowStep
+        {
+            SortOrder = 11,
+            StepType = "Vercel deploy",
+            Title = "Deploy to Vercel"
+        });
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> OriginalWebsiteSteps =
     [
         new("check-git", new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" }),
@@ -69,11 +86,17 @@ public static class DevWorkflowDefaults
         }),
         new("deploy", new DevWorkflowStep
         {
-            SortOrder = 11,
-            StepType = "Run command",
-            Title = "Deploy",
-            Text = "{var.deploy_command}"
+            SortOrder = WebsiteDeployCommandStep.SortOrder,
+            StepType = WebsiteDeployCommandStep.StepType,
+            Title = WebsiteDeployCommandStep.Title,
+            Text = WebsiteDeployCommandStep.Text
         })
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV5 =
+    [
+        .. WebsiteStepsV4.Take(WebsiteStepsV4.Count - 1),
+        VercelDeployStep
     ];
 
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
@@ -86,15 +109,25 @@ public static class DevWorkflowDefaults
                     "deploy_command",
                     "Command that deploys this project, run in its folder")
             ],
-            WebsiteStepsV4,
+            WebsiteStepsV5,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
                 ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
                 [
                     new DevWorkflowSeedVersion(OriginalWebsiteSteps),
                     new DevWorkflowSeedVersion(WebsiteStepsV2),
-                    new DevWorkflowSeedVersion(WebsiteStepsV3)
-                ])))
+                    new DevWorkflowSeedVersion(WebsiteStepsV3),
+                    new DevWorkflowSeedVersion(WebsiteStepsV4)
+                ]),
+            Replacements:
+            [
+                new DevWorkflowSeedReplacement(
+                    "deploy",
+                    WebsiteDeployCommandStep,
+                    VercelDeployStep,
+                    "Website builder flow: Deploy replaced with Deploy to Vercel.",
+                    "Website builder flow: Deploy was changed or deleted, so it was left alone.")
+            ]))
     ];
 
     private const string TaskPlanSections =

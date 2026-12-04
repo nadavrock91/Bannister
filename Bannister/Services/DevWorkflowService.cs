@@ -45,12 +45,19 @@ public sealed record DevWorkflowSeedRecovery(
     string MarkerKey,
     IReadOnlyList<string> LegacyMarkerKeys,
     IReadOnlyList<DevWorkflowSeedVersion> Versions);
+public sealed record DevWorkflowSeedReplacement(
+    string OldStepKey,
+    DevWorkflowStep ExpectedOldStep,
+    DevWorkflowStepSeed Replacement,
+    string ReplacedMessage,
+    string ChangedMessage);
 public sealed record DevWorkflowSeedDefinition(
     string Key,
     string WorkflowName,
     IReadOnlyList<DevWorkflowVariableSeed> Variables,
     IReadOnlyList<DevWorkflowStepSeed> Steps,
-    DevWorkflowSeedRecovery? Recovery = null);
+    DevWorkflowSeedRecovery? Recovery = null,
+    IReadOnlyList<DevWorkflowSeedReplacement>? Replacements = null);
 public sealed record DevTemplateExpansionResult(
     string Text,
     IReadOnlyList<string> MissingVariables,
@@ -63,6 +70,23 @@ public sealed record DevProcessResult(
     string Error)
 {
     public bool Succeeded => Started && !Cancelled && ExitCode == 0;
+}
+public enum DevVercelFailureKind
+{
+    None,
+    NotInstalled,
+    NodeMissing,
+    NotLoggedIn,
+    NotLinked,
+    Other
+}
+public sealed record DevVercelResult(
+    DevProcessResult Process,
+    string? ProductionUrl,
+    DevVercelFailureKind FailureKind,
+    string Explanation)
+{
+    public bool Succeeded => Process.Succeeded && !string.IsNullOrWhiteSpace(ProductionUrl);
 }
 public sealed record DevWorkflowListValue(string? Text, IReadOnlyList<string>? Items);
 public sealed record DevWorkflowListItem(
@@ -292,6 +316,13 @@ public class DevWorkflowService
                     if (workflow == null) return;
                 }
 
+                var replacementMessages = ApplySeedReplacements(
+                    db, username, seed, workflow);
+                if (replacementMessages.Count > 0)
+                {
+                    string replacements = string.Join(" ", replacementMessages);
+                    message = message.Length == 0 ? replacements : message + " " + replacements;
+                }
                 var addedTitles = AddMissingSeedSteps(db, username, seed, workflow);
                 if (addedTitles.Count > 0)
                 {
@@ -452,6 +483,88 @@ public class DevWorkflowService
         return addedTitles;
     }
 
+    private static List<string> ApplySeedReplacements(
+        SQLiteConnection db, string username, DevWorkflowSeedDefinition seed,
+        DevWorkflow workflow)
+    {
+        var messages = new List<string>();
+        if (seed.Replacements == null || seed.Replacements.Count == 0) return messages;
+        int workflowId = workflow.Id;
+        string seedKey = seed.Key;
+        var applied = db.Table<DevWorkflowSeedStep>()
+            .Where(x => x.Username == username && x.SeedKey == seedKey && x.WorkflowId == workflowId)
+            .ToList()
+            .ToDictionary(x => x.StepKey, StringComparer.Ordinal);
+        foreach (var replacement in seed.Replacements)
+        {
+            string newKey = replacement.Replacement.Key;
+            if (applied.ContainsKey(newKey) ||
+                !applied.TryGetValue(replacement.OldStepKey, out var oldApplied))
+                continue;
+
+            int stepId = oldApplied.StepId;
+            var stored = db.Table<DevWorkflowStep>().FirstOrDefault(x =>
+                x.Username == username && x.WorkflowId == workflowId && x.Id == stepId);
+            if (stored != null && SeedStepsEquivalent(stored, replacement.ExpectedOldStep))
+            {
+                CopySeedStepFields(stored, replacement.Replacement.Step);
+                db.Update(stored);
+                InsertAppliedSeedStep(
+                    db, username, seedKey, workflowId, newKey, stored.Id);
+                messages.Add(replacement.ReplacedMessage);
+            }
+            else
+            {
+                InsertAppliedSeedStep(
+                    db, username, seedKey, workflowId, newKey, stepId);
+                messages.Add(replacement.ChangedMessage);
+            }
+        }
+        return messages;
+    }
+
+    private static bool SeedStepsEquivalent(DevWorkflowStep left, DevWorkflowStep right) =>
+        NormalizeSeedText(left.StepType) == NormalizeSeedText(right.StepType) &&
+        NormalizeSeedText(left.Title) == NormalizeSeedText(right.Title) &&
+        NormalizeSeedText(left.Text) == NormalizeSeedText(right.Text) &&
+        left.UseAllConstraints == right.UseAllConstraints &&
+        NormalizeSeedText(left.CheckKind) == NormalizeSeedText(right.CheckKind) &&
+        NormalizeSeedText(left.WrapPrefix) == NormalizeSeedText(right.WrapPrefix) &&
+        NormalizeSeedText(left.WrapSuffix) == NormalizeSeedText(right.WrapSuffix) &&
+        NormalizeSeedText(left.InputName) == NormalizeSeedText(right.InputName) &&
+        NormalizeSeedText(left.OutputName) == NormalizeSeedText(right.OutputName) &&
+        NormalizeSeedText(left.Parser) == NormalizeSeedText(right.Parser) &&
+        NormalizeSeedText(left.BeginMarker) == NormalizeSeedText(right.BeginMarker) &&
+        NormalizeSeedText(left.EndMarker) == NormalizeSeedText(right.EndMarker) &&
+        NormalizeSeedText(left.ApprovedNext) == NormalizeSeedText(right.ApprovedNext) &&
+        NormalizeSeedText(left.RejectedNext) == NormalizeSeedText(right.RejectedNext) &&
+        left.AppendConstraints == right.AppendConstraints &&
+        (left.PickCount ?? 5) == (right.PickCount ?? 5) &&
+        NormalizeSeedText(left.IncludedGroups) == NormalizeSeedText(right.IncludedGroups) &&
+        NormalizeSeedText(left.SectionsJson) == NormalizeSeedText(right.SectionsJson);
+
+    private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
+    {
+        target.StepType = source.StepType;
+        target.Title = source.Title;
+        target.Text = source.Text;
+        target.UseAllConstraints = source.UseAllConstraints;
+        target.CheckKind = source.CheckKind;
+        target.WrapPrefix = source.WrapPrefix;
+        target.WrapSuffix = source.WrapSuffix;
+        target.InputName = source.InputName;
+        target.OutputName = source.OutputName;
+        target.Parser = source.Parser;
+        target.BeginMarker = source.BeginMarker;
+        target.EndMarker = source.EndMarker;
+        target.ApprovedNext = source.ApprovedNext;
+        target.RejectedNext = source.RejectedNext;
+        target.AppendConstraints = source.AppendConstraints;
+        target.PickCount = source.PickCount;
+        target.IncludedGroups = source.IncludedGroups;
+        target.SectionsJson = source.SectionsJson;
+    }
+
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
         SQLiteConnection db, string username, string seedKey, int workflowId,
         string stepKey, int stepId)
@@ -507,7 +620,14 @@ public class DevWorkflowService
                         .Select(version => new DevWorkflowSeedVersion(
                             version.Steps.Select(NormalizeSeedStep).ToList()))
                         .ToList()
-                }
+                },
+            Replacements = seed.Replacements?
+                .Select(replacement => replacement with
+                {
+                    ExpectedOldStep = NormalizeSeedStep(replacement.ExpectedOldStep),
+                    Replacement = NormalizeSeedStep(replacement.Replacement)
+                })
+                .ToList()
         };
 
     private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
@@ -2306,7 +2426,246 @@ public class DevWorkflowService
 #endif
     }
 
+    public async Task<DevVercelResult> VercelDeployAsync(
+        string folder,
+        Action<string> appendOutput,
+        CancellationToken cancellationToken)
+    {
 #if WINDOWS
+        if (string.IsNullOrWhiteSpace(folder))
+            return VercelFailure(
+                DevVercelFailureKind.Other, "No project folder is set on this machine.");
+        if (!Directory.Exists(folder))
+            return VercelFailure(
+                DevVercelFailureKind.Other, $"Project folder does not exist: {folder}");
+        var vercel = ResolveNpmCommand("vercel", "vercel", "dist", "index.js");
+        if (vercel == null)
+            return VercelFailure(
+                DevVercelFailureKind.NotInstalled,
+                "Vercel isn't installed on this computer.");
+        if (!Directory.Exists(Path.Combine(folder, ".vercel")))
+            return VercelFailure(
+                DevVercelFailureKind.NotLinked,
+                "This folder isn't linked to a Vercel project yet.");
+
+        var output = new List<string>();
+        object outputLock = new();
+        void Capture(string line)
+        {
+            lock (outputLock) output.Add(line);
+            appendOutput(line);
+        }
+
+        appendOutput("$ vercel --prod --yes");
+        appendOutput("");
+        var deployArguments = vercel.PrefixArguments
+            .Concat(["--prod", "--yes"])
+            .ToList();
+        var process = await RunStreamingProcessAsync(
+            vercel.FileName, folder, deployArguments, Capture, cancellationToken);
+        string combined;
+        lock (outputLock) combined = string.Join("\n", output);
+        if (process.Succeeded)
+        {
+            string? url = FindVercelProductionUrl(combined);
+            return string.IsNullOrWhiteSpace(url)
+                ? new(process, null, DevVercelFailureKind.Other,
+                    "Vercel finished successfully, but no production URL was found in its output.")
+                : new(process, url, DevVercelFailureKind.None, "");
+        }
+        if (process.Cancelled)
+            return new(process, null, DevVercelFailureKind.Other, "Cancelled.");
+
+        string normalized = StripAnsi(combined).ToLowerInvariant();
+        if (VercelOutputNeedsLogin(normalized))
+            return new(process, null, DevVercelFailureKind.NotLoggedIn,
+                "You're not logged in to Vercel on this computer.");
+        if (VercelOutputNeedsLink(normalized))
+            return new(process, null, DevVercelFailureKind.NotLinked,
+                "This folder isn't linked to a Vercel project yet.");
+        string explanation = !string.IsNullOrWhiteSpace(process.Error)
+            ? process.Error
+            : $"Vercel exited with code {process.ExitCode}.";
+        return new(process, null, DevVercelFailureKind.Other, explanation);
+#else
+        await Task.CompletedTask;
+        return VercelFailure(
+            DevVercelFailureKind.Other, "Local processes are not available in this host.");
+#endif
+    }
+
+    public async Task<DevVercelResult> InstallVercelAsync(
+        string folder,
+        Action<string> appendOutput,
+        CancellationToken cancellationToken)
+    {
+#if WINDOWS
+        var npm = ResolveNpmCommand("npm", "npm", "bin", "npm-cli.js");
+        if (npm == null)
+            return VercelFailure(
+                DevVercelFailureKind.NodeMissing,
+                "Node.js needs to be installed first.");
+        appendOutput("$ npm install -g vercel");
+        appendOutput("");
+        var installArguments = npm.PrefixArguments
+            .Concat(["install", "-g", "vercel"])
+            .ToList();
+        var process = await RunStreamingProcessAsync(
+            npm.FileName, folder, installArguments, appendOutput,
+            cancellationToken);
+        return process.Succeeded
+            ? new(process, null, DevVercelFailureKind.None,
+                "Vercel was installed. Retry the deploy.")
+            : new(process, null, DevVercelFailureKind.Other,
+                string.IsNullOrWhiteSpace(process.Error)
+                    ? $"npm exited with code {process.ExitCode}."
+                    : process.Error);
+#else
+        await Task.CompletedTask;
+        return VercelFailure(
+            DevVercelFailureKind.Other, "Local processes are not available in this host.");
+#endif
+    }
+
+    public (bool Started, string Error) OpenVercelInteractive(
+        string folder, string action)
+    {
+#if WINDOWS
+        if (!Directory.Exists(folder))
+            return (false, $"Project folder does not exist: {folder}");
+        var vercel = ResolveNpmCommand("vercel", "vercel", "dist", "index.js");
+        if (vercel == null)
+            return (false, "Vercel isn't installed on this computer.");
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = vercel.FileName,
+                WorkingDirectory = folder,
+                UseShellExecute = true,
+                CreateNoWindow = false,
+                WindowStyle = ProcessWindowStyle.Normal
+            };
+            foreach (string argument in vercel.PrefixArguments)
+                info.ArgumentList.Add(argument);
+            info.ArgumentList.Add(action);
+            return (Process.Start(info) != null, "");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+#else
+        return (false, "Local processes are not available in this host.");
+#endif
+    }
+
+    private static DevVercelResult VercelFailure(
+        DevVercelFailureKind kind, string explanation) =>
+        new(new(false, -1, false, explanation), null, kind, explanation);
+
+#if WINDOWS
+    private sealed record ResolvedLocalCommand(
+        string FileName, IReadOnlyList<string> PrefixArguments);
+
+    private static ResolvedLocalCommand? ResolveNpmCommand(
+        string shimName, string packageName, params string[] entryPath)
+    {
+        string? shim = FindCommandExecutable(
+            shimName, includeNpmGlobalFolder: shimName == "vercel");
+        if (shim == null) return null;
+        if (string.Equals(Path.GetExtension(shim), ".exe", StringComparison.OrdinalIgnoreCase))
+            return new(shim, Array.Empty<string>());
+
+        string? shimFolder = Path.GetDirectoryName(shim);
+        string? nodePath = FindNodeExecutable();
+        if (shimFolder == null || nodePath == null) return null;
+        string entry = Path.Combine(
+            new[] { shimFolder, "node_modules", packageName }.Concat(entryPath).ToArray());
+        return File.Exists(entry) ? new(nodePath, [entry]) : null;
+    }
+
+    private static string? FindNodeExecutable()
+    {
+        string? fromPath = FindCommandExecutable("node", includeNpmGlobalFolder: false);
+        if (fromPath != null &&
+            string.Equals(Path.GetExtension(fromPath), ".exe", StringComparison.OrdinalIgnoreCase))
+            return fromPath;
+        string programFilesNode = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "nodejs", "node.exe");
+        return File.Exists(programFilesNode) ? programFilesNode : null;
+    }
+
+    private static string? FindCommandExecutable(
+        string commandName, bool includeNpmGlobalFolder)
+    {
+        var candidates = new List<string>();
+        string? path = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            foreach (string directory in path.Split(
+                         Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    string cleanDirectory = directory.Trim().Trim('"');
+                    candidates.Add(Path.Combine(cleanDirectory, commandName + ".cmd"));
+                    candidates.Add(Path.Combine(cleanDirectory, commandName + ".exe"));
+                }
+                catch { }
+            }
+        }
+        if (includeNpmGlobalFolder)
+        {
+            string appData = Environment.GetFolderPath(
+                Environment.SpecialFolder.ApplicationData);
+            candidates.Add(Path.Combine(appData, "npm", commandName + ".cmd"));
+        }
+        else if (string.Equals(commandName, "npm", StringComparison.OrdinalIgnoreCase))
+        {
+            candidates.Add(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "nodejs", "npm.cmd"));
+        }
+        return candidates
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault(File.Exists);
+    }
+
+    private static string? FindVercelProductionUrl(string output)
+    {
+        string clean = StripAnsi(output);
+        var lines = clean.ReplaceLineEndings("\n").Split('\n');
+        var preferred = lines
+            .Where(line => line.Contains("production", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(FindHttpsUrls)
+            .LastOrDefault();
+        return preferred ?? lines.SelectMany(FindHttpsUrls).LastOrDefault();
+    }
+
+    private static IEnumerable<string> FindHttpsUrls(string text) =>
+        Regex.Matches(text, @"https://[^\s\]\[<>]+", RegexOptions.IgnoreCase)
+            .Select(match => match.Value.TrimEnd('.', ',', ';', ')'));
+
+    private static string StripAnsi(string text) =>
+        Regex.Replace(text ?? "", @"\x1B\[[0-?]*[ -/]*[@-~]", "");
+
+    private static bool VercelOutputNeedsLogin(string output) =>
+        output.Contains("not logged in", StringComparison.Ordinal) ||
+        output.Contains("no existing credentials", StringComparison.Ordinal) ||
+        output.Contains("please log in", StringComparison.Ordinal) ||
+        output.Contains("vercel login", StringComparison.Ordinal) ||
+        output.Contains("authentication token", StringComparison.Ordinal) ||
+        output.Contains("invalid token", StringComparison.Ordinal);
+
+    private static bool VercelOutputNeedsLink(string output) =>
+        output.Contains("vercel link", StringComparison.Ordinal) ||
+        output.Contains("not linked", StringComparison.Ordinal) ||
+        output.Contains("set up and deploy", StringComparison.Ordinal) ||
+        output.Contains("link to existing project", StringComparison.Ordinal) ||
+        output.Contains("project not found", StringComparison.Ordinal);
+
     private static (string? Path, List<string> LookedIn) FindGitExecutable()
     {
         var candidates = new List<string>();
