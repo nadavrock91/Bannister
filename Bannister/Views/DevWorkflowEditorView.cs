@@ -112,7 +112,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Pick items" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -193,6 +193,68 @@ public class DevWorkflowEditorView : ContentView
         }.ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
          .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3)
          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var pasteSections = DevWorkflowService.ReadPasteSections(current?.SectionsJson);
+        var pasteSectionRows = new VerticalStackLayout { Spacing = 6 };
+        var addPasteSection = Small("Add section", ThemeKey.SecondaryButtonBackground);
+        var pasteSectionSettings = new VerticalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                (new Label
+                {
+                    Text = "Sections are matched case-insensitively as LABEL: and saved to separate outputs.",
+                    FontSize = 11,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                pasteSectionRows,
+                addPasteSection
+            }
+        };
+        void RebuildPasteSections()
+        {
+            pasteSectionRows.Children.Clear();
+            for (int index = 0; index < pasteSections.Count; index++)
+            {
+                var section = pasteSections[index];
+                var label = Field("Label to find", section.Label);
+                var sectionOutput = Field("Output name", section.OutputName);
+                var required = new CheckBox { IsChecked = section.Required };
+                var requiredRow = new HorizontalStackLayout
+                {
+                    Spacing = 5,
+                    Children =
+                    {
+                        required,
+                        (new Label { Text = "Required", VerticalOptions = LayoutOptions.Center })
+                            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+                    }
+                };
+                label.TextChanged += (_, _) =>
+                    section.Label = label.Text?.ReplaceLineEndings("\n") ?? "";
+                sectionOutput.TextChanged += (_, _) =>
+                    section.OutputName = sectionOutput.Text?.ReplaceLineEndings("\n") ?? "";
+                required.CheckedChanged += (_, args) => section.Required = args.Value;
+                var remove = Small("Remove", ThemeKey.ErrorButtonBackground);
+                int removeIndex = index;
+                remove.Clicked += (_, _) =>
+                {
+                    pasteSections.RemoveAt(removeIndex);
+                    RebuildPasteSections();
+                };
+                pasteSectionRows.Children.Add(Card(new VerticalStackLayout
+                {
+                    Spacing = 5,
+                    Children = { label, sectionOutput, requiredRow, remove }
+                }));
+            }
+        }
+        addPasteSection.Clicked += (_, _) =>
+        {
+            pasteSections.Add(new DevWorkflowPasteSection { Required = true });
+            RebuildPasteSections();
+        };
+        RebuildPasteSections();
         var begin = Field("BEGIN marker or label", current?.BeginMarker);
         var end = Field("END marker (empty for label)", current?.EndMarker);
         var yes = Field("Approved next step number (optional)", current?.ApprovedNext);
@@ -204,7 +266,7 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected is not ("Check" or "Paste list" or "Pick items");
+            text.IsVisible = selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items");
             text.Placeholder = selected == "Wrap & Copy" ? "Step name" : "Step text";
             input.IsVisible = selected is "Copy" or "Wrap & Copy" or "Pick items";
             input.Placeholder = selected == "Pick items"
@@ -217,6 +279,7 @@ public class DevWorkflowEditorView : ContentView
                 ? "Output name"
                 : selected == "Pick items" ? "Result output name" : "Save output as";
             pickCount.IsVisible = includedGroups.IsVisible = selected == "Pick items";
+            pasteSectionSettings.IsVisible = selected == "Paste sections";
             allRow.IsVisible = selected == "Copy";
             checkPicker.IsVisible = selected == "Check";
             prefix.IsVisible = selected == "Wrap & Copy";
@@ -233,7 +296,7 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Wrap & Copy" &&
                 (string.IsNullOrWhiteSpace(text.Text) ||
                  (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
-            if (selected is not ("Check" or "Paste list" or "Pick items") &&
+            if (selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items") &&
                 !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
             var item = current ?? new DevWorkflowStep();
             string? Value(Entry field) => field.Text?.ReplaceLineEndings("\n").Trim();
@@ -242,6 +305,25 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Paste list" && string.IsNullOrWhiteSpace(Value(output))) return;
             if (selected == "Pick items" &&
                 (string.IsNullOrWhiteSpace(Value(input)) || string.IsNullOrWhiteSpace(Value(output)))) return;
+            if (selected == "Paste sections")
+            {
+                var normalizedSections = pasteSections.Select(section => new DevWorkflowPasteSection
+                {
+                    Label = (section.Label ?? "").ReplaceLineEndings("\n").Trim(),
+                    OutputName = (section.OutputName ?? "").ReplaceLineEndings("\n").Trim(),
+                    Required = section.Required
+                }).ToList();
+                if (normalizedSections.Count == 0 ||
+                    normalizedSections.Any(section => section.Label.Length == 0 ||
+                        !DevWorkflowService.IsValidVariableName(section.OutputName)) ||
+                    normalizedSections.Select(section => section.Label)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalizedSections.Count ||
+                    normalizedSections.Select(section => section.OutputName)
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Count() != normalizedSections.Count)
+                    return;
+                pasteSections.Clear();
+                pasteSections.AddRange(normalizedSections);
+            }
             foreach (var target in new[] { Value(yes), Value(no) })
                 if (!string.IsNullOrEmpty(target) && (!int.TryParse(target, out int n) || n < 1)) return;
             item.InputName = input.IsVisible ? Value(input) : null;
@@ -267,6 +349,9 @@ public class DevWorkflowEditorView : ContentView
             item.IncludedGroups = includedGroups.IsVisible
                 ? (includedGroups.Text ?? "").ReplaceLineEndings("\n").Trim()
                 : "";
+            item.SectionsJson = selected == "Paste sections"
+                ? DevWorkflowService.WritePasteSections(pasteSections)
+                : "[]";
             if (current == null) _steps.Add(item);
             _editingStep = null;
             BuildUI();
@@ -278,7 +363,7 @@ public class DevWorkflowEditorView : ContentView
             {
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
                 type, title, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow,
-                input, pickCount, includedGroups, parser, begin, end, output, yes, no, apply
+                input, pickCount, includedGroups, pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
@@ -378,12 +463,13 @@ public class DevWorkflowEditorView : ContentView
     private static DevWorkflowStep Clone(DevWorkflowStep x) => new()
     {
         Id = x.Id, Username = x.Username, WorkflowId = x.WorkflowId,
-        SortOrder = x.SortOrder, StepType = x.StepType, Text = x.Text,
+        SortOrder = x.SortOrder, StepType = x.StepType, Title = x.Title, Text = x.Text,
         UseAllConstraints = x.UseAllConstraints, CheckKind = x.CheckKind,
         WrapPrefix = x.WrapPrefix, WrapSuffix = x.WrapSuffix,
         InputName = x.InputName, OutputName = x.OutputName, Parser = x.Parser, BeginMarker = x.BeginMarker,
         EndMarker = x.EndMarker, ApprovedNext = x.ApprovedNext, RejectedNext = x.RejectedNext,
-        AppendConstraints = x.AppendConstraints
+        AppendConstraints = x.AppendConstraints, PickCount = x.PickCount,
+        IncludedGroups = x.IncludedGroups, SectionsJson = x.SectionsJson
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);

@@ -150,6 +150,7 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN Title TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickCount INTEGER NOT NULL DEFAULT 5"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN IncludedGroups TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN SectionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -160,6 +161,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET AppendConstraints = 0 WHERE AppendConstraints IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickCount = 5 WHERE PickCount IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET IncludedGroups = '' WHERE IncludedGroups IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET SectionsJson = '[]' WHERE SectionsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
         _initialized = true;
@@ -280,7 +282,8 @@ public class DevWorkflowService
         RejectedNext = source.RejectedNext,
         AppendConstraints = source.AppendConstraints,
         PickCount = source.PickCount,
-        IncludedGroups = source.IncludedGroups
+        IncludedGroups = source.IncludedGroups,
+        SectionsJson = source.SectionsJson
     };
 
     private static bool StepsMatchSeed(
@@ -301,7 +304,7 @@ public class DevWorkflowService
                 left.EndMarker != right.EndMarker || left.ApprovedNext != right.ApprovedNext ||
                 left.RejectedNext != right.RejectedNext || left.AppendConstraints != right.AppendConstraints ||
                 (left.PickCount ?? 5) != (right.PickCount ?? 5) ||
-                left.IncludedGroups != right.IncludedGroups)
+                left.IncludedGroups != right.IncludedGroups || left.SectionsJson != right.SectionsJson)
                 return false;
         }
         return true;
@@ -600,6 +603,94 @@ public class DevWorkflowService
                 StringComparer.OrdinalIgnoreCase)
             .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
         return new(JsonSerializer.Serialize(items), items, counts);
+    }
+
+    public static List<DevWorkflowPasteSection> ReadPasteSections(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new();
+        try
+        {
+            return JsonSerializer.Deserialize<List<DevWorkflowPasteSection>>(json) ?? new();
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
+    }
+
+    public static string WritePasteSections(IEnumerable<DevWorkflowPasteSection> sections) =>
+        JsonSerializer.Serialize(sections.Select(section => new DevWorkflowPasteSection
+        {
+            Label = (section.Label ?? "").ReplaceLineEndings("\n").Trim(),
+            OutputName = (section.OutputName ?? "").ReplaceLineEndings("\n").Trim(),
+            Required = section.Required
+        }).ToList());
+
+    public static IReadOnlyDictionary<string, string> ParseSections(
+        string input, IReadOnlyList<DevWorkflowPasteSection> sections)
+    {
+        string normalized = (input ?? "").ReplaceLineEndings("\n");
+        if (sections.Count == 0)
+            throw new InvalidOperationException("No sections are configured.");
+
+        var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var outputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var section in sections)
+        {
+            string label = (section.Label ?? "").ReplaceLineEndings("\n").Trim();
+            string output = (section.OutputName ?? "").ReplaceLineEndings("\n").Trim();
+            if (label.Length == 0)
+                throw new InvalidOperationException("Every section needs a label.");
+            if (!labels.Add(label))
+                throw new InvalidOperationException($"Section label '{label}' is configured more than once.");
+            if (!IsValidVariableName(output))
+                throw new InvalidOperationException($"Section '{label}' needs a valid output name.");
+            if (!outputs.Add(output))
+                throw new InvalidOperationException($"Output name '{output}' is configured more than once.");
+        }
+
+        var markers = new List<(DevWorkflowPasteSection Section, Match Match)>();
+        foreach (var section in sections)
+        {
+            string label = section.Label.ReplaceLineEndings("\n").Trim();
+            string labelPattern = string.Join(@"\s+", label
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(Regex.Escape));
+            var match = Regex.Match(
+                normalized,
+                $@"(?im)^[ \t]*{labelPattern}[ \t]*:[ \t]*(?<inline>[^\n]*)$",
+                RegexOptions.CultureInvariant);
+            if (match.Success) markers.Add((section, match));
+        }
+        markers.Sort((left, right) => left.Match.Index.CompareTo(right.Match.Index));
+
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var section in sections)
+        {
+            var marker = markers.FirstOrDefault(item => ReferenceEquals(item.Section, section));
+            if (marker.Match == null)
+            {
+                if (section.Required)
+                    throw new InvalidOperationException($"Required section '{section.Label}' is missing.");
+                values[section.OutputName] = "";
+                continue;
+            }
+
+            string inline = marker.Match.Groups["inline"].Value;
+            int start = inline.Length > 0
+                ? marker.Match.Groups["inline"].Index
+                : marker.Match.Index + marker.Match.Length;
+            int end = markers
+                .Where(item => item.Match.Index > marker.Match.Index)
+                .Select(item => item.Match.Index)
+                .DefaultIfEmpty(normalized.Length)
+                .Min();
+            string value = normalized[start..end].Trim();
+            if (section.Required && value.Length == 0)
+                throw new InvalidOperationException($"Required section '{section.Label}' is empty.");
+            values[section.OutputName] = value;
+        }
+        return values;
     }
 
     public static DevWorkflowPickResult PickListItems(

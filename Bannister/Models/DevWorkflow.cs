@@ -35,6 +35,14 @@ public class DevWorkflowStep
     public bool AppendConstraints { get; set; }
     public int? PickCount { get; set; } = 5;
     public string IncludedGroups { get; set; } = "";
+    public string SectionsJson { get; set; } = "[]";
+}
+
+public sealed class DevWorkflowPasteSection
+{
+    public string Label { get; set; } = "";
+    public string OutputName { get; set; } = "";
+    public bool Required { get; set; }
 }
 
 [Table("dev_programming_constraints")]

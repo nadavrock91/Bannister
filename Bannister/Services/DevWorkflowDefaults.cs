@@ -10,7 +10,7 @@ public static class DevWorkflowDefaults
         new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = OriginalWebsiteQaTemplate }
     ];
 
-    private static readonly IReadOnlyList<DevWorkflowStep> WebsiteSteps =
+    private static readonly IReadOnlyList<DevWorkflowStep> WebsiteStepsV2 =
     [
         new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" },
         new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = WebsiteQaTemplate },
@@ -31,15 +31,38 @@ public static class DevWorkflowDefaults
         new DevWorkflowStep { SortOrder = 6, StepType = "Copy", Title = "Copy Batch Prompt", Text = WebsiteArcPrompt }
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStep> WebsiteStepsV3 =
+    [
+        .. WebsiteStepsV2,
+        new DevWorkflowStep
+        {
+            SortOrder = 7,
+            StepType = "Paste sections",
+            Title = "Paste task plan",
+            SectionsJson = TaskPlanSections
+        },
+        new DevWorkflowStep
+        {
+            SortOrder = 8,
+            StepType = "Copy",
+            Title = "Copy Codex prompt",
+            Text = "{output.codex_prompt}"
+        }
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         new DevWorkflowSeedDefinition(
-            "website-builder-flow-v2", "Website builder flow",
+            "website-builder-flow-v3", "Website builder flow",
             [new DevWorkflowVariableSeed("site_url", "The website address to test")],
-            WebsiteSteps,
-            PreviousKey: "website-builder-flow-v1",
-            PreviousSteps: OriginalWebsiteSteps)
+            WebsiteStepsV3,
+            PreviousKey: "website-builder-flow-v2",
+            PreviousSteps: WebsiteStepsV2)
     ];
+
+    private const string TaskPlanSections =
+        "[{\"Label\":\"ARC TITLE\",\"OutputName\":\"arc_title\",\"Required\":true}," +
+        "{\"Label\":\"CODEX PROMPT\",\"OutputName\":\"codex_prompt\",\"Required\":true}]";
 
     private const string WebsiteQaTemplate = """
 SITE TO TEST: {var.site_url}

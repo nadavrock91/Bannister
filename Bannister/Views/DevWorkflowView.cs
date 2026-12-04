@@ -346,7 +346,7 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Pick items");
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items");
         checkBox.IsEnabled = !extended;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
@@ -416,6 +416,13 @@ public class DevWorkflowView : ContentView
             var pasteList = Small("Paste list", ThemeKey.ButtonPrimaryBackground);
             pasteList.Clicked += async (_, _) => await GuardRunAsync(() => RunPasteListAsync(step));
             actions.Children.Add(pasteList);
+        }
+        if (step.StepType == "Paste sections" && !state.Done && !state.Skipped)
+        {
+            var pasteSections = Small("Paste sections", ThemeKey.ButtonPrimaryBackground);
+            pasteSections.Clicked += async (_, _) =>
+                await GuardRunAsync(() => RunPasteSectionsAsync(step));
+            actions.Children.Add(pasteSections);
         }
         if (step.StepType == "Pick items" && !state.Done && !state.Skipped)
             stack.Children.Add(BuildPickItemsControls(step));
@@ -544,6 +551,38 @@ public class DevWorkflowView : ContentView
         {
             state.Done = false;
             state.Message = "Invalid list: " + ex.Message;
+            BuildRunUI();
+        }
+    }
+
+    private async Task RunPasteSectionsAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        var sections = DevWorkflowService.ReadPasteSections(step.SectionsJson);
+        string? input = await ShowMultilineInputAsync(
+            "Paste sections", state.LastInput, "Paste labeled sections");
+        if (input == null) return;
+        input = input.ReplaceLineEndings("\n");
+        state.LastInput = input;
+        try
+        {
+            var values = DevWorkflowService.ParseSections(input, sections);
+            foreach (var pair in values) _outputs[pair.Key] = pair.Value;
+            state.Done = true;
+            state.Skipped = false;
+            state.Message = string.Join("\n", sections.Select(section =>
+            {
+                string value = values[section.OutputName];
+                string firstLine = value.Split('\n').FirstOrDefault()?.Trim() ?? "";
+                return $"{section.OutputName}: {(firstLine.Length == 0 ? "(empty)" : firstLine)}";
+            }));
+            await AdvanceAsync(step);
+        }
+        catch (InvalidOperationException ex)
+        {
+            state.Done = false;
+            state.Skipped = false;
+            state.Message = ex.Message;
             BuildRunUI();
         }
     }
