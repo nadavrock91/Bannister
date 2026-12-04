@@ -163,6 +163,8 @@ public class DevWorkflowProject
     public int SortOrder { get; set; }
     public string ProjectContext { get; set; } = "";
     public string PromptClosing { get; set; } = "";
+    public string PublishMethod { get; set; } = "";
+    public string PublishCommand { get; set; } = "";
 }
 
 [Table("dev_workflow_variable_definitions")]
@@ -287,6 +289,24 @@ public sealed record DevCheckHandler(
     Func<DevCheckContext, CancellationToken, Task<DevCheckResult>> Evaluate);
 
 public sealed record DevWorkflowLink(string Label, string Url);
+
+public enum DevPublishAction
+{
+    Complete,
+    ExistingProcessStep,
+    CustomCommand,
+    Skip
+}
+
+public sealed record DevPublishMethodDefinition(
+    string Key,
+    string Label,
+    string Description,
+    DevPublishAction Action,
+    string CompletionMessage = "",
+    string ProcessStepType = "",
+    string CommandPlaceholder = "",
+    string LegacyCommandVariableName = "");
 
 [Table("dev_workflow_runs")]
 public class DevWorkflowRun

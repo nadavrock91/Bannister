@@ -132,6 +132,8 @@ public class DevWorkflowService
 
     public Dictionary<string, DevRunHandler> Handlers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, DevCheckHandler> CheckHandlers { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, DevPublishMethodDefinition> PublishMethods { get; } =
+        new(StringComparer.Ordinal);
 
     public bool CanRunLocalProcesses
     {
@@ -147,6 +149,8 @@ public class DevWorkflowService
     // Register host actions and parsers on the shared service at application startup.
     public void Register(DevRunHandler handler) => Handlers.Add(handler.Key, handler);
     public void RegisterCheck(DevCheckHandler handler) => CheckHandlers.Add(handler.Kind, handler);
+    public void RegisterPublishMethod(DevPublishMethodDefinition method) =>
+        PublishMethods.Add(method.Key, method);
 
     public async Task<DevWorkflowRun?> ActiveRunAsync(string user, int workflow, int project)
     {
@@ -221,6 +225,8 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PromptClosing TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PublishMethod TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PublishCommand TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_variable_definitions ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         await conn.ExecuteAsync("UPDATE dev_global_programming_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
         await conn.ExecuteAsync("UPDATE dev_project_only_constraints SET IsArchived = 0 WHERE IsArchived IS NULL");
@@ -234,6 +240,8 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailureLabel = 'Failed' WHERE ConfirmFailureLabel IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailurePromptTemplate = '' WHERE ConfirmFailurePromptTemplate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET RequireGitUpToDate = 0 WHERE RequireGitUpToDate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
         _initialized = true;
@@ -526,14 +534,16 @@ public class DevWorkflowService
             {
                 CopySeedStepFields(stored, replacement.Replacement.Step);
                 db.Update(stored);
-                InsertAppliedSeedStep(
+                var newApplied = InsertAppliedSeedStep(
                     db, username, seedKey, workflowId, newKey, stored.Id);
+                applied[newKey] = newApplied;
                 AddReplacementMessage(messages, replacement.ReplacedMessage);
             }
             else
             {
-                InsertAppliedSeedStep(
+                var newApplied = InsertAppliedSeedStep(
                     db, username, seedKey, workflowId, newKey, stepId);
+                applied[newKey] = newApplied;
                 AddReplacementMessage(messages, replacement.ChangedMessage);
             }
         }
@@ -1378,6 +1388,24 @@ public class DevWorkflowService
                 .Where(x => x.Username == username && x.ProjectId == projectId).ToListAsync())
             .GroupBy(x => x.VariableDefinitionId)
             .ToDictionary(x => x.Key, x => x.Last().Value ?? "");
+    }
+
+    public async Task<string> GetProjectVariableValueByNameAsync(
+        string username, int projectId, string variableName)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var definitions = await conn.Table<DevWorkflowVariableDefinition>()
+            .Where(x => x.Username == username).ToListAsync();
+        var definition = definitions.FirstOrDefault(item =>
+            string.Equals(item.Name, variableName, StringComparison.OrdinalIgnoreCase));
+        if (definition == null) return "";
+        int definitionId = definition.Id;
+        var value = await conn.Table<DevWorkflowProjectVariableValue>()
+            .Where(x => x.Username == username && x.ProjectId == projectId &&
+                x.VariableDefinitionId == definitionId)
+            .FirstOrDefaultAsync();
+        return (value?.Value ?? "").ReplaceLineEndings("\n").Trim();
     }
 
     public async Task SaveProjectVariableValuesAsync(

@@ -5,6 +5,41 @@ namespace Bannister.Services;
 
 public static class DevWorkflowDefaults
 {
+    public static IReadOnlyList<DevPublishMethodDefinition> PublishMethods { get; } =
+    [
+        new(
+            "automatic-push",
+            "Automatically when I push",
+            "The hosting service watches the git repository and publishes each push.",
+            DevPublishAction.Complete,
+            CompletionMessage: "Your host deploys automatically on push"),
+        new(
+            "vercel-command",
+            "Vercel command",
+            "Run the Vercel production deploy command in this project's folder.",
+            DevPublishAction.ExistingProcessStep,
+            ProcessStepType: "Vercel deploy"),
+        new(
+            "another-command",
+            "Another command",
+            "Run a project-specific command, such as netlify deploy --prod or npm run deploy.",
+            DevPublishAction.CustomCommand,
+            CommandPlaceholder: "Publish command",
+            LegacyCommandVariableName: "deploy_command"),
+        new(
+            "no-deploy",
+            "No deploy",
+            "This project is not published and this step will be skipped.",
+            DevPublishAction.Skip,
+            CompletionMessage: "This project isn't published")
+    ];
+
+    public static void Register(DevWorkflowService service)
+    {
+        foreach (var seed in Seeds) service.RegisterSeed(seed);
+        foreach (var method in PublishMethods) service.RegisterPublishMethod(method);
+    }
+
     private static readonly IReadOnlySet<string> WebsiteSetupRepeatedGuideStepKeys =
         new HashSet<string>(StringComparer.Ordinal)
         {
@@ -43,6 +78,16 @@ public static class DevWorkflowDefaults
             RequireGitUpToDate = true
         });
 
+    private static readonly DevWorkflowStepSeed GenericDeployStep = new(
+        "deploy-method",
+        new DevWorkflowStep
+        {
+            SortOrder = 11,
+            StepType = "Deploy",
+            Title = "Deploy",
+            RequireGitUpToDate = true
+        });
+
     private static readonly DevWorkflowStepSeed DeploymentConfirmationStep = new(
         "check-deployment",
         new DevWorkflowStep
@@ -50,6 +95,20 @@ public static class DevWorkflowDefaults
             SortOrder = 12,
             StepType = "Check & confirm",
             Title = "Check deployment",
+            ConfirmUrlTemplate = "{var.deploy_check_url}",
+            ConfirmSuccessLabel = "Deployed OK",
+            ConfirmFailureLabel = "Deployment failed",
+            ConfirmFailurePromptTemplate = WebsiteDeploymentFailurePrompt
+        });
+
+    private static readonly DevWorkflowStepSeed ExplainedDeploymentConfirmationStep = new(
+        "check-deployment-explained",
+        new DevWorkflowStep
+        {
+            SortOrder = 12,
+            StepType = "Check & confirm",
+            Title = "Check deployment",
+            Text = "Confirms that the latest deploy finished successfully before the workflow continues.",
             ConfirmUrlTemplate = "{var.deploy_check_url}",
             ConfirmSuccessLabel = "Deployed OK",
             ConfirmFailureLabel = "Deployment failed",
@@ -141,6 +200,13 @@ public static class DevWorkflowDefaults
         DeploymentConfirmationStep
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV7 =
+    [
+        .. WebsiteStepsV6.Take(WebsiteStepsV6.Count - 2),
+        GenericDeployStep,
+        ExplainedDeploymentConfirmationStep
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
@@ -154,7 +220,7 @@ public static class DevWorkflowDefaults
                     "deploy_command",
                     "Command that deploys this project, run in its folder")
             ],
-            WebsiteStepsV6,
+            WebsiteStepsV7,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
                 ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
@@ -163,7 +229,8 @@ public static class DevWorkflowDefaults
                     new DevWorkflowSeedVersion(WebsiteStepsV2),
                     new DevWorkflowSeedVersion(WebsiteStepsV3),
                     new DevWorkflowSeedVersion(WebsiteStepsV4),
-                    new DevWorkflowSeedVersion(WebsiteStepsV5)
+                    new DevWorkflowSeedVersion(WebsiteStepsV5),
+                    new DevWorkflowSeedVersion(WebsiteStepsV6)
                 ]),
             Replacements:
             [
@@ -178,7 +245,19 @@ public static class DevWorkflowDefaults
                     VercelDeployStep.Step,
                     GuardedVercelDeployStep,
                     "Website builder flow: Deploy to Vercel now requires git to be up to date.",
-                    "Website builder flow: Deploy to Vercel was changed or deleted, so its git guard was left alone.")
+                    "Website builder flow: Deploy to Vercel was changed or deleted, so its git guard was left alone."),
+                new DevWorkflowSeedReplacement(
+                    "vercel-deploy-git-guarded",
+                    GuardedVercelDeployStep.Step,
+                    GenericDeployStep,
+                    "Website builder flow: Deploy to Vercel was replaced with Deploy.",
+                    "Website builder flow: Deploy to Vercel was changed or deleted, so it was left alone."),
+                new DevWorkflowSeedReplacement(
+                    "check-deployment",
+                    DeploymentConfirmationStep.Step,
+                    ExplainedDeploymentConfirmationStep,
+                    "Website builder flow: Check deployment now explains that it confirms the latest deploy.",
+                    "Website builder flow: Check deployment was changed or deleted, so it was left alone.")
             ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",

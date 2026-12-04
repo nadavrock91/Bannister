@@ -102,7 +102,7 @@ public static class MauiProgram
         builder.Services.AddSingleton(sp =>
         {
             var service = new DevWorkflowService(sp.GetRequiredService<DatabaseService>());
-            foreach (var seed in DevWorkflowDefaults.Seeds) service.RegisterSeed(seed);
+            DevWorkflowDefaults.Register(service);
             return service;
         });
         builder.Services.AddSingleton<CompanionService>();

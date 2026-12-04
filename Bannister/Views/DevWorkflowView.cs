@@ -42,6 +42,7 @@ public class DevWorkflowView : ContentView
     private readonly Dictionary<int, ConfirmStepRun> _confirmRunsByStep = new();
 
     private sealed record ConfirmStepRun(string Url);
+    private sealed record PublishChoice(DevPublishMethodDefinition Method, string Command);
 
     private sealed class StepChecklistState
     {
@@ -353,10 +354,16 @@ public class DevWorkflowView : ContentView
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
         bool processStep = step.StepType is "Git commit & push" or "Run command" or "Vercel deploy";
+        bool deployStep = step.StepType == "Deploy";
+        bool deployNeedsFolder = deployStep && _selectedProject != null &&
+            _service.PublishMethods.TryGetValue(
+                _selectedProject.PublishMethod ?? "", out var selectedPublishMethod) &&
+            selectedPublishMethod.Action is DevPublishAction.ExistingProcessStep or
+                DevPublishAction.CustomCommand;
         bool confirmStep = step.StepType == "Check & confirm";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy");
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy");
         checkBox.IsEnabled = !extended;
-        if (processStep || confirmStep) checkBox.IsEnabled = false;
+        if (processStep || deployStep || confirmStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -380,6 +387,12 @@ public class DevWorkflowView : ContentView
                 else await RunWrapAndCopyAsync(step);
             });
             headingActions.Children.Add(run);
+        }
+        if (deployStep && !state.Done && !state.Skipped)
+        {
+            var deploy = Small("Deploy", ThemeKey.ButtonPrimaryBackground);
+            deploy.Clicked += async (_, _) => await GuardRunAsync(() => RunDeployStepAsync(step));
+            headingActions.Children.Add(deploy);
         }
         string? handlerKey = step.StepType == "Paste & Apply" ? step.Parser : step.StepType;
         bool missing = (processStep && !_service.CanRunLocalProcesses) ||
@@ -442,13 +455,13 @@ public class DevWorkflowView : ContentView
         string normalizedStepText = (step.Text ?? "").ReplaceLineEndings("\n").Trim();
         bool earlierStepShowsText = normalizedStepText.Length > 0 && _steps
             .TakeWhile(candidate => candidate.Id != step.Id)
-            .Any(candidate => candidate.StepType is "Check" or "Manual" &&
+            .Any(candidate => candidate.StepType is "Check" or "Check & confirm" or "Manual" &&
                 string.Equals(
                     (candidate.Text ?? "").ReplaceLineEndings("\n").Trim(),
                     normalizedStepText,
                     StringComparison.Ordinal));
         if (normalizedStepText.Length > 0 && !earlierStepShowsText &&
-            (step.StepType is "Check" or "Manual"))
+            (step.StepType is "Check" or "Check & confirm" or "Manual"))
             stack.Children.Add((new Label
             {
                 Text = step.Text,
@@ -467,7 +480,14 @@ public class DevWorkflowView : ContentView
         }
 
         if (state.Skipped)
-            stack.Children.Add((new Label { Text = state.Overridden ? "overridden" : "skipped", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
+            stack.Children.Add((new Label
+            {
+                Text = state.Overridden
+                    ? "overridden"
+                    : string.IsNullOrWhiteSpace(state.Message) ? "skipped" : state.Message,
+                FontSize = 12
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3,
+                classifyPageText: true));
         else if (!string.IsNullOrWhiteSpace(state.Message))
             stack.Children.Add((new Label { Text = state.Message, FontSize = 12, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, state.Done ? ThemeKey.SuccessText : ThemeKey.ErrorText, ThemeKey.PageText3, classifyPageText: true));
 
@@ -524,7 +544,7 @@ public class DevWorkflowView : ContentView
             actions.Children.Add(success);
             actions.Children.Add(failure);
         }
-        if (processStep && !state.Done && !state.Skipped && state.GitGuardFailed)
+        if ((processStep || deployStep) && !state.Done && !state.Skipped && state.GitGuardFailed)
         {
             var pull = Small("Pull", ThemeKey.SecondaryButtonBackground);
             pull.Clicked += async (_, _) => await GuardRunAsync(() => PullAndRecheckProcessGuardAsync(step));
@@ -543,7 +563,7 @@ public class DevWorkflowView : ContentView
                 AutoSize = EditorAutoSizeOption.TextChanges
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
               .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText));
-        if (processStep && !state.Done && !state.Skipped &&
+        if ((processStep || deployNeedsFolder) && !state.Done && !state.Skipped &&
             (string.IsNullOrWhiteSpace(_projectFolder) || NeedsProjectFolder(state.Message)))
         {
             var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground);
@@ -831,6 +851,179 @@ public class DevWorkflowView : ContentView
         await CheckProcessGitGuardAsync(step);
     }
 
+    private async Task RunDeployStepAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        if (_selectedProject == null)
+        {
+            state.Done = false;
+            state.Message = "Select a project before running this step.";
+            BuildRunUI();
+            return;
+        }
+
+        var project = _selectedProject;
+        _service.PublishMethods.TryGetValue(project.PublishMethod ?? "", out var method);
+        bool needsChoice = method == null ||
+            method.Action == DevPublishAction.CustomCommand &&
+            string.IsNullOrWhiteSpace(project.PublishCommand);
+        if (needsChoice)
+        {
+            var choice = await ShowPublishMethodQuestionAsync(project, method);
+            if (choice == null) return;
+            method = choice.Method;
+            project.PublishMethod = method.Key;
+            if (method.Action == DevPublishAction.CustomCommand)
+                project.PublishCommand = choice.Command.ReplaceLineEndings("\n").Trim();
+            await _service.SaveProjectAsync(project);
+            if (_selectedProject?.Id == project.Id) _selectedProject = project;
+        }
+        if (method == null) return;
+
+        switch (method.Action)
+        {
+            case DevPublishAction.Complete:
+                state.Done = true;
+                state.Skipped = false;
+                state.Message = method.CompletionMessage;
+                await AdvanceAsync(step);
+                return;
+            case DevPublishAction.Skip:
+                state.Done = false;
+                state.Skipped = true;
+                state.Overridden = false;
+                state.Message = method.CompletionMessage;
+                await AdvanceAsync(step);
+                return;
+            case DevPublishAction.ExistingProcessStep:
+            case DevPublishAction.CustomCommand:
+                if (!_service.CanRunLocalProcesses)
+                {
+                    state.Done = false;
+                    state.Message = $"This step needs {method.Label} \u2014 open it in a host that provides this action";
+                    BuildRunUI();
+                    return;
+                }
+                string processType = method.Action == DevPublishAction.CustomCommand
+                    ? "Run command"
+                    : method.ProcessStepType;
+                string command = method.Action == DevPublishAction.CustomCommand
+                    ? project.PublishCommand
+                    : "";
+                await RunProcessStepAsync(CreateDeployProcessStep(
+                    step, processType, command));
+                return;
+        }
+    }
+
+    private async Task<PublishChoice?> ShowPublishMethodQuestionAsync(
+        DevWorkflowProject project, DevPublishMethodDefinition? selectedMethod)
+    {
+        var page = PopupHostPage();
+        if (page == null) return null;
+        var methods = _service.PublishMethods.Values.ToList();
+        if (methods.Count == 0) return null;
+        var custom = methods.FirstOrDefault(method =>
+            method.Action == DevPublishAction.CustomCommand);
+        string suggestedCommand = (project.PublishCommand ?? "").ReplaceLineEndings("\n").Trim();
+        if (suggestedCommand.Length == 0 && custom != null &&
+            !string.IsNullOrWhiteSpace(custom.LegacyCommandVariableName))
+            suggestedCommand = await _service.GetProjectVariableValueByNameAsync(
+                Username, project.Id, custom.LegacyCommandVariableName);
+
+        bool customSuggested = selectedMethod?.Action == DevPublishAction.CustomCommand ||
+            selectedMethod == null && suggestedCommand.Length > 0;
+        var result = new TaskCompletionSource<PublishChoice?>();
+        var commandEditor = ThemedEditor(custom?.CommandPlaceholder ?? "Publish command");
+        commandEditor.Text = suggestedCommand;
+        var status = (new Label
+        {
+            Text = customSuggested && suggestedCommand.Length > 0
+                ? "An existing publish command was found. Confirm it or choose another method."
+                : "",
+            FontSize = 11,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var content = new VerticalStackLayout { Spacing = 10 };
+        content.Children.Add((new Label
+        {
+            Text = "How does this project get published?",
+            FontSize = 17,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+
+        ViewportPopupHandle? popup = null;
+        void Complete(PublishChoice? choice)
+        {
+            if (!result.TrySetResult(choice)) return;
+            popup?.Close();
+        }
+
+        foreach (var definition in methods)
+        {
+            var option = Button(
+                definition.Label,
+                selectedMethod?.Key == definition.Key ||
+                customSuggested && definition.Action == DevPublishAction.CustomCommand
+                    ? ThemeKey.ButtonPrimaryBackground
+                    : ThemeKey.SecondaryButtonBackground);
+            option.HeightRequest = 48;
+            option.FontSize = 13;
+            content.Children.Add(option);
+            content.Children.Add((new Label
+            {
+                Text = definition.Description,
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+            if (definition.Action == DevPublishAction.CustomCommand)
+            {
+                content.Children.Add(commandEditor);
+                option.Clicked += (_, _) =>
+                {
+                    string command = (commandEditor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                    if (command.Length == 0)
+                    {
+                        status.Text = "Enter the publish command first.";
+                        commandEditor.Focus();
+                        return;
+                    }
+                    Complete(new(definition, command));
+                };
+            }
+            else
+                option.Clicked += (_, _) => Complete(new(definition, project.PublishCommand ?? ""));
+        }
+        content.Children.Add(status);
+
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        cancel.Clicked += (_, _) => Complete(null);
+        popup = ViewportPopup.Show(
+            page,
+            content,
+            PopupButtons(cancel),
+            PopupHeader("Deploy"),
+            maximumWidth: 680,
+            maximumHeight: 760);
+        return await result.Task;
+    }
+
+    private static DevWorkflowStep CreateDeployProcessStep(
+        DevWorkflowStep source, string stepType, string command) => new()
+    {
+        Id = source.Id,
+        Username = source.Username,
+        WorkflowId = source.WorkflowId,
+        SortOrder = source.SortOrder,
+        StepType = stepType,
+        Title = source.Title,
+        Text = command,
+        ApprovedNext = source.ApprovedNext,
+        RejectedNext = source.RejectedNext,
+        RequireGitUpToDate = source.RequireGitUpToDate != false
+    };
+
     private async Task RunProcessStepAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
@@ -962,8 +1155,15 @@ public class DevWorkflowView : ContentView
                         result, commandResult.OutputLines);
                 }
                 else
-                    result = await _service.RunCommandAsync(
-                        _projectFolder, expansion.Text, AppendLog, cancellation.Token);
+                {
+                    var commandResult = await commandOutput.RunShellCommandAsync(
+                        _projectFolder, expansion.Text, cancellation.Token);
+                    result = new DevProcessResult(
+                        commandResult.Started,
+                        commandResult.ExitCode,
+                        commandResult.Cancelled,
+                        commandResult.Error);
+                }
             }
             catch (Exception ex)
             {
@@ -1234,6 +1434,17 @@ public class DevWorkflowView : ContentView
                 Text = string.IsNullOrWhiteSpace(path) ? "Not set on this machine" : path,
                 FontSize = 11, LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
+            string publishMethod = _service.PublishMethods.TryGetValue(
+                project.PublishMethod ?? "", out var method)
+                ? method.Label
+                : "Not chosen";
+            item.Children.Add((new Label
+            {
+                Text = $"Publishing: {publishMethod}",
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3,
+                classifyPageText: true));
             var actions = new FlexLayout
             {
                 Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
@@ -1243,7 +1454,7 @@ public class DevWorkflowView : ContentView
             var folder = Small(string.IsNullOrWhiteSpace(path) ? "Set Folder" : "Change Folder", ThemeKey.SecondaryButtonBackground);
             folder.Clicked += async (_, _) => await SetProjectFolderAndRefreshAsync(project);
             int constraintCount = _projectConstraintCounts.TryGetValue(project.Id, out int count) ? count : 0;
-            var constraints = Small($"Constraints ({constraintCount})", ThemeKey.ButtonPrimaryBackground);
+            var constraints = Small($"Settings / Constraints ({constraintCount})", ThemeKey.ButtonPrimaryBackground);
             constraints.Clicked += async (_, _) => await ShowProjectConstraintsAsync(project);
             var rename = Small("Rename"); rename.Clicked += async (_, _) => await RenameProjectAsync(project);
             var delete = Small("Delete", ThemeKey.ErrorButtonBackground); delete.Clicked += async (_, _) => await DeleteProjectAsync(project);
@@ -2177,6 +2388,48 @@ public class DevWorkflowView : ContentView
         if (page == null) return;
         var variableDefinitions = await _service.GetVariableDefinitionsAsync(Username);
         var variableValues = await _service.GetProjectVariableValuesAsync(Username, project.Id);
+        var publishMethods = _service.PublishMethods.Values.ToList();
+        var customPublishMethod = publishMethods.FirstOrDefault(method =>
+            method.Action == DevPublishAction.CustomCommand);
+        string publishCommandValue = (project.PublishCommand ?? "").ReplaceLineEndings("\n").Trim();
+        if (publishCommandValue.Length == 0 && string.IsNullOrWhiteSpace(project.PublishMethod) &&
+            customPublishMethod != null &&
+            !string.IsNullOrWhiteSpace(customPublishMethod.LegacyCommandVariableName))
+        {
+            var legacyDefinition = variableDefinitions.FirstOrDefault(definition =>
+                string.Equals(
+                    definition.Name,
+                    customPublishMethod.LegacyCommandVariableName,
+                    StringComparison.OrdinalIgnoreCase));
+            if (legacyDefinition != null &&
+                variableValues.TryGetValue(legacyDefinition.Id, out string? legacyCommand))
+                publishCommandValue = (legacyCommand ?? "").ReplaceLineEndings("\n").Trim();
+        }
+        int publishMethodIndex = publishMethods.FindIndex(method =>
+            string.Equals(method.Key, project.PublishMethod, StringComparison.Ordinal));
+        if (publishMethodIndex < 0 && publishCommandValue.Length > 0 &&
+            customPublishMethod != null)
+            publishMethodIndex = publishMethods.IndexOf(customPublishMethod);
+        var publishMethodPicker = (new Picker
+        {
+            Title = "Publish method",
+            ItemsSource = new[] { "Not chosen" }.Concat(
+                publishMethods.Select(method => method.Label)).ToList(),
+            SelectedIndex = publishMethodIndex + 1
+        }).ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+          .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
+        var publishCommandEditor = ThemedEditor(
+            customPublishMethod?.CommandPlaceholder ?? "Publish command");
+        publishCommandEditor.Text = publishCommandValue;
+        void UpdatePublishFields()
+        {
+            var selected = publishMethodPicker.SelectedIndex > 0
+                ? publishMethods[publishMethodPicker.SelectedIndex - 1]
+                : null;
+            publishCommandEditor.IsVisible = selected?.Action == DevPublishAction.CustomCommand;
+        }
+        publishMethodPicker.SelectedIndexChanged += (_, _) => UpdatePublishFields();
+        UpdatePublishFields();
         var closed = new TaskCompletionSource<bool>();
         var globalRows = new VerticalStackLayout { Spacing = 6 };
         var projectRows = new VerticalStackLayout { Spacing = 6 };
@@ -2214,7 +2467,7 @@ public class DevWorkflowView : ContentView
                 FontSize = 12,
                 LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-        var savePromptFields = Button("Save project fields and variables", ThemeKey.ButtonPrimaryBackground);
+        var savePromptFields = Button("Save project settings and variables", ThemeKey.ButtonPrimaryBackground);
         var addEntry = ThemedEditor("One or more project-specific programming constraints");
         var add = Button("Add", ThemeKey.SuccessButtonBackground);
         var archivedToggle = Button("Archived project-only constraints (0)", ThemeKey.NeutralDarkButton);
@@ -2225,6 +2478,16 @@ public class DevWorkflowView : ContentView
             Spacing = 10,
             Children =
             {
+                (new Label { Text = "Publishing", FontSize = 16, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                (new Label
+                {
+                    Text = "Choose how this project is published. Deploy steps use this setting.",
+                    FontSize = 11,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                publishMethodPicker,
+                publishCommandEditor,
                 (new Label { Text = "Project prompt", FontSize = 16, FontAttributes = FontAttributes.Bold })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 (new Label
@@ -2279,8 +2542,22 @@ public class DevWorkflowView : ContentView
 
         savePromptFields.Clicked += async (_, _) =>
         {
+            var selectedPublishMethod = publishMethodPicker.SelectedIndex > 0
+                ? publishMethods[publishMethodPicker.SelectedIndex - 1]
+                : null;
+            string publishCommand = (publishCommandEditor.Text ?? "")
+                .ReplaceLineEndings("\n").Trim();
+            if (selectedPublishMethod?.Action == DevPublishAction.CustomCommand &&
+                publishCommand.Length == 0)
+            {
+                status.Text = "Enter the publish command before saving Another command.";
+                publishCommandEditor.Focus();
+                return;
+            }
             project.ProjectContext = (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim();
             project.PromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
+            project.PublishMethod = selectedPublishMethod?.Key ?? "";
+            project.PublishCommand = publishCommand;
             await _service.SaveProjectAsync(project);
             await _service.SaveProjectVariableValuesAsync(
                 Username, project.Id,
@@ -2288,7 +2565,7 @@ public class DevWorkflowView : ContentView
                     pair => pair.Key,
                     pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n")));
             if (_selectedProject?.Id == project.Id) _selectedProject = project;
-            status.Text = "Project fields and variable values saved.";
+            status.Text = "Project settings and variable values saved.";
         };
 
         async Task ReloadRowsAsync()
@@ -2609,7 +2886,7 @@ public class DevWorkflowView : ContentView
             page,
             body,
             PopupButtons(close),
-            PopupHeader($"{project.Name} constraints"),
+            PopupHeader($"{project.Name} settings / constraints"),
             maximumWidth: 820,
             maximumHeight: 760);
         await closed.Task;

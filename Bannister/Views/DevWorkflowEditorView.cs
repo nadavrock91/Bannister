@@ -112,7 +112,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy", "Deploy" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -295,7 +295,7 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy");
+            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy" or "Deploy");
             text.Placeholder = selected switch
             {
                 "Wrap & Copy" => "Step name",
@@ -319,13 +319,21 @@ public class DevWorkflowEditorView : ContentView
             checkPicker.IsVisible = selected == "Check";
             confirmUrl.IsVisible = confirmSuccessLabel.IsVisible = confirmFailureLabel.IsVisible =
                 confirmFailurePrompt.IsVisible = selected == "Check & confirm";
-            requireGitRow.IsVisible = selected is "Run command" or "Vercel deploy";
+            requireGitRow.IsVisible = selected is "Run command" or "Vercel deploy" or "Deploy";
             prefix.IsVisible = selected == "Wrap & Copy";
             suffix.IsVisible = selected == "Wrap & Copy";
             appendConstraintsRow.IsVisible = selected == "Wrap & Copy";
         }
         parser.SelectedIndexChanged += (_, _) => UpdateFields();
-        type.SelectedIndexChanged += (_, _) => UpdateFields();
+        string previousSelectedType = current?.StepType ?? "Manual";
+        type.SelectedIndexChanged += (_, _) =>
+        {
+            string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
+            if (selected == "Deploy" && previousSelectedType != "Deploy")
+                requireGit.IsChecked = true;
+            previousSelectedType = selected;
+            UpdateFields();
+        };
         UpdateFields();
         var apply = Button(current == null ? "Add Step" : "Update Step", ThemeKey.ButtonPrimaryBackground);
         apply.Clicked += (_, _) =>
@@ -334,7 +342,7 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Wrap & Copy" &&
                 (string.IsNullOrWhiteSpace(text.Text) ||
                  (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
-            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy") &&
+            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy" or "Deploy") &&
                 !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
             if (selected == "Check & confirm" &&
                 (string.IsNullOrWhiteSpace(Value(confirmUrl)) ||
@@ -375,7 +383,7 @@ public class DevWorkflowEditorView : ContentView
             item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
             item.Title = title.Text?.ReplaceLineEndings("\n").Trim() ?? "";
-            item.Text = selected is "Vercel deploy" or "Check & confirm"
+            item.Text = selected is "Vercel deploy" or "Check & confirm" or "Deploy"
                 ? ""
                 : text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
@@ -404,7 +412,7 @@ public class DevWorkflowEditorView : ContentView
             item.ConfirmFailurePromptTemplate = selected == "Check & confirm"
                 ? (confirmFailurePrompt.Text ?? "").ReplaceLineEndings("\n").Trim()
                 : "";
-            item.RequireGitUpToDate = (selected is "Run command" or "Vercel deploy") && requireGit.IsChecked;
+            item.RequireGitUpToDate = (selected is "Run command" or "Vercel deploy" or "Deploy") && requireGit.IsChecked;
             if (current == null) _steps.Add(item);
             _editingStep = null;
             BuildUI();
