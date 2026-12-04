@@ -559,6 +559,11 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickCount INTEGER NOT NULL DEFAULT 5"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN IncludedGroups TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN SectionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmUrlTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmSuccessLabel TEXT NOT NULL DEFAULT 'Confirmed'"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmFailureLabel TEXT NOT NULL DEFAULT 'Failed'"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmFailurePromptTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN RequireGitUpToDate INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN PromptClosing TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
@@ -572,6 +577,11 @@ namespace Bannister.Services
             await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET PickCount = 5 WHERE PickCount IS NULL");
             await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET IncludedGroups = '' WHERE IncludedGroups IS NULL");
             await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET SectionsJson = '[]' WHERE SectionsJson IS NULL");
+            await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmUrlTemplate = '' WHERE ConfirmUrlTemplate IS NULL");
+            await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmSuccessLabel = 'Confirmed' WHERE ConfirmSuccessLabel IS NULL");
+            await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailureLabel = 'Failed' WHERE ConfirmFailureLabel IS NULL");
+            await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailurePromptTemplate = '' WHERE ConfirmFailurePromptTemplate IS NULL");
+            await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET RequireGitUpToDate = 0 WHERE RequireGitUpToDate IS NULL");
             await _db!.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StreakTargetDays INTEGER DEFAULT 365"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StreakTotalDaysCap INTEGER NOT NULL DEFAULT 0"); } catch { }

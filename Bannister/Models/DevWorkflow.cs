@@ -37,6 +37,11 @@ public class DevWorkflowStep
     public string IncludedGroups { get; set; } = "";
     public string SectionsJson { get; set; } = "[]";
     public string LinksJson { get; set; } = "[]";
+    public string ConfirmUrlTemplate { get; set; } = "";
+    public string ConfirmSuccessLabel { get; set; } = "Confirmed";
+    public string ConfirmFailureLabel { get; set; } = "Failed";
+    public string ConfirmFailurePromptTemplate { get; set; } = "";
+    public bool? RequireGitUpToDate { get; set; } = false;
 }
 
 public sealed class DevWorkflowPasteSection

@@ -39,6 +39,9 @@ public class DevWorkflowView : ContentView
     private readonly Dictionary<int, List<string>> _missingVariablesByStep = new();
     private readonly Dictionary<int, List<string>> _missingOutputsByStep = new();
     private readonly Dictionary<int, DevCheckResult> _checkResultsByStep = new();
+    private readonly Dictionary<int, ConfirmStepRun> _confirmRunsByStep = new();
+
+    private sealed record ConfirmStepRun(string Url, string FailurePrompt);
 
     private sealed class StepChecklistState
     {
@@ -47,6 +50,7 @@ public class DevWorkflowView : ContentView
         public bool Skipped { get; set; }
         public string Message { get; set; } = "";
         public bool Behind { get; set; }
+        public bool GitGuardFailed { get; set; }
         public string LastInput { get; set; } = "";
         public string Output { get; set; } = "";
     }
@@ -349,9 +353,10 @@ public class DevWorkflowView : ContentView
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
         bool processStep = step.StepType is "Git commit & push" or "Run command" or "Vercel deploy";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy");
+        bool confirmStep = step.StepType == "Check & confirm";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy");
         checkBox.IsEnabled = !extended;
-        if (processStep) checkBox.IsEnabled = false;
+        if (processStep || confirmStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -361,13 +366,17 @@ public class DevWorkflowView : ContentView
             LineBreakMode = LineBreakMode.WordWrap, VerticalOptions = LayoutOptions.Center
         }, 1, 0);
         var headingActions = new HorizontalStackLayout { Spacing = 4 };
-        if (step.StepType is "Check" or "Wrap & Copy")
+        if (step.StepType is "Check" or "Check & confirm" or "Wrap & Copy")
         {
-            var run = Small(string.IsNullOrWhiteSpace(state.Message) ? "Run" : "Re-run", ThemeKey.HighlightVioletText);
+            string runLabel = string.IsNullOrWhiteSpace(state.Message)
+                ? "Run"
+                : step.StepType == "Check & confirm" ? "Retry" : "Re-run";
+            var run = Small(runLabel, ThemeKey.HighlightVioletText);
             run.IsEnabled = !state.Skipped;
             run.Clicked += async (_, _) => await GuardRunAsync(async () =>
             {
                 if (step.StepType == "Check") await RunCheckAsync(step);
+                else if (step.StepType == "Check & confirm") await RunCheckAndConfirmAsync(step);
                 else await RunWrapAndCopyAsync(step);
             });
             headingActions.Children.Add(run);
@@ -493,6 +502,37 @@ public class DevWorkflowView : ContentView
                 actions.Children.Add(fix);
             }
         }
+        ConfirmStepRun? confirmRun = _confirmRunsByStep.TryGetValue(step.Id, out var activeConfirm)
+            ? activeConfirm
+            : !string.IsNullOrWhiteSpace(state.LastInput)
+                ? new(state.LastInput, state.Output)
+                : null;
+        if (confirmStep && !state.Done && !state.Skipped && confirmRun != null)
+        {
+            var open = Small("Open", ThemeKey.ButtonPrimaryBackground);
+            open.Clicked += async (_, _) => await GuardRunAsync(() => OpenConfirmUrlAsync(confirmRun.Url));
+            var success = Small(
+                string.IsNullOrWhiteSpace(step.ConfirmSuccessLabel) ? "Confirmed" : step.ConfirmSuccessLabel,
+                ThemeKey.SuccessButtonBackground);
+            success.Clicked += async (_, _) => await GuardRunAsync(() => ConfirmStepSucceededAsync(step));
+            var failure = Small(
+                string.IsNullOrWhiteSpace(step.ConfirmFailureLabel) ? "Failed" : step.ConfirmFailureLabel,
+                ThemeKey.ErrorButtonBackground);
+            failure.Clicked += async (_, _) =>
+                await GuardRunAsync(() => ConfirmStepFailedAsync(step, confirmRun.FailurePrompt));
+            actions.Children.Add(open);
+            actions.Children.Add(success);
+            actions.Children.Add(failure);
+        }
+        if (processStep && !state.Done && !state.Skipped && state.GitGuardFailed)
+        {
+            var pull = Small("Pull", ThemeKey.SecondaryButtonBackground);
+            pull.Clicked += async (_, _) => await GuardRunAsync(() => PullAndRecheckProcessGuardAsync(step));
+            var recheck = Small("Re-check", ThemeKey.SecondaryButtonBackground);
+            recheck.Clicked += async (_, _) => await GuardRunAsync(() => CheckProcessGitGuardAsync(step));
+            actions.Children.Add(pull);
+            actions.Children.Add(recheck);
+        }
         if (step.StepType == "Check" && !string.IsNullOrWhiteSpace(state.Output))
             stack.Children.Add((new Editor
             {
@@ -569,7 +609,11 @@ public class DevWorkflowView : ContentView
         {
             stack.Children.Add((new Label
             {
-                Text = $"{{var.{name}}}",
+                Text = _variableDefinitions.FirstOrDefault(definition =>
+                        string.Equals(definition.Name, name, StringComparison.OrdinalIgnoreCase)) is { } definition &&
+                    !string.IsNullOrWhiteSpace(definition.Description)
+                        ? $"{{var.{name}}}\n{definition.Description}"
+                        : $"{{var.{name}}}",
                 FontSize = 12,
                 FontAttributes = FontAttributes.Bold
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
@@ -671,6 +715,116 @@ public class DevWorkflowView : ContentView
         }
     }
 
+    private async Task RunCheckAndConfirmAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        _confirmRunsByStep.Remove(step.Id);
+        state.LastInput = "";
+        state.Output = "";
+        var urlExpansion = await _service.ExpandProjectTemplateAsync(
+            Username, step.ConfirmUrlTemplate, _selectedProject, _outputs);
+        var promptExpansion = await _service.ExpandProjectTemplateAsync(
+            Username, step.ConfirmFailurePromptTemplate, _selectedProject, _outputs);
+        var missingVariables = urlExpansion.MissingVariables
+            .Concat(promptExpansion.MissingVariables)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var missingOutputs = urlExpansion.MissingOutputs
+            .Concat(promptExpansion.MissingOutputs)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (!HandleMissingReferences(step, missingVariables, missingOutputs))
+            return;
+        if (!Uri.TryCreate(urlExpansion.Text.Trim(), UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https"))
+        {
+            state.Done = false;
+            state.Message = "The expanded check URL must be an absolute http or https URL.";
+            BuildRunUI();
+            return;
+        }
+        _missingVariablesByStep.Remove(step.Id);
+        _missingOutputsByStep.Remove(step.Id);
+        _confirmRunsByStep[step.Id] = new(uri.AbsoluteUri, promptExpansion.Text);
+        var ready = state;
+        ready.Done = false;
+        ready.Skipped = false;
+        ready.Message = "";
+        ready.LastInput = uri.AbsoluteUri;
+        ready.Output = promptExpansion.Text;
+        BeginRun();
+        await PersistAsync();
+    }
+
+    private async Task OpenConfirmUrlAsync(string url)
+    {
+        try { await Launcher.OpenAsync(new Uri(url)); }
+        catch (Exception ex) { await ShowMessageAsync("Open URL", ex.Message); }
+    }
+
+    private async Task ConfirmStepSucceededAsync(DevWorkflowStep step)
+    {
+        _confirmRunsByStep.Remove(step.Id);
+        var state = StateFor(step);
+        state.Done = true;
+        state.Skipped = false;
+        state.LastInput = "";
+        state.Output = "";
+        state.Message = string.IsNullOrWhiteSpace(step.ConfirmSuccessLabel)
+            ? "Confirmed"
+            : step.ConfirmSuccessLabel;
+        await AdvanceAsync(step);
+    }
+
+    private async Task ConfirmStepFailedAsync(DevWorkflowStep step, string failurePrompt)
+    {
+        var state = StateFor(step);
+        state.Done = false;
+        state.Skipped = false;
+        if (!string.IsNullOrWhiteSpace(failurePrompt))
+        {
+            await Clipboard.SetTextAsync(failurePrompt.ReplaceLineEndings("\n"));
+            state.Message = "Failure prompt copied";
+        }
+        else
+            state.Message = "Failure recorded";
+        BeginRun();
+        await PersistAsync();
+    }
+
+    private async Task<bool> CheckProcessGitGuardAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        bool wasFailed = state.GitGuardFailed;
+        var result = await _service.CheckGitAsync(_projectFolder);
+        if (result.IsAvailable && result.Passed)
+        {
+            state.GitGuardFailed = false;
+            if (wasFailed)
+            {
+                state.Message = "";
+                BeginRun();
+                await PersistAsync();
+            }
+            return true;
+        }
+        state.Done = false;
+        state.Skipped = false;
+        state.GitGuardFailed = true;
+        state.Message = step.StepType == "Vercel deploy"
+            ? "This folder is behind GitHub (or has uncommitted changes). Deploying now would publish old code. Pull first."
+            : "This folder is behind its remote (or has uncommitted changes). Running now could use old code. Pull first.";
+        BeginRun();
+        await PersistAsync();
+        return false;
+    }
+
+    private async Task PullAndRecheckProcessGuardAsync(DevWorkflowStep step)
+    {
+        await _service.PullAsync(_projectFolder);
+        await CheckProcessGitGuardAsync(step);
+    }
+
     private async Task RunProcessStepAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
@@ -702,6 +856,8 @@ public class DevWorkflowView : ContentView
             BuildRunUI();
             return;
         }
+        if (step.RequireGitUpToDate == true && !await CheckProcessGitGuardAsync(step))
+            return;
 
         var page = PopupHostPage();
         if (page == null)
@@ -761,6 +917,11 @@ public class DevWorkflowView : ContentView
 
         run.Clicked += async (_, _) =>
         {
+            if (step.RequireGitUpToDate == true && !await CheckProcessGitGuardAsync(step))
+            {
+                if (closed.TrySetResult(true)) popup?.Close();
+                return;
+            }
             run.IsEnabled = false;
             fix.IsVisible = false;
             close.IsEnabled = false;
@@ -1690,6 +1851,7 @@ public class DevWorkflowView : ContentView
         _missingVariablesByStep.Clear();
         _missingOutputsByStep.Clear();
         _checkResultsByStep.Clear();
+        _confirmRunsByStep.Clear();
     }
 
     private void BeginRun()

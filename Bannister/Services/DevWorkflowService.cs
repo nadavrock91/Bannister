@@ -212,6 +212,11 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN IncludedGroups TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN SectionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN LinksJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmUrlTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmSuccessLabel TEXT NOT NULL DEFAULT 'Confirmed'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmFailureLabel TEXT NOT NULL DEFAULT 'Failed'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmFailurePromptTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN RequireGitUpToDate INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -224,6 +229,11 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET IncludedGroups = '' WHERE IncludedGroups IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET SectionsJson = '[]' WHERE SectionsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET LinksJson = '[]' WHERE LinksJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmUrlTemplate = '' WHERE ConfirmUrlTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmSuccessLabel = 'Confirmed' WHERE ConfirmSuccessLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailureLabel = 'Failed' WHERE ConfirmFailureLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailurePromptTemplate = '' WHERE ConfirmFailurePromptTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET RequireGitUpToDate = 0 WHERE RequireGitUpToDate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
         _initialized = true;
@@ -555,7 +565,12 @@ public class DevWorkflowService
         (left.PickCount ?? 5) == (right.PickCount ?? 5) &&
         NormalizeSeedText(left.IncludedGroups) == NormalizeSeedText(right.IncludedGroups) &&
         NormalizeSeedText(left.SectionsJson) == NormalizeSeedText(right.SectionsJson) &&
-        NormalizeSeedText(left.LinksJson) == NormalizeSeedText(right.LinksJson);
+        NormalizeSeedText(left.LinksJson) == NormalizeSeedText(right.LinksJson) &&
+        NormalizeSeedText(left.ConfirmUrlTemplate) == NormalizeSeedText(right.ConfirmUrlTemplate) &&
+        NormalizeSeedText(left.ConfirmSuccessLabel) == NormalizeSeedText(right.ConfirmSuccessLabel) &&
+        NormalizeSeedText(left.ConfirmFailureLabel) == NormalizeSeedText(right.ConfirmFailureLabel) &&
+        NormalizeSeedText(left.ConfirmFailurePromptTemplate) == NormalizeSeedText(right.ConfirmFailurePromptTemplate) &&
+        (left.RequireGitUpToDate ?? false) == (right.RequireGitUpToDate ?? false);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -578,6 +593,11 @@ public class DevWorkflowService
         target.IncludedGroups = source.IncludedGroups;
         target.SectionsJson = source.SectionsJson;
         target.LinksJson = source.LinksJson;
+        target.ConfirmUrlTemplate = source.ConfirmUrlTemplate;
+        target.ConfirmSuccessLabel = source.ConfirmSuccessLabel;
+        target.ConfirmFailureLabel = source.ConfirmFailureLabel;
+        target.ConfirmFailurePromptTemplate = source.ConfirmFailurePromptTemplate;
+        target.RequireGitUpToDate = source.RequireGitUpToDate;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -621,7 +641,12 @@ public class DevWorkflowService
         PickCount = source.PickCount,
         IncludedGroups = source.IncludedGroups,
         SectionsJson = source.SectionsJson,
-        LinksJson = source.LinksJson
+        LinksJson = source.LinksJson,
+        ConfirmUrlTemplate = source.ConfirmUrlTemplate,
+        ConfirmSuccessLabel = source.ConfirmSuccessLabel,
+        ConfirmFailureLabel = source.ConfirmFailureLabel,
+        ConfirmFailurePromptTemplate = source.ConfirmFailurePromptTemplate,
+        RequireGitUpToDate = source.RequireGitUpToDate
     };
 
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
@@ -670,7 +695,12 @@ public class DevWorkflowService
         PickCount = source.PickCount,
         IncludedGroups = NormalizeSeedText(source.IncludedGroups),
         SectionsJson = NormalizeSeedText(source.SectionsJson),
-        LinksJson = NormalizeSeedText(source.LinksJson)
+        LinksJson = NormalizeSeedText(source.LinksJson),
+        ConfirmUrlTemplate = NormalizeSeedText(source.ConfirmUrlTemplate),
+        ConfirmSuccessLabel = NormalizeSeedText(source.ConfirmSuccessLabel),
+        ConfirmFailureLabel = NormalizeSeedText(source.ConfirmFailureLabel),
+        ConfirmFailurePromptTemplate = NormalizeSeedText(source.ConfirmFailurePromptTemplate),
+        RequireGitUpToDate = source.RequireGitUpToDate ?? false
     };
 
     private static string NormalizeSeedText(string? value) =>

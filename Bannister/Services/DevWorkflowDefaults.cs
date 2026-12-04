@@ -33,6 +33,29 @@ public static class DevWorkflowDefaults
             Title = "Deploy to Vercel"
         });
 
+    private static readonly DevWorkflowStepSeed GuardedVercelDeployStep = new(
+        "vercel-deploy-git-guarded",
+        new DevWorkflowStep
+        {
+            SortOrder = 11,
+            StepType = "Vercel deploy",
+            Title = "Deploy to Vercel",
+            RequireGitUpToDate = true
+        });
+
+    private static readonly DevWorkflowStepSeed DeploymentConfirmationStep = new(
+        "check-deployment",
+        new DevWorkflowStep
+        {
+            SortOrder = 12,
+            StepType = "Check & confirm",
+            Title = "Check deployment",
+            ConfirmUrlTemplate = "{var.deploy_check_url}",
+            ConfirmSuccessLabel = "Deployed OK",
+            ConfirmFailureLabel = "Deployment failed",
+            ConfirmFailurePromptTemplate = WebsiteDeploymentFailurePrompt
+        });
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> OriginalWebsiteSteps =
     [
         new("check-git", new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" }),
@@ -111,6 +134,13 @@ public static class DevWorkflowDefaults
         VercelDeployStep
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV6 =
+    [
+        .. WebsiteStepsV5.Take(WebsiteStepsV5.Count - 1),
+        GuardedVercelDeployStep,
+        DeploymentConfirmationStep
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
@@ -118,10 +148,13 @@ public static class DevWorkflowDefaults
             [
                 new DevWorkflowVariableSeed("site_url", "The website address to test"),
                 new DevWorkflowVariableSeed(
+                    "deploy_check_url",
+                    "Page where you can see whether the latest deploy finished, e.g. your Vercel deployments page https://vercel.com/<team>/~/deployments, or the live site."),
+                new DevWorkflowVariableSeed(
                     "deploy_command",
                     "Command that deploys this project, run in its folder")
             ],
-            WebsiteStepsV5,
+            WebsiteStepsV6,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
                 ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
@@ -129,7 +162,8 @@ public static class DevWorkflowDefaults
                     new DevWorkflowSeedVersion(OriginalWebsiteSteps),
                     new DevWorkflowSeedVersion(WebsiteStepsV2),
                     new DevWorkflowSeedVersion(WebsiteStepsV3),
-                    new DevWorkflowSeedVersion(WebsiteStepsV4)
+                    new DevWorkflowSeedVersion(WebsiteStepsV4),
+                    new DevWorkflowSeedVersion(WebsiteStepsV5)
                 ]),
             Replacements:
             [
@@ -138,7 +172,13 @@ public static class DevWorkflowDefaults
                     WebsiteDeployCommandStep,
                     VercelDeployStep,
                     "Website builder flow: Deploy replaced with Deploy to Vercel.",
-                    "Website builder flow: Deploy was changed or deleted, so it was left alone.")
+                    "Website builder flow: Deploy was changed or deleted, so it was left alone."),
+                new DevWorkflowSeedReplacement(
+                    "vercel-deploy",
+                    VercelDeployStep.Step,
+                    GuardedVercelDeployStep,
+                    "Website builder flow: Deploy to Vercel now requires git to be up to date.",
+                    "Website builder flow: Deploy to Vercel was changed or deleted, so its git guard was left alone.")
             ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",
@@ -236,6 +276,41 @@ public static class DevWorkflowDefaults
 
     private const string CodexResultSections =
         "[{\"Label\":\"COMMIT MESSAGE\",\"OutputName\":\"commit_message\",\"Required\":true}]";
+
+    private const string WebsiteDeploymentFailurePrompt = """
+    A deployment error occurred after committing and pushing the latest changes. Diagnose the error and provide a fix.
+
+    PROJECT CONTEXT:
+    Website: {var.site_url}
+
+    RECENT COMPLETED TASKS:
+    - {output.arc_title}
+
+    TASK THAT CAUSED THE ERROR: {output.commit_message}
+
+    DEPLOYMENT ERROR:
+    Paste the error from the Vercel build log, browser console, or terminal here before submitting this prompt:
+    [PASTE DEPLOYMENT ERROR HERE]
+
+    INSTRUCTIONS:
+    1. Diagnose the root cause of this deployment error.
+    2. Provide the fix as a Codex CLI prompt in the standard format.
+    3. Format your entire response as a QA report using this exact C# object-literal format:
+
+    qaReport.Broken[0].Title = "Short description of the deployment error";
+    qaReport.Broken[0].Detail = "Detailed explanation of root cause and the fix. Include file paths and code changes needed.";
+
+    Use qaReport.Broken for errors that prevent deployment. If the fix reveals additional issues, add them as qaReport.Rough entries.
+    After the QA report block, provide the Codex prompt under an ARC TITLE and CODEX PROMPT heading in the standard format:
+
+    ARC TITLE: ...
+    CODEX PROMPT:
+    ```
+    ...
+    ```
+
+    {project.constraints}
+    """;
 
     private const string WebsiteQaTemplate = """
 SITE TO TEST: {var.site_url}

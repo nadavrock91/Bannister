@@ -112,7 +112,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -155,6 +155,32 @@ public class DevWorkflowEditorView : ContentView
             Title = "Check",
             ItemsSource = checkKinds.Select(handler => handler.DisplayName).ToList(),
             SelectedIndex = selectedCheckIndex
+        };
+        var confirmUrl = Field("URL template ({var.name}, {output.name}, {project.name})", current?.ConfirmUrlTemplate);
+        var confirmSuccessLabel = Field("Success button label", current?.ConfirmSuccessLabel);
+        var confirmFailureLabel = Field("Failure button label", current?.ConfirmFailureLabel);
+        var confirmFailurePrompt = new Editor
+        {
+            Placeholder = "Optional failure prompt template ({var.name}, {output.name}, {project.constraints})",
+            Text = current?.ConfirmFailurePromptTemplate ?? "",
+            AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 120
+        }.ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
+         .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3)
+         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var requireGit = new CheckBox { IsChecked = current?.RequireGitUpToDate == true };
+        var requireGitRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                requireGit,
+                (new Label
+                {
+                    Text = "Require git up to date before running",
+                    VerticalOptions = LayoutOptions.Center
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
         };
         var prefix = new Editor
         {
@@ -269,7 +295,7 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy");
+            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy");
             text.Placeholder = selected switch
             {
                 "Wrap & Copy" => "Step name",
@@ -291,6 +317,9 @@ public class DevWorkflowEditorView : ContentView
             pasteSectionSettings.IsVisible = selected == "Paste sections";
             allRow.IsVisible = selected == "Copy";
             checkPicker.IsVisible = selected == "Check";
+            confirmUrl.IsVisible = confirmSuccessLabel.IsVisible = confirmFailureLabel.IsVisible =
+                confirmFailurePrompt.IsVisible = selected == "Check & confirm";
+            requireGitRow.IsVisible = selected is "Run command" or "Vercel deploy";
             prefix.IsVisible = selected == "Wrap & Copy";
             suffix.IsVisible = selected == "Wrap & Copy";
             appendConstraintsRow.IsVisible = selected == "Wrap & Copy";
@@ -305,8 +334,12 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Wrap & Copy" &&
                 (string.IsNullOrWhiteSpace(text.Text) ||
                  (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
-            if (selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy") &&
+            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy") &&
                 !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
+            if (selected == "Check & confirm" &&
+                (string.IsNullOrWhiteSpace(Value(confirmUrl)) ||
+                 string.IsNullOrWhiteSpace(Value(confirmSuccessLabel)) ||
+                 string.IsNullOrWhiteSpace(Value(confirmFailureLabel)))) return;
             var item = current ?? new DevWorkflowStep();
             string? Value(Entry field) => field.Text?.ReplaceLineEndings("\n").Trim();
             if (parser.IsVisible && ((parser.SelectedIndex == 0 && string.IsNullOrWhiteSpace(Value(output))) ||
@@ -342,7 +375,7 @@ public class DevWorkflowEditorView : ContentView
             item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
             item.Title = title.Text?.ReplaceLineEndings("\n").Trim() ?? "";
-            item.Text = selected == "Vercel deploy"
+            item.Text = selected is "Vercel deploy" or "Check & confirm"
                 ? ""
                 : text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
@@ -365,6 +398,13 @@ public class DevWorkflowEditorView : ContentView
             item.SectionsJson = selected == "Paste sections"
                 ? DevWorkflowService.WritePasteSections(pasteSections)
                 : "[]";
+            item.ConfirmUrlTemplate = selected == "Check & confirm" ? Value(confirmUrl) ?? "" : "";
+            item.ConfirmSuccessLabel = selected == "Check & confirm" ? Value(confirmSuccessLabel) ?? "Confirmed" : "Confirmed";
+            item.ConfirmFailureLabel = selected == "Check & confirm" ? Value(confirmFailureLabel) ?? "Failed" : "Failed";
+            item.ConfirmFailurePromptTemplate = selected == "Check & confirm"
+                ? (confirmFailurePrompt.Text ?? "").ReplaceLineEndings("\n").Trim()
+                : "";
+            item.RequireGitUpToDate = (selected is "Run command" or "Vercel deploy") && requireGit.IsChecked;
             if (current == null) _steps.Add(item);
             _editingStep = null;
             BuildUI();
@@ -375,7 +415,8 @@ public class DevWorkflowEditorView : ContentView
             Children =
             {
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
-                type, title, text, allRow, checkPicker, prefix, suffix, appendConstraintsRow,
+                type, title, text, allRow, checkPicker, confirmUrl, confirmSuccessLabel,
+                confirmFailureLabel, confirmFailurePrompt, requireGitRow, prefix, suffix, appendConstraintsRow,
                 input, pickCount, includedGroups, pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
         };
@@ -482,7 +523,11 @@ public class DevWorkflowEditorView : ContentView
         InputName = x.InputName, OutputName = x.OutputName, Parser = x.Parser, BeginMarker = x.BeginMarker,
         EndMarker = x.EndMarker, ApprovedNext = x.ApprovedNext, RejectedNext = x.RejectedNext,
         AppendConstraints = x.AppendConstraints, PickCount = x.PickCount,
-        IncludedGroups = x.IncludedGroups, SectionsJson = x.SectionsJson, LinksJson = x.LinksJson
+        IncludedGroups = x.IncludedGroups, SectionsJson = x.SectionsJson, LinksJson = x.LinksJson,
+        ConfirmUrlTemplate = x.ConfirmUrlTemplate, ConfirmSuccessLabel = x.ConfirmSuccessLabel,
+        ConfirmFailureLabel = x.ConfirmFailureLabel,
+        ConfirmFailurePromptTemplate = x.ConfirmFailurePromptTemplate,
+        RequireGitUpToDate = x.RequireGitUpToDate
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
