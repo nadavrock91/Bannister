@@ -1,4 +1,5 @@
 using Bannister.Models;
+using System.Text.Json;
 
 namespace Bannister.Services;
 
@@ -127,8 +128,70 @@ public static class DevWorkflowDefaults
                     VercelDeployStep,
                     "Website builder flow: Deploy replaced with Deploy to Vercel.",
                     "Website builder flow: Deploy was changed or deleted, so it was left alone.")
-            ]))
+            ])),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-setup-flow", "Website setup",
+            [
+                new("site_url", "The live production URL for this website"),
+                new("git_user_name", "Name used for Git commits"),
+                new("git_user_email", "Email used for Git commits"),
+                new("github_repository", "GitHub repository URL")
+            ],
+            WebsiteSetupSteps()))
     ];
+
+    private static IReadOnlyList<DevWorkflowStepSeed> WebsiteSetupSteps()
+    {
+        var guide = WebsiteSetupGuideDefinition.Steps.ToDictionary(step => step.Key);
+        var result = new List<DevWorkflowStepSeed>();
+        int order = 0;
+        void Add(string key, string sourceKey, string type, string? checkKind = null, string? title = null)
+        {
+            var source = guide[sourceKey];
+            result.Add(new(key, new DevWorkflowStep
+            {
+                SortOrder = order++,
+                StepType = type,
+                Title = title ?? source.Title,
+                Text = source.Text,
+                CheckKind = checkKind ?? "",
+                LinksJson = JsonSerializer.Serialize(source.Actions
+                    .Where(action => action.Kind == WebsiteSetupActionKind.ExternalLink)
+                    .Select(action => new DevWorkflowLink(action.Label, action.Payload)))
+            }));
+        }
+
+        Add("node", "node", "Check", DevWorkflowChecks.NodeInstalled);
+        Add("openai-account", "openai-account", "Manual");
+        Add("codex-install", "codex-install", "Check", DevWorkflowChecks.CodexInstalled);
+        Add("codex-login", "codex-login", "Manual");
+        Add("vscode", "vscode", "Manual");
+        Add("git", "git", "Check", DevWorkflowChecks.GitConfigured);
+        Add("github-account", "github-account", "Manual");
+        Add("domain", "domain", "Manual");
+        Add("project-folder", "project-folder", "Check", DevWorkflowChecks.ProjectFolder);
+        Add("tech-stack", "tech-stack", "Manual");
+        Add("hosting", "hosting", "Manual");
+        Add("git-repository", "github-push", "Check", DevWorkflowChecks.GitRepository,
+            "Initialize Git repository");
+        Add("git-origin", "github-push", "Check", DevWorkflowChecks.GitOrigin,
+            "Connect GitHub origin");
+        Add("git-push", "github-push", "Check", DevWorkflowChecks.GitPushAccess,
+            "Verify GitHub push access");
+        Add("vercel-install", "vercel-deploy", "Check", DevWorkflowChecks.VercelInstalled,
+            "Install Vercel CLI");
+        Add("vercel-login", "vercel-deploy", "Check", DevWorkflowChecks.VercelLoggedIn,
+            "Log in to Vercel");
+        Add("vercel-link", "vercel-deploy", "Check", DevWorkflowChecks.VercelLinked,
+            "Link folder to Vercel");
+        Add("vercel-git", "vercel-deploy", "Check", DevWorkflowChecks.VercelGitConnected,
+            "Connect Vercel to GitHub");
+        Add("database", "database", "Manual");
+        Add("connect-domain", "connect-domain", "Manual");
+        Add("site-url", "connect-domain", "Check", DevWorkflowChecks.SiteUrlKnown,
+            "Save site URL");
+        return result;
+    }
 
     private const string TaskPlanSections =
         "[{\"Label\":\"ARC TITLE\",\"OutputName\":\"arc_title\",\"Required\":true}," +

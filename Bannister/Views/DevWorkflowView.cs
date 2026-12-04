@@ -38,6 +38,7 @@ public class DevWorkflowView : ContentView
     private Dictionary<int, StepChecklistState> _runStates = new();
     private readonly Dictionary<int, List<string>> _missingVariablesByStep = new();
     private readonly Dictionary<int, List<string>> _missingOutputsByStep = new();
+    private readonly Dictionary<int, DevCheckResult> _checkResultsByStep = new();
 
     private sealed class StepChecklistState
     {
@@ -47,6 +48,7 @@ public class DevWorkflowView : ContentView
         public string Message { get; set; } = "";
         public bool Behind { get; set; }
         public string LastInput { get; set; } = "";
+        public string Output { get; set; } = "";
     }
 
     private enum ConstraintAddMode
@@ -419,6 +421,24 @@ public class DevWorkflowView : ContentView
         headingActions.Children.Add(skip);
         heading.Add(headingActions, 2, 0); stack.Children.Add(heading);
 
+        if (!string.IsNullOrWhiteSpace(step.Text) && (step.StepType is "Check" or "Manual"))
+            stack.Children.Add((new Label
+            {
+                Text = step.Text,
+                FontSize = 12,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        foreach (var link in ReadLinks(step.LinksJson))
+        {
+            var linkButton = Small(link.Label, ThemeKey.InfoBackground);
+            linkButton.Clicked += async (_, _) =>
+            {
+                try { await Launcher.OpenAsync(link.Url); }
+                catch (Exception ex) { await ShowMessageAsync("Open link", ex.Message); }
+            };
+            stack.Children.Add(linkButton);
+        }
+
         if (state.Skipped)
             stack.Children.Add((new Label { Text = state.Overridden ? "overridden" : "skipped", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true));
         else if (!string.IsNullOrWhiteSpace(state.Message))
@@ -444,11 +464,27 @@ public class DevWorkflowView : ContentView
         }
         if (step.StepType == "Pick items" && !state.Done && !state.Skipped)
             stack.Children.Add(BuildPickItemsControls(step));
-        if (step.StepType == "Check" && !state.Done && !state.Skipped && !string.IsNullOrWhiteSpace(state.Message))
+        if (step.StepType == "Check" && !state.Done && !state.Skipped &&
+            _checkResultsByStep.TryGetValue(step.Id, out var checkResult))
         {
-            if (state.Behind) { var pull = Small("Pull", ThemeKey.ButtonPrimaryBackground); pull.Clicked += async (_, _) => await GuardRunAsync(() => PullAndRecheckAsync(step)); actions.Children.Add(pull); }
-            if (NeedsProjectFolder(state.Message)) { var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground); folder.Clicked += async (_, _) => await GuardRunAsync(() => SetProjectFolderAndRecheckAsync(step)); actions.Children.Add(folder); }
+            foreach (var fixAction in checkResult.FixActions ?? [])
+            {
+                var fix = Small(fixAction.Label, ThemeKey.SecondaryButtonBackground);
+                fix.Clicked += async (_, _) =>
+                    await GuardRunAsync(() => ExecuteCheckFixAsync(step, fixAction));
+                actions.Children.Add(fix);
+            }
         }
+        if (step.StepType == "Check" && !string.IsNullOrWhiteSpace(state.Output))
+            stack.Children.Add((new Editor
+            {
+                Text = state.Output,
+                IsReadOnly = true,
+                FontFamily = "Consolas",
+                FontSize = 11,
+                AutoSize = EditorAutoSizeOption.TextChanges
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
+              .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText));
         if (processStep && !state.Done && !state.Skipped &&
             (string.IsNullOrWhiteSpace(_projectFolder) || NeedsProjectFolder(state.Message)))
         {
@@ -1346,20 +1382,54 @@ public class DevWorkflowView : ContentView
     private async Task RunCheckAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
-        state.Done = false; state.Skipped = false; state.Behind = false;
-        if (_selectedProject == null) { state.Message = "No project selected"; state.Behind = false; await AdvanceAsync(step); return; }
-        if (string.IsNullOrWhiteSpace(_projectFolder))
+        state.Done = false; state.Skipped = false; state.Behind = false; state.Output = "";
+        if (!_service.CheckHandlers.TryGetValue(step.CheckKind ?? "", out var handler))
         {
-            state.Message = $"No folder set for {_selectedProject.Name} on this machine"; state.Behind = false; await AdvanceAsync(step); return;
-        }
-        var result = await _service.CheckGitAsync(_projectFolder);
-        state.Message = result.Message; state.Behind = result.IsBehind;
-        if (result.IsAvailable && result.Passed)
-        {
-            state.Done = true; state.Skipped = false;
+            state.Message = $"Check kind is not registered: {step.CheckKind}";
+            _checkResultsByStep[step.Id] = new(
+                DevCheckStatus.Unavailable, state.Message,
+                FixActions: [new("Re-check", DevCheckFixKind.Recheck)]);
             await AdvanceAsync(step);
+            return;
         }
-        else await AdvanceAsync(step);
+        if (_selectedProject == null)
+        {
+            state.Message = "No project selected";
+            await AdvanceAsync(step);
+            return;
+        }
+        DevCheckResult result;
+        if (handler.RequiresProjectFolder &&
+            (string.IsNullOrWhiteSpace(_projectFolder) || !Directory.Exists(_projectFolder)))
+        {
+            result = new(DevCheckStatus.Unavailable,
+                string.IsNullOrWhiteSpace(_projectFolder)
+                    ? $"No folder set for {_selectedProject.Name} on this machine"
+                    : $"Project folder does not exist: {_projectFolder}",
+                FixActions:
+                [
+                    new("Pick existing folder", DevCheckFixKind.PickFolder),
+                    new("Create project folder", DevCheckFixKind.CreateFolder),
+                    new("Re-check", DevCheckFixKind.Recheck)
+                ]);
+        }
+        else
+        {
+            var variables = await ReadProjectVariablesByNameAsync(_selectedProject.Id);
+            result = await handler.Evaluate(
+                new(Username, _selectedProject, _projectFolder, variables),
+                CancellationToken.None);
+            if (result.ValuesToSave != null)
+                foreach (var pair in result.ValuesToSave)
+                    await _service.SaveMissingProjectVariableAsync(
+                        Username, _selectedProject.Id, pair.Key, pair.Value);
+        }
+        _checkResultsByStep[step.Id] = result;
+        state.Message = result.Explanation;
+        state.Output = result.Output;
+        if (result.Status == DevCheckStatus.Passed)
+            state.Done = true;
+        await AdvanceAsync(step);
     }
 
     private async Task RunWrapAndCopyAsync(DevWorkflowStep step)
@@ -1464,14 +1534,126 @@ public class DevWorkflowView : ContentView
 
     private async Task PullAndRecheckAsync(DevWorkflowStep step)
     {
-        var state = StateFor(step);
-        var result = await _service.PullAsync(_projectFolder);
-        state.Message = result.Message; state.Behind = result.IsBehind;
-        if (result.IsAvailable && result.Passed)
+        await _service.PullAsync(_projectFolder);
+        await RunCheckAsync(step);
+    }
+
+    private async Task<Dictionary<string, string>> ReadProjectVariablesByNameAsync(int projectId)
+    {
+        var definitions = await _service.GetVariableDefinitionsAsync(Username);
+        var values = await _service.GetProjectVariableValuesAsync(Username, projectId);
+        return definitions.ToDictionary(
+            definition => definition.Name,
+            definition => values.TryGetValue(definition.Id, out string? value) ? value : "",
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static IReadOnlyList<DevWorkflowLink> ReadLinks(string? json)
+    {
+        try
         {
-            state.Done = true;
+            return JsonSerializer.Deserialize<List<DevWorkflowLink>>(
+                string.IsNullOrWhiteSpace(json) ? "[]" : json) ?? [];
         }
-        await AdvanceAsync(step);
+        catch { return []; }
+    }
+
+    private async Task ExecuteCheckFixAsync(DevWorkflowStep step, DevCheckFixAction action)
+    {
+        if (_selectedProject == null) return;
+        switch (action.Kind)
+        {
+            case DevCheckFixKind.Recheck:
+                await RunCheckAsync(step);
+                return;
+            case DevCheckFixKind.PullGit:
+                await PullAndRecheckAsync(step);
+                return;
+            case DevCheckFixKind.OpenUrl:
+                try { await Launcher.OpenAsync(action.Value); }
+                catch (Exception ex) { await ShowMessageAsync(action.Label, ex.Message); }
+                return;
+            case DevCheckFixKind.PickFolder:
+            {
+                string? folder = await _service.PickAndSaveProjectFolderAsync(_selectedProject.Id);
+                if (folder == null) return;
+                _projectFolder = folder;
+                _projectFolders[_selectedProject.Id] = folder;
+                await RunCheckAsync(step);
+                return;
+            }
+            case DevCheckFixKind.CreateFolder:
+            {
+                string? folder = await _service.PickCreateAndSaveProjectFolderAsync(
+                    _selectedProject.Id, _selectedProject.Name);
+                if (folder == null) return;
+                _projectFolder = folder;
+                _projectFolders[_selectedProject.Id] = folder;
+                await RunCheckAsync(step);
+                return;
+            }
+            case DevCheckFixKind.EnterProjectVariable:
+                _missingVariablesByStep[step.Id] = [action.Value];
+                BuildRunUI();
+                return;
+            case DevCheckFixKind.OpenCommandWindow:
+            {
+                var expansion = await _service.ExpandProjectTemplateAsync(
+                    Username, action.Value, _selectedProject, _outputs);
+                if (!HandleMissingReferences(step, expansion.MissingVariables, expansion.MissingOutputs)) return;
+                var opened = _service.OpenInteractiveCommand(_projectFolder, expansion.Text);
+                if (!opened.Started) await ShowMessageAsync(action.Label, opened.Error);
+                return;
+            }
+            case DevCheckFixKind.RunCommand:
+            {
+                if (!string.IsNullOrWhiteSpace(action.Confirmation) &&
+                    !await ShowConfirmationAsync(action.Label, action.Confirmation, action.Label)) return;
+                var expansion = await _service.ExpandProjectTemplateAsync(
+                    Username, action.Value, _selectedProject, _outputs);
+                if (!HandleMissingReferences(step, expansion.MissingVariables, expansion.MissingOutputs)) return;
+                var variables = await ReadProjectVariablesByNameAsync(_selectedProject.Id);
+                foreach (var pair in variables.Where(pair =>
+                             action.Value.Contains($"{{var.{pair.Key}}}", StringComparison.OrdinalIgnoreCase)))
+                    if (pair.Value.IndexOfAny(['"', '&', '|', '<', '>', '^', '\r', '\n']) >= 0)
+                    {
+                        await ShowMessageAsync(action.Label,
+                            "A command value contains characters that are unsafe for Command Prompt.");
+                        return;
+                    }
+                bool succeeded = await ShowCheckCommandAsync(action.Label, expansion.Text);
+                if (succeeded) await RunCheckAsync(step);
+                return;
+            }
+            case DevCheckFixKind.Confirm:
+                StateFor(step).Done = true;
+                StateFor(step).Message = "Confirmed";
+                await AdvanceAsync(step);
+                return;
+        }
+    }
+
+    private async Task<bool> ShowCheckCommandAsync(string title, string command)
+    {
+        var page = PopupHostPage();
+        if (page == null) return false;
+        var output = new StreamingCommandView(320, showCancelButton: true);
+        var close = Button("Close", ThemeKey.NeutralDarkButton);
+        close.IsEnabled = false;
+        var closed = new TaskCompletionSource<bool>();
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) => { if (closed.TrySetResult(true)) popup?.Close(); };
+        popup = ViewportPopup.Show(page, output, PopupButtons(close), PopupHeader(title),
+            maximumWidth: 820, maximumHeight: 720);
+        string folder = Directory.Exists(_projectFolder) ? _projectFolder : Environment.CurrentDirectory;
+        var result = await output.RunShellCommandAsync(folder, command);
+        output.AppendLine("");
+        output.AppendLine(result.Succeeded
+            ? "Command succeeded."
+            : result.Cancelled ? "Command cancelled." : result.Error);
+        close.IsEnabled = true;
+        await closed.Task;
+        return result.Succeeded;
     }
 
     private async Task LogOverrideAsync(DevWorkflowStep step) =>
@@ -1489,6 +1671,7 @@ public class DevWorkflowView : ContentView
         _outputs.Clear();
         _missingVariablesByStep.Clear();
         _missingOutputsByStep.Clear();
+        _checkResultsByStep.Clear();
     }
 
     private void BeginRun()

@@ -121,12 +121,17 @@ public class DevWorkflowService
     private readonly SemaphoreSlim _seedGate = new(1, 1);
     private bool _initialized;
 
-    public DevWorkflowService(DatabaseService db) => _db = db;
+    public DevWorkflowService(DatabaseService db)
+    {
+        _db = db;
+        DevWorkflowChecks.Register(this);
+    }
 
     public void RegisterSeed(DevWorkflowSeedDefinition seed) =>
         _seeds.Add(NormalizeSeedDefinition(seed));
 
     public Dictionary<string, DevRunHandler> Handlers { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, DevCheckHandler> CheckHandlers { get; } = new(StringComparer.Ordinal);
 
     public bool CanRunLocalProcesses
     {
@@ -141,6 +146,7 @@ public class DevWorkflowService
     }
     // Register host actions and parsers on the shared service at application startup.
     public void Register(DevRunHandler handler) => Handlers.Add(handler.Key, handler);
+    public void RegisterCheck(DevCheckHandler handler) => CheckHandlers.Add(handler.Kind, handler);
 
     public async Task<DevWorkflowRun?> ActiveRunAsync(string user, int workflow, int project)
     {
@@ -205,6 +211,7 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickCount INTEGER NOT NULL DEFAULT 5"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN IncludedGroups TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN SectionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN LinksJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -216,6 +223,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickCount = 5 WHERE PickCount IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET IncludedGroups = '' WHERE IncludedGroups IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET SectionsJson = '[]' WHERE SectionsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET LinksJson = '[]' WHERE LinksJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
         _initialized = true;
@@ -540,7 +548,8 @@ public class DevWorkflowService
         left.AppendConstraints == right.AppendConstraints &&
         (left.PickCount ?? 5) == (right.PickCount ?? 5) &&
         NormalizeSeedText(left.IncludedGroups) == NormalizeSeedText(right.IncludedGroups) &&
-        NormalizeSeedText(left.SectionsJson) == NormalizeSeedText(right.SectionsJson);
+        NormalizeSeedText(left.SectionsJson) == NormalizeSeedText(right.SectionsJson) &&
+        NormalizeSeedText(left.LinksJson) == NormalizeSeedText(right.LinksJson);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -562,6 +571,7 @@ public class DevWorkflowService
         target.PickCount = source.PickCount;
         target.IncludedGroups = source.IncludedGroups;
         target.SectionsJson = source.SectionsJson;
+        target.LinksJson = source.LinksJson;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -604,7 +614,8 @@ public class DevWorkflowService
         AppendConstraints = source.AppendConstraints,
         PickCount = source.PickCount,
         IncludedGroups = source.IncludedGroups,
-        SectionsJson = source.SectionsJson
+        SectionsJson = source.SectionsJson,
+        LinksJson = source.LinksJson
     };
 
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
@@ -652,7 +663,8 @@ public class DevWorkflowService
         AppendConstraints = source.AppendConstraints,
         PickCount = source.PickCount,
         IncludedGroups = NormalizeSeedText(source.IncludedGroups),
-        SectionsJson = NormalizeSeedText(source.SectionsJson)
+        SectionsJson = NormalizeSeedText(source.SectionsJson),
+        LinksJson = NormalizeSeedText(source.LinksJson)
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -2195,6 +2207,58 @@ public class DevWorkflowService
 #endif
     }
 
+    public async Task<string?> PickCreateAndSaveProjectFolderAsync(
+        int projectId, string projectName)
+    {
+#if WINDOWS
+        var picker = new Windows.Storage.Pickers.FolderPicker();
+        picker.FileTypeFilter.Add("*");
+        var window = Application.Current?.Windows.FirstOrDefault();
+        if (window?.Handler?.PlatformView == null) return null;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window.Handler.PlatformView);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+        var parent = await picker.PickSingleFolderAsync();
+        if (parent == null) return null;
+        string folderName = new string((projectName ?? "")
+            .Trim().ToLowerInvariant()
+            .Select(character => char.IsLetterOrDigit(character) ? character : '-')
+            .ToArray()).Trim('-');
+        while (folderName.Contains("--", StringComparison.Ordinal))
+            folderName = folderName.Replace("--", "-", StringComparison.Ordinal);
+        if (folderName.Length == 0) folderName = $"project-{projectId}";
+        string folder = Path.Combine(parent.Path, folderName);
+        Directory.CreateDirectory(folder);
+        await SetProjectFolderAsync(projectId, folder);
+        return folder;
+#else
+        await Task.CompletedTask;
+        return null;
+#endif
+    }
+
+    public (bool Started, string Error) OpenInteractiveCommand(
+        string folder, string command)
+    {
+#if WINDOWS
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/k {command}",
+                WorkingDirectory = Directory.Exists(folder) ? folder : Environment.CurrentDirectory,
+                UseShellExecute = true,
+                CreateNoWindow = false,
+                WindowStyle = ProcessWindowStyle.Normal
+            };
+            return (Process.Start(info) != null, "");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+#else
+        return (false, "Local commands are not available on this platform.");
+#endif
+    }
+
     public async Task<int?> GetLastUsedProjectIdAsync()
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
@@ -2460,32 +2524,8 @@ public class DevWorkflowService
     }
 
     public (bool Started, string Error) OpenVercelInteractive(
-        string folder, string action)
-    {
-#if WINDOWS
-        if (!Directory.Exists(folder))
-            return (false, $"Project folder does not exist: {folder}");
-        try
-        {
-            var info = new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/k vercel {action}",
-                WorkingDirectory = folder,
-                UseShellExecute = true,
-                CreateNoWindow = false,
-                WindowStyle = ProcessWindowStyle.Normal
-            };
-            return (Process.Start(info) != null, "");
-        }
-        catch (Exception ex)
-        {
-            return (false, ex.Message);
-        }
-#else
-        return (false, "Local processes are not available in this host.");
-#endif
-    }
+        string folder, string action) =>
+        OpenInteractiveCommand(folder, $"vercel {action}");
 
 #if WINDOWS
     private static string? FindVercelProductionUrl(string output)

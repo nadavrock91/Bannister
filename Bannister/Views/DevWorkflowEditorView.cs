@@ -147,11 +147,14 @@ public class DevWorkflowEditorView : ContentView
                 new Label { Text = "Copy all programming constraints", VerticalOptions = LayoutOptions.Center }
             }
         };
+        var checkKinds = _service.CheckHandlers.Values.OrderBy(handler => handler.DisplayName).ToList();
+        int selectedCheckIndex = Math.Max(0, checkKinds.FindIndex(handler =>
+            string.Equals(handler.Kind, current?.CheckKind, StringComparison.Ordinal)));
         var checkPicker = new Picker
         {
             Title = "Check",
-            ItemsSource = new[] { "Git up to date" },
-            SelectedIndex = 0
+            ItemsSource = checkKinds.Select(handler => handler.DisplayName).ToList(),
+            SelectedIndex = selectedCheckIndex
         };
         var prefix = new Editor
         {
@@ -343,7 +346,9 @@ public class DevWorkflowEditorView : ContentView
                 ? ""
                 : text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
-            item.CheckKind = selected == "Check" ? "GitUpToDate" : "";
+            item.CheckKind = selected == "Check" && checkKinds.Count > 0
+                ? checkKinds[Math.Max(0, checkPicker.SelectedIndex)].Kind
+                : "";
             item.WrapPrefix = selected == "Wrap & Copy"
                 ? prefix.Text?.ReplaceLineEndings("\n").Trim() ?? ""
                 : "";
@@ -477,7 +482,7 @@ public class DevWorkflowEditorView : ContentView
         InputName = x.InputName, OutputName = x.OutputName, Parser = x.Parser, BeginMarker = x.BeginMarker,
         EndMarker = x.EndMarker, ApprovedNext = x.ApprovedNext, RejectedNext = x.RejectedNext,
         AppendConstraints = x.AppendConstraints, PickCount = x.PickCount,
-        IncludedGroups = x.IncludedGroups, SectionsJson = x.SectionsJson
+        IncludedGroups = x.IncludedGroups, SectionsJson = x.SectionsJson, LinksJson = x.LinksJson
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);

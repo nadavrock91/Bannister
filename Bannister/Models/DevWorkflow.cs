@@ -36,6 +36,7 @@ public class DevWorkflowStep
     public int? PickCount { get; set; } = 5;
     public string IncludedGroups { get; set; } = "";
     public string SectionsJson { get; set; } = "[]";
+    public string LinksJson { get; set; } = "[]";
 }
 
 public sealed class DevWorkflowPasteSection
@@ -238,6 +239,48 @@ public sealed class DevGitCheckResult
     public bool IsBehind { get; init; }
     public string Message { get; init; } = "";
 }
+
+public enum DevCheckStatus { Passed, Failed, Unavailable }
+
+public enum DevCheckFixKind
+{
+    RunCommand,
+    OpenCommandWindow,
+    OpenUrl,
+    PickFolder,
+    CreateFolder,
+    EnterProjectVariable,
+    PullGit,
+    Confirm,
+    Recheck
+}
+
+public sealed record DevCheckFixAction(
+    string Label,
+    DevCheckFixKind Kind,
+    string Value = "",
+    string Confirmation = "");
+
+public sealed record DevCheckResult(
+    DevCheckStatus Status,
+    string Explanation,
+    string Output = "",
+    IReadOnlyDictionary<string, string>? ValuesToSave = null,
+    IReadOnlyList<DevCheckFixAction>? FixActions = null);
+
+public sealed record DevCheckContext(
+    string Username,
+    DevWorkflowProject? Project,
+    string ProjectFolder,
+    IReadOnlyDictionary<string, string> Variables);
+
+public sealed record DevCheckHandler(
+    string Kind,
+    string DisplayName,
+    bool RequiresProjectFolder,
+    Func<DevCheckContext, CancellationToken, Task<DevCheckResult>> Evaluate);
+
+public sealed record DevWorkflowLink(string Label, string Url);
 
 [Table("dev_workflow_runs")]
 public class DevWorkflowRun
