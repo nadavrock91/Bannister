@@ -935,6 +935,27 @@ public class DevWorkflowService
         return new(expanded.Trim(), missing, missingOutputs);
     }
 
+    public async Task<DevTemplateExpansionResult>
+        ExpandProjectTemplateOmittingMissingOutputLinesAsync(
+            string username, string? template, DevWorkflowProject? project,
+            IReadOnlyDictionary<string, string>? outputs = null)
+    {
+        var expansion = await ExpandProjectTemplateAsync(
+            username, template, project, outputs);
+        if (expansion.MissingOutputs.Count == 0) return expansion;
+
+        var missing = expansion.MissingOutputs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var lines = expansion.Text.ReplaceLineEndings("\n").Split('\n')
+            .Where(line => !Regex.Matches(
+                    line,
+                    @"\{output\.([A-Za-z0-9_]+)\}",
+                    RegexOptions.IgnoreCase)
+                .Any(match => missing.Contains(match.Groups[1].Value)))
+            .ToList();
+        string cleaned = Regex.Replace(string.Join("\n", lines), @"\n{3,}", "\n\n").Trim();
+        return expansion with { Text = cleaned };
+    }
+
     public static DevWorkflowListParseResult ParseList(string input)
     {
         string normalized = (input ?? "").ReplaceLineEndings("\n").Trim();

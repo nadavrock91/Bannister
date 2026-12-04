@@ -41,7 +41,7 @@ public class DevWorkflowView : ContentView
     private readonly Dictionary<int, DevCheckResult> _checkResultsByStep = new();
     private readonly Dictionary<int, ConfirmStepRun> _confirmRunsByStep = new();
 
-    private sealed record ConfirmStepRun(string Url, string FailurePrompt);
+    private sealed record ConfirmStepRun(string Url);
 
     private sealed class StepChecklistState
     {
@@ -505,7 +505,7 @@ public class DevWorkflowView : ContentView
         ConfirmStepRun? confirmRun = _confirmRunsByStep.TryGetValue(step.Id, out var activeConfirm)
             ? activeConfirm
             : !string.IsNullOrWhiteSpace(state.LastInput)
-                ? new(state.LastInput, state.Output)
+                ? new(state.LastInput)
                 : null;
         if (confirmStep && !state.Done && !state.Skipped && confirmRun != null)
         {
@@ -519,7 +519,7 @@ public class DevWorkflowView : ContentView
                 string.IsNullOrWhiteSpace(step.ConfirmFailureLabel) ? "Failed" : step.ConfirmFailureLabel,
                 ThemeKey.ErrorButtonBackground);
             failure.Clicked += async (_, _) =>
-                await GuardRunAsync(() => ConfirmStepFailedAsync(step, confirmRun.FailurePrompt));
+                await GuardRunAsync(() => ConfirmStepFailedAsync(step));
             actions.Children.Add(open);
             actions.Children.Add(success);
             actions.Children.Add(failure);
@@ -719,21 +719,14 @@ public class DevWorkflowView : ContentView
     {
         var state = StateFor(step);
         _confirmRunsByStep.Remove(step.Id);
+        _missingVariablesByStep.Remove(step.Id);
+        _missingOutputsByStep.Remove(step.Id);
         state.LastInput = "";
         state.Output = "";
         var urlExpansion = await _service.ExpandProjectTemplateAsync(
             Username, step.ConfirmUrlTemplate, _selectedProject, _outputs);
-        var promptExpansion = await _service.ExpandProjectTemplateAsync(
-            Username, step.ConfirmFailurePromptTemplate, _selectedProject, _outputs);
-        var missingVariables = urlExpansion.MissingVariables
-            .Concat(promptExpansion.MissingVariables)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var missingOutputs = urlExpansion.MissingOutputs
-            .Concat(promptExpansion.MissingOutputs)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (!HandleMissingReferences(step, missingVariables, missingOutputs))
+        if (!HandleMissingReferences(
+                step, urlExpansion.MissingVariables, urlExpansion.MissingOutputs))
             return;
         if (!Uri.TryCreate(urlExpansion.Text.Trim(), UriKind.Absolute, out var uri) ||
             uri.Scheme is not ("http" or "https"))
@@ -745,13 +738,13 @@ public class DevWorkflowView : ContentView
         }
         _missingVariablesByStep.Remove(step.Id);
         _missingOutputsByStep.Remove(step.Id);
-        _confirmRunsByStep[step.Id] = new(uri.AbsoluteUri, promptExpansion.Text);
+        _confirmRunsByStep[step.Id] = new(uri.AbsoluteUri);
         var ready = state;
         ready.Done = false;
         ready.Skipped = false;
         ready.Message = "";
         ready.LastInput = uri.AbsoluteUri;
-        ready.Output = promptExpansion.Text;
+        ready.Output = "";
         BeginRun();
         await PersistAsync();
     }
@@ -765,6 +758,8 @@ public class DevWorkflowView : ContentView
     private async Task ConfirmStepSucceededAsync(DevWorkflowStep step)
     {
         _confirmRunsByStep.Remove(step.Id);
+        _missingVariablesByStep.Remove(step.Id);
+        _missingOutputsByStep.Remove(step.Id);
         var state = StateFor(step);
         state.Done = true;
         state.Skipped = false;
@@ -776,11 +771,19 @@ public class DevWorkflowView : ContentView
         await AdvanceAsync(step);
     }
 
-    private async Task ConfirmStepFailedAsync(DevWorkflowStep step, string failurePrompt)
+    private async Task ConfirmStepFailedAsync(DevWorkflowStep step)
     {
         var state = StateFor(step);
         state.Done = false;
         state.Skipped = false;
+        state.Output = "";
+        var expansion = await _service.ExpandProjectTemplateOmittingMissingOutputLinesAsync(
+            Username, step.ConfirmFailurePromptTemplate, _selectedProject, _outputs);
+        if (!HandleMissingReferences(step, expansion.MissingVariables, Array.Empty<string>()))
+            return;
+        _missingVariablesByStep.Remove(step.Id);
+        _missingOutputsByStep.Remove(step.Id);
+        string failurePrompt = expansion.Text;
         if (!string.IsNullOrWhiteSpace(failurePrompt))
         {
             await Clipboard.SetTextAsync(failurePrompt.ReplaceLineEndings("\n"));
@@ -788,6 +791,9 @@ public class DevWorkflowView : ContentView
         }
         else
             state.Message = "Failure recorded";
+        if (expansion.MissingOutputs.Count > 0)
+            state.Message += $" (without {string.Join(", ", expansion.MissingOutputs)}" +
+                " \u2014 those steps weren't run)";
         BeginRun();
         await PersistAsync();
     }
