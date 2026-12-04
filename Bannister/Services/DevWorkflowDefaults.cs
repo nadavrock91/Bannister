@@ -78,15 +78,8 @@ public static class DevWorkflowDefaults
             RequireGitUpToDate = true
         });
 
-    private static readonly DevWorkflowStepSeed GenericDeployStep = new(
-        "deploy-method",
-        new DevWorkflowStep
-        {
-            SortOrder = 11,
-            StepType = "Deploy",
-            Title = "Deploy",
-            RequireGitUpToDate = true
-        });
+    private static readonly DevWorkflowStepSeed GenericDeployStep =
+        CreateGenericDeployStep(11);
 
     private static readonly DevWorkflowStepSeed DeploymentConfirmationStep = new(
         "check-deployment",
@@ -101,29 +94,49 @@ public static class DevWorkflowDefaults
             ConfirmFailurePromptTemplate = WebsiteDeploymentFailurePrompt
         });
 
-    private static readonly DevWorkflowStepSeed ExplainedDeploymentConfirmationStep = new(
-        "check-deployment-explained",
+    private static readonly DevWorkflowStepSeed ExplainedDeploymentConfirmationStep =
+        CreateExplainedDeploymentConfirmationStep(12);
+
+    private static readonly DevWorkflowStepSeed CheckGitStep = new(
+        "check-git",
         new DevWorkflowStep
         {
-            SortOrder = 12,
-            StepType = "Check & confirm",
-            Title = "Check deployment",
-            Text = "Confirms that the latest deploy finished successfully before the workflow continues.",
-            ConfirmUrlTemplate = "{var.deploy_check_url}",
-            ConfirmSuccessLabel = "Deployed OK",
-            ConfirmFailureLabel = "Deployment failed",
-            ConfirmFailurePromptTemplate = WebsiteDeploymentFailurePrompt
+            SortOrder = 0,
+            StepType = "Check",
+            Title = "Check git is up to date",
+            CheckKind = "GitUpToDate",
+            Text = "Check git is up to date"
         });
+
+    private static readonly DevWorkflowStepSeed PasteTaskPlanStep =
+        CreatePasteTaskPlanStep(7);
+
+    private static readonly DevWorkflowStepSeed CopyCodexPromptStep =
+        CreateCopyCodexPromptStep(8);
+
+    private static readonly DevWorkflowStepSeed PasteCodexResultStep =
+        CreatePasteCodexResultStep(9);
+
+    private static readonly DevWorkflowStepSeed GitCommitPushStep =
+        CreateGitCommitPushStep(10);
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteCompletionTail =
+    [
+        PasteCodexResultStep,
+        GitCommitPushStep,
+        GenericDeployStep,
+        ExplainedDeploymentConfirmationStep
+    ];
 
     private static readonly IReadOnlyList<DevWorkflowStepSeed> OriginalWebsiteSteps =
     [
-        new("check-git", new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" }),
+        CheckGitStep,
         new("copy-qa-template", new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = OriginalWebsiteQaTemplate })
     ];
 
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV2 =
     [
-        new("check-git", new DevWorkflowStep { SortOrder = 0, StepType = "Check", Title = "Check git is up to date", CheckKind = "GitUpToDate", Text = "Check git is up to date" }),
+        CheckGitStep,
         new("copy-qa-template", new DevWorkflowStep { SortOrder = 1, StepType = "Copy", Title = "Copy QA template", Text = WebsiteQaTemplate }),
         new("paste-qa-report", new DevWorkflowStep { SortOrder = 2, StepType = "Paste list", Title = "Paste QA report", OutputName = "qa_items" }),
         new("pick-first-qa-batch", new DevWorkflowStep
@@ -145,39 +158,15 @@ public static class DevWorkflowDefaults
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV3 =
     [
         .. WebsiteStepsV2,
-        new("paste-task-plan", new DevWorkflowStep
-        {
-            SortOrder = 7,
-            StepType = "Paste sections",
-            Title = "Paste task plan",
-            SectionsJson = TaskPlanSections
-        }),
-        new("copy-codex-prompt", new DevWorkflowStep
-        {
-            SortOrder = 8,
-            StepType = "Copy",
-            Title = "Copy Codex prompt",
-            Text = "{output.codex_prompt}"
-        })
+        PasteTaskPlanStep,
+        CopyCodexPromptStep
     ];
 
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV4 =
     [
         .. WebsiteStepsV3,
-        new("paste-codex-result", new DevWorkflowStep
-        {
-            SortOrder = 9,
-            StepType = "Paste sections",
-            Title = "Paste Codex result",
-            SectionsJson = CodexResultSections
-        }),
-        new("git-commit-push", new DevWorkflowStep
-        {
-            SortOrder = 10,
-            StepType = "Git commit & push",
-            Title = "Commit & push",
-            Text = "{output.commit_message}"
-        }),
+        PasteCodexResultStep,
+        GitCommitPushStep,
         new("deploy", new DevWorkflowStep
         {
             SortOrder = WebsiteDeployCommandStep.SortOrder,
@@ -202,9 +191,25 @@ public static class DevWorkflowDefaults
 
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV7 =
     [
-        .. WebsiteStepsV6.Take(WebsiteStepsV6.Count - 2),
-        GenericDeployStep,
-        ExplainedDeploymentConfirmationStep
+        .. WebsiteStepsV3,
+        .. WebsiteCompletionTail
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteManualTaskSteps =
+    [
+        CheckGitStep,
+        new("create-manual-task-prompt", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Wrap & Copy",
+            Title = "Generate manual task prompt",
+            Text = "Describe what you want done. This will be wrapped in a prompt for the LLM to generate a Codex-ready task.",
+            WrapPrefix = WebsiteManualTaskPrefix,
+            WrapSuffix = WebsiteManualTaskSuffix
+        }),
+        CreatePasteTaskPlanStep(2),
+        CreateCopyCodexPromptStep(3),
+        .. CreateWebsiteCompletionTail(4)
     ];
 
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
@@ -260,6 +265,18 @@ public static class DevWorkflowDefaults
                     "Website builder flow: Check deployment was changed or deleted, so it was left alone.")
             ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-manual-task-flow", "Website manual task",
+            [
+                new DevWorkflowVariableSeed("site_url", "The website address to test"),
+                new DevWorkflowVariableSeed(
+                    "deploy_check_url",
+                    "Page where you can see whether the latest deploy finished, e.g. your Vercel deployments page https://vercel.com/<team>/~/deployments, or the live site."),
+                new DevWorkflowVariableSeed(
+                    "deploy_command",
+                    "Command that deploys this project, run in its folder")
+            ],
+            WebsiteManualTaskSteps)),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",
             [
                 new("site_url", "The live production URL for this website"),
@@ -269,6 +286,78 @@ public static class DevWorkflowDefaults
             ],
             WebsiteSetupSteps(includeRepeatedGuideText: false),
             Replacements: WebsiteSetupGuideTextReplacements()))
+    ];
+
+    private static DevWorkflowStepSeed CreatePasteTaskPlanStep(int sortOrder) => new(
+        "paste-task-plan",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Paste sections",
+            Title = "Paste task plan",
+            SectionsJson = TaskPlanSections
+        });
+
+    private static DevWorkflowStepSeed CreateCopyCodexPromptStep(int sortOrder) => new(
+        "copy-codex-prompt",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Copy",
+            Title = "Copy Codex prompt",
+            Text = "{output.codex_prompt}"
+        });
+
+    private static DevWorkflowStepSeed CreatePasteCodexResultStep(int sortOrder) => new(
+        "paste-codex-result",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Paste sections",
+            Title = "Paste Codex result",
+            SectionsJson = CodexResultSections
+        });
+
+    private static DevWorkflowStepSeed CreateGitCommitPushStep(int sortOrder) => new(
+        "git-commit-push",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Git commit & push",
+            Title = "Commit & push",
+            Text = "{output.commit_message}"
+        });
+
+    private static DevWorkflowStepSeed CreateGenericDeployStep(int sortOrder) => new(
+        "deploy-method",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Deploy",
+            Title = "Deploy",
+            RequireGitUpToDate = true
+        });
+
+    private static DevWorkflowStepSeed CreateExplainedDeploymentConfirmationStep(int sortOrder) => new(
+        "check-deployment-explained",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Check & confirm",
+            Title = "Check deployment",
+            Text = "Confirms that the latest deploy finished successfully before the workflow continues.",
+            ConfirmUrlTemplate = "{var.deploy_check_url}",
+            ConfirmSuccessLabel = "Deployed OK",
+            ConfirmFailureLabel = "Deployment failed",
+            ConfirmFailurePromptTemplate = WebsiteDeploymentFailurePrompt
+        });
+
+    private static IReadOnlyList<DevWorkflowStepSeed> CreateWebsiteCompletionTail(int firstSortOrder) =>
+    [
+        CreatePasteCodexResultStep(firstSortOrder),
+        CreateGitCommitPushStep(firstSortOrder + 1),
+        CreateGenericDeployStep(firstSortOrder + 2),
+        CreateExplainedDeploymentConfirmationStep(firstSortOrder + 3)
     ];
 
     private static IReadOnlyList<DevWorkflowStepSeed> WebsiteSetupSteps(
@@ -355,6 +444,33 @@ public static class DevWorkflowDefaults
 
     private const string CodexResultSections =
         "[{\"Label\":\"COMMIT MESSAGE\",\"OutputName\":\"commit_message\",\"Required\":true}]";
+
+    private const string WebsiteManualTaskPrefix = """
+    You are generating a single Codex-ready task for a website project.
+
+    PROJECT: {project.name}
+    SITE: {var.site_url}
+
+    PROJECT VISION:
+    {project.context}
+
+    USER REQUEST:
+    """;
+
+    private const string WebsiteManualTaskSuffix = """
+    Generate a single task for Codex. Output ONLY these two sections, no preamble:
+
+    ARC TITLE: <short title for this task, 4-8 words>
+
+    CODEX PROMPT:
+    <detailed implementation prompt with specific file paths, function names, and expected behavior>
+
+    The CODEX PROMPT must end with these instructions verbatim:
+    IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. Do NOT stage or commit changes. Only edit files. Bannister will run the commit and push for you after you output the commit message below.
+    At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing everything you did>
+
+    {project.constraints}
+    """;
 
     private const string WebsiteDeploymentFailurePrompt = """
     A deployment error occurred after committing and pushing the latest changes. Diagnose the error and provide a fix.
