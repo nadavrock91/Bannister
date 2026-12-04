@@ -112,7 +112,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -267,7 +267,13 @@ public class DevWorkflowEditorView : ContentView
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
             text.IsVisible = selected is not ("Check" or "Paste list" or "Paste sections" or "Pick items");
-            text.Placeholder = selected == "Wrap & Copy" ? "Step name" : "Step text";
+            text.Placeholder = selected switch
+            {
+                "Wrap & Copy" => "Step name",
+                "Git commit & push" => "Commit message template ({var.name}, {output.name})",
+                "Run command" => "Command template ({var.name}, {output.name})",
+                _ => "Step text"
+            };
             input.IsVisible = selected is "Copy" or "Wrap & Copy" or "Pick items";
             input.Placeholder = selected == "Pick items"
                 ? "Source output name"

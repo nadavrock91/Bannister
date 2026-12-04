@@ -56,6 +56,14 @@ public sealed record DevTemplateExpansionResult(
     IReadOnlyList<string> MissingVariables,
     IReadOnlyList<string> MissingOutputs);
 public sealed record DevWorkflowSeedResult(string Key, string Message);
+public sealed record DevProcessResult(
+    bool Started,
+    int ExitCode,
+    bool Cancelled,
+    string Error)
+{
+    public bool Succeeded => Started && !Cancelled && ExitCode == 0;
+}
 public sealed record DevWorkflowListValue(string? Text, IReadOnlyList<string>? Items);
 public sealed record DevWorkflowListItem(
     int SourceIndex,
@@ -96,6 +104,18 @@ public class DevWorkflowService
         _seeds.Add(NormalizeSeedDefinition(seed));
 
     public Dictionary<string, DevRunHandler> Handlers { get; } = new(StringComparer.Ordinal);
+
+    public bool CanRunLocalProcesses
+    {
+        get
+        {
+#if WINDOWS
+            return true;
+#else
+            return false;
+#endif
+        }
+    }
     // Register host actions and parsers on the shared service at application startup.
     public void Register(DevRunHandler handler) => Handlers.Add(handler.Key, handler);
 
@@ -2221,6 +2241,71 @@ public class DevWorkflowService
     private static DevGitCheckResult Unavailable(string message) => new()
     { IsAvailable = false, Passed = true, Message = message };
 
+    public async Task<DevProcessResult> GitCommitAndPushAsync(
+        string folder,
+        string commitMessage,
+        Action<string> appendOutput,
+        CancellationToken cancellationToken)
+    {
+#if WINDOWS
+        if (string.IsNullOrWhiteSpace(folder))
+            return new(false, -1, false, "No project folder is set on this machine.");
+        if (!Directory.Exists(folder))
+            return new(false, -1, false, $"Project folder does not exist: {folder}");
+        if (string.IsNullOrWhiteSpace(commitMessage))
+            return new(false, -1, false, "The expanded commit message is empty.");
+
+        var git = FindGitExecutable();
+        if (git.Path == null)
+            return new(false, -1, false,
+                $"git not found (looked in: {string.Join(", ", git.LookedIn)})");
+
+        var commands = new[]
+        {
+            (Display: "git add .", Arguments: new[] { "add", "." }),
+            (Display: $"git commit -m {commitMessage}", Arguments: new[] { "commit", "-m", commitMessage }),
+            (Display: "git push", Arguments: new[] { "push" })
+        };
+        foreach (var command in commands)
+        {
+            appendOutput($"$ {command.Display}");
+            var result = await RunStreamingProcessAsync(
+                git.Path, folder, command.Arguments, appendOutput, cancellationToken);
+            if (!result.Succeeded) return result;
+            appendOutput("");
+        }
+        return new(true, 0, false, "");
+#else
+        await Task.CompletedTask;
+        return new(false, -1, false, "Local processes are not available in this host.");
+#endif
+    }
+
+    public async Task<DevProcessResult> RunCommandAsync(
+        string folder,
+        string command,
+        Action<string> appendOutput,
+        CancellationToken cancellationToken)
+    {
+#if WINDOWS
+        if (string.IsNullOrWhiteSpace(folder))
+            return new(false, -1, false, "No project folder is set on this machine.");
+        if (!Directory.Exists(folder))
+            return new(false, -1, false, $"Project folder does not exist: {folder}");
+        if (string.IsNullOrWhiteSpace(command))
+            return new(false, -1, false, "The expanded command is empty.");
+
+        appendOutput($"$ {command}");
+        appendOutput("");
+        return await RunStreamingProcessAsync(
+            "cmd.exe", folder, ["/d", "/s", "/c", command], appendOutput,
+            cancellationToken);
+#else
+        await Task.CompletedTask;
+        return new(false, -1, false, "Local processes are not available in this host.");
+#endif
+    }
+
 #if WINDOWS
     private static (string? Path, List<string> LookedIn) FindGitExecutable()
     {
@@ -2268,6 +2353,93 @@ public class DevWorkflowService
             return (true, process.ExitCode, output, error);
         }
         catch (Exception ex) { return (false, -1, "", ex.Message); }
+    }
+
+    private static async Task<DevProcessResult> RunStreamingProcessAsync(
+        string fileName,
+        string folder,
+        IReadOnlyList<string> arguments,
+        Action<string> appendOutput,
+        CancellationToken cancellationToken)
+    {
+        var errors = new List<string>();
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = fileName,
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            foreach (string argument in arguments) info.ArgumentList.Add(argument);
+            using var process = new Process { StartInfo = info };
+            var outputDone = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var errorDone = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            process.OutputDataReceived += (_, args) =>
+            {
+                if (args.Data == null) outputDone.TrySetResult(true);
+                else TryAppendOutput(appendOutput, args.Data);
+            };
+            process.ErrorDataReceived += (_, args) =>
+            {
+                if (args.Data == null)
+                {
+                    errorDone.TrySetResult(true);
+                    return;
+                }
+                errors.Add(args.Data);
+                TryAppendOutput(appendOutput, $"[stderr] {args.Data}");
+            };
+            if (!process.Start())
+                return new(false, -1, false, "Process.Start returned false.");
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            using var registration = cancellationToken.Register(() =>
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                }
+                catch { }
+            });
+            try
+            {
+                await process.WaitForExitAsync(cancellationToken);
+                await Task.WhenAll(outputDone.Task, errorDone.Task);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync();
+                }
+                catch { }
+                return new(true, -1, true, "Cancelled.");
+            }
+            if (cancellationToken.IsCancellationRequested)
+                return new(true, process.ExitCode, true, "Cancelled.");
+            string error = process.ExitCode == 0
+                ? ""
+                : errors.LastOrDefault(line => !string.IsNullOrWhiteSpace(line)) ??
+                  $"Process exited with code {process.ExitCode}.";
+            return new(true, process.ExitCode, false, error);
+        }
+        catch (Exception ex)
+        {
+            return new(false, -1, cancellationToken.IsCancellationRequested, ex.Message);
+        }
+    }
+
+    private static void TryAppendOutput(Action<string> appendOutput, string line)
+    {
+        try { appendOutput(line); }
+        catch { }
     }
 #endif
 }

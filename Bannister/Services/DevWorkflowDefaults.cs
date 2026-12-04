@@ -50,12 +50,43 @@ public static class DevWorkflowDefaults
         })
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV4 =
+    [
+        .. WebsiteStepsV3,
+        new("paste-codex-result", new DevWorkflowStep
+        {
+            SortOrder = 9,
+            StepType = "Paste sections",
+            Title = "Paste Codex result",
+            SectionsJson = CodexResultSections
+        }),
+        new("git-commit-push", new DevWorkflowStep
+        {
+            SortOrder = 10,
+            StepType = "Git commit & push",
+            Title = "Commit & push",
+            Text = "{output.commit_message}"
+        }),
+        new("deploy", new DevWorkflowStep
+        {
+            SortOrder = 11,
+            StepType = "Run command",
+            Title = "Deploy",
+            Text = "{var.deploy_command}"
+        })
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-builder-flow", "Website builder flow",
-            [new DevWorkflowVariableSeed("site_url", "The website address to test")],
-            WebsiteStepsV3,
+            [
+                new DevWorkflowVariableSeed("site_url", "The website address to test"),
+                new DevWorkflowVariableSeed(
+                    "deploy_command",
+                    "Command that deploys this project, run in its folder")
+            ],
+            WebsiteStepsV4,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
                 ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
@@ -69,6 +100,9 @@ public static class DevWorkflowDefaults
     private const string TaskPlanSections =
         "[{\"Label\":\"ARC TITLE\",\"OutputName\":\"arc_title\",\"Required\":true}," +
         "{\"Label\":\"CODEX PROMPT\",\"OutputName\":\"codex_prompt\",\"Required\":true}]";
+
+    private const string CodexResultSections =
+        "[{\"Label\":\"COMMIT MESSAGE\",\"OutputName\":\"commit_message\",\"Required\":true}]";
 
     private const string WebsiteQaTemplate = """
 SITE TO TEST: {var.site_url}

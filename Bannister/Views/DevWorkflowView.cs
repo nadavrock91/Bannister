@@ -346,8 +346,10 @@ public class DevWorkflowView : ContentView
             }
         };
         var checkBox = (new CheckBox { IsChecked = state.Done, VerticalOptions = LayoutOptions.Center }).ThemeColor(CheckBox.ColorProperty, ThemeKey.SuccessText);
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items");
+        bool processStep = step.StepType is "Git commit & push" or "Run command";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command");
         checkBox.IsEnabled = !extended;
+        if (processStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -369,9 +371,10 @@ public class DevWorkflowView : ContentView
             headingActions.Children.Add(run);
         }
         string? handlerKey = step.StepType == "Paste & Apply" ? step.Parser : step.StepType;
-        bool missing = extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
-            !_service.Handlers.ContainsKey(handlerKey ?? "");
-        if (extended && !state.Done && !state.Skipped)
+        bool missing = (processStep && !_service.CanRunLocalProcesses) ||
+            (extended && !(step.StepType == "Paste & Apply" && handlerKey == "marker block") &&
+             !_service.Handlers.ContainsKey(handlerKey ?? ""));
+        if ((extended || processStep) && !state.Done && !state.Skipped)
         {
             if (missing)
                 stack.Children.Add((new Label
@@ -379,11 +382,21 @@ public class DevWorkflowView : ContentView
                         Text = $"This step needs {handlerKey?.Split('/')[0]} — open it in a host that provides this action"
                     })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-            else
+            else if (extended)
             {
                 var apply = Small("Run");
                 apply.Clicked += async (_, _) => await GuardRunAsync(() => EvaluateAsync(step));
                 headingActions.Children.Add(apply);
+            }
+            else
+            {
+                string actionText = string.IsNullOrWhiteSpace(state.Message)
+                    ? step.StepType == "Git commit & push" ? "Commit & Push" : "Run"
+                    : "Retry";
+                var runProcess = Small(actionText, ThemeKey.ButtonPrimaryBackground);
+                runProcess.Clicked += async (_, _) =>
+                    await GuardRunAsync(() => RunProcessStepAsync(step));
+                headingActions.Children.Add(runProcess);
             }
         }
         var skip = Small(missing && !state.Skipped ? "Override" : state.Skipped ? "Unskip" : "Skip");
@@ -431,6 +444,18 @@ public class DevWorkflowView : ContentView
             if (state.Behind) { var pull = Small("Pull", ThemeKey.ButtonPrimaryBackground); pull.Clicked += async (_, _) => await GuardRunAsync(() => PullAndRecheckAsync(step)); actions.Children.Add(pull); }
             if (NeedsProjectFolder(state.Message)) { var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground); folder.Clicked += async (_, _) => await GuardRunAsync(() => SetProjectFolderAndRecheckAsync(step)); actions.Children.Add(folder); }
         }
+        if (processStep && !state.Done && !state.Skipped &&
+            (string.IsNullOrWhiteSpace(_projectFolder) || NeedsProjectFolder(state.Message)))
+        {
+            var folder = Small("Set Folder", ThemeKey.SecondaryButtonBackground);
+            folder.Clicked += async (_, _) =>
+            {
+                if (_selectedProject != null)
+                    await SetProjectFolderAndRefreshAsync(_selectedProject);
+            };
+            folder.IsEnabled = _selectedProject != null;
+            actions.Children.Add(folder);
+        }
         if (actions.Children.Count > 0) stack.Children.Add(actions);
         if (_missingVariablesByStep.TryGetValue(step.Id, out var missingVariables) &&
             missingVariables.Count > 0)
@@ -474,7 +499,7 @@ public class DevWorkflowView : ContentView
         string projectName = _selectedProject?.Name ?? "no selected project";
         stack.Children.Add((new Label
         {
-            Text = $"Missing variable value for {projectName}. Save it here, then run Copy again.",
+            Text = $"Missing variable value for {projectName}. Save it here, then run this step again.",
             FontSize = 12,
             FontAttributes = FontAttributes.Bold,
             LineBreakMode = LineBreakMode.WordWrap
@@ -504,7 +529,7 @@ public class DevWorkflowView : ContentView
                     Username, _selectedProject.Id, pair.Key,
                     (pair.Value.Text ?? "").ReplaceLineEndings("\n"));
             _missingVariablesByStep.Remove(step.Id);
-            StateFor(step).Message = "Variable value saved. Run Copy again.";
+            StateFor(step).Message = "Variable value saved. Run this step again.";
             BuildRunUI();
         });
         stack.Children.Add(save);
@@ -585,6 +610,170 @@ public class DevWorkflowView : ContentView
             state.Message = ex.Message;
             BuildRunUI();
         }
+    }
+
+    private async Task RunProcessStepAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        var expansion = await _service.ExpandProjectTemplateAsync(
+            Username, step.Text, _selectedProject, _outputs);
+        if (!HandleMissingReferences(
+                step, expansion.MissingVariables, expansion.MissingOutputs))
+            return;
+        if (_selectedProject == null)
+        {
+            state.Done = false;
+            state.Message = "Select a project before running this step.";
+            BuildRunUI();
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_projectFolder))
+        {
+            state.Done = false;
+            state.Message = $"No project folder set for {_selectedProject.Name} on this machine.";
+            BuildRunUI();
+            return;
+        }
+        if (!Directory.Exists(_projectFolder))
+        {
+            state.Done = false;
+            state.Message = $"Project folder does not exist: {_projectFolder}";
+            BuildRunUI();
+            return;
+        }
+
+        var page = PopupHostPage();
+        if (page == null)
+        {
+            state.Done = false;
+            state.Message = "A popup host is not available.";
+            BuildRunUI();
+            return;
+        }
+
+        bool git = step.StepType == "Git commit & push";
+        string valueName = git ? "Commit message" : "Command";
+        var folderLabel = (new Label
+        {
+            Text = $"Folder\n{_projectFolder}",
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var valueLabel = (new Label
+        {
+            Text = $"{valueName}\n{expansion.Text}",
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var log = (new Editor
+        {
+            IsReadOnly = true,
+            AutoSize = EditorAutoSizeOption.Disabled,
+            HeightRequest = 320,
+            FontFamily = "Consolas",
+            FontSize = 11,
+            Text = ""
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
+          .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText);
+        var content = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children = { folderLabel, valueLabel, log }
+        };
+        var run = Button(git ? "Commit & Push" : "Run", ThemeKey.SuccessButtonBackground);
+        var cancel = Button("Cancel", ThemeKey.ErrorButtonBackground);
+        cancel.IsVisible = false;
+        var close = Button("Close", ThemeKey.NeutralDarkButton);
+        var closed = new TaskCompletionSource<bool>();
+        ViewportPopupHandle? popup = null;
+        CancellationTokenSource? cancellation = null;
+        var logLines = new List<string>();
+        object logLock = new();
+
+        void AppendLog(string line)
+        {
+            string text;
+            lock (logLock)
+            {
+                logLines.Add(line);
+                if (logLines.Count > 200) logLines.RemoveAt(0);
+                text = string.Join("\n", logLines);
+            }
+            MainThread.BeginInvokeOnMainThread(() => log.Text = text);
+        }
+
+        run.Clicked += async (_, _) =>
+        {
+            run.IsEnabled = false;
+            close.IsEnabled = false;
+            cancel.IsVisible = true;
+            state.Done = false;
+            state.Skipped = false;
+            state.Message = "";
+            BeginRun();
+            lock (logLock) logLines.Clear();
+            log.Text = "";
+            AppendLog($"$ cd {_projectFolder}");
+            cancellation = new CancellationTokenSource();
+            DevProcessResult result;
+            try
+            {
+                result = git
+                    ? await _service.GitCommitAndPushAsync(
+                        _projectFolder, expansion.Text, AppendLog, cancellation.Token)
+                    : await _service.RunCommandAsync(
+                        _projectFolder, expansion.Text, AppendLog, cancellation.Token);
+            }
+            catch (Exception ex)
+            {
+                result = new(false, -1, false, ex.Message);
+            }
+            finally
+            {
+                cancellation?.Dispose();
+                cancellation = null;
+                cancel.IsVisible = false;
+                close.IsEnabled = true;
+            }
+
+            if (result.Succeeded)
+            {
+                AppendLog("");
+                AppendLog(git ? "Commit and push succeeded." : "Command succeeded (exit code 0).");
+                state.Done = true;
+                state.Message = git ? "Committed and pushed" : "Command completed";
+                run.IsVisible = false;
+                await AdvanceAsync(step);
+                return;
+            }
+
+            string error = result.Cancelled
+                ? "Cancelled."
+                : string.IsNullOrWhiteSpace(result.Error)
+                    ? $"Process exited with code {result.ExitCode}."
+                    : result.Error;
+            AppendLog("");
+            AppendLog(error);
+            state.Done = false;
+            state.Message = error;
+            run.Text = "Retry";
+            run.IsEnabled = true;
+            await PersistAsync();
+        };
+        cancel.Clicked += (_, _) => cancellation?.Cancel();
+        close.Clicked += (_, _) =>
+        {
+            if (!closed.TrySetResult(true)) return;
+            popup?.Close();
+        };
+        popup = ViewportPopup.Show(
+            page,
+            content,
+            PopupButtons(run, cancel, close),
+            PopupHeader(git ? "Git commit & push" : "Run command"),
+            maximumWidth: 820,
+            maximumHeight: 760);
+        await closed.Task;
     }
 
     private View BuildPickItemsControls(DevWorkflowStep step)
@@ -2250,7 +2439,9 @@ public class DevWorkflowView : ContentView
 
     private static bool NeedsProjectFolder(string message) =>
         message.StartsWith("No folder set for ", StringComparison.OrdinalIgnoreCase) ||
-        message.StartsWith("Repo folder does not exist", StringComparison.OrdinalIgnoreCase);
+        message.StartsWith("Repo folder does not exist", StringComparison.OrdinalIgnoreCase) ||
+        message.StartsWith("No project folder set for ", StringComparison.OrdinalIgnoreCase) ||
+        message.StartsWith("Project folder does not exist", StringComparison.OrdinalIgnoreCase);
 
     private Page? HostPage()
     {
