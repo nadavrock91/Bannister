@@ -1415,7 +1415,18 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var ideas = MakeButton("Get LLM Experiment Ideas", ThemeKey.HighlightVioletText, ThemeKey.ButtonPrimaryText);
         ideas.Clicked += async (_, _) =>
         {
-            await Clipboard.SetTextAsync(BuildExperimentIdeasPrompt(posts, dataPoints, allItems));
+            var statistics = await _service.GetExperimentItemStatisticsAsync(
+                _auth.CurrentUsername,
+                experiment.Id);
+            var resultStatistics = GetExperimentResultStatistics(statistics);
+            await Clipboard.SetTextAsync(BuildExperimentIdeasPrompt(
+                experiment,
+                resultStatistics,
+                posts,
+                dataPoints,
+                allItems,
+                unrunItems,
+                queuedItems));
             await DisplayAlert("Copied", "The experiment ideas prompt was copied to the clipboard.", "OK");
         };
         var importIdeas = MakeButton("Import Experiment Ideas", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
@@ -1585,19 +1596,20 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var statistics = await _service.GetExperimentItemStatisticsAsync(
                 _auth.CurrentUsername,
                 experiment.Id);
-            if (statistics.Count == 0)
+            var resultStatistics = GetExperimentResultStatistics(statistics);
+            if (resultStatistics.Count == 0)
             {
                 await DisplayAlert(
                     "No Experiment Stats",
-                    "No experiments have posts logged to them.",
+                    "No running or completed experiments have posts logged to them.",
                     "OK");
                 return;
             }
 
-            await Clipboard.SetTextAsync(BuildExperimentStatsReport(experiment, statistics));
+            await Clipboard.SetTextAsync(BuildExperimentStatsReport(experiment, resultStatistics));
             await DisplayAlert(
                 "Copied",
-                $"Experiment stats for {statistics.Count} experiment(s) copied to the clipboard.",
+                $"Experiment stats for {resultStatistics.Count} experiment(s) copied to the clipboard.",
                 "OK");
         };
 
@@ -2863,31 +2875,44 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         => value.Replace("\\n", "\n").Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
 
     private static string BuildExperimentIdeasPrompt(
+        ClipsExperiment container,
+        IReadOnlyList<ClipsExperimentItemStatistics> statistics,
         List<ClipsPost> posts,
         List<ClipsDataPoint> dataPoints,
-        List<ClipsExperimentItem> experimentItems)
+        List<ClipsExperimentItem> experimentItems,
+        List<ClipsExperimentItem> unrunItems,
+        List<ClipsExperimentItem> queuedItems)
     {
         var prompt = new StringBuilder();
-        prompt.AppendLine("Here is my AI clip experiment data. Based on this, suggest 10 new experiments I haven't tried yet, ordered by expected impact.");
+        prompt.AppendLine("Here are my AI clip experiment results. Suggest 10 new experiments I haven't tried yet, ordered by expected impact. Build on what performed best and avoid repeating what underperformed.");
         prompt.AppendLine();
-        prompt.AppendLine("Posts with retention scores:");
-        AppendPosts(prompt, posts, experimentItems);
+        prompt.AppendLine("Experiment results:");
+        if (statistics.Count == 0)
+        {
+            prompt.AppendLine("No running or completed experiments have stats yet. Falling back to the current post-based context:");
+            AppendPosts(prompt, posts, experimentItems);
+        }
+        else
+        {
+            prompt.AppendLine(BuildExperimentStatsReport(container, statistics));
+        }
         prompt.AppendLine();
         prompt.AppendLine("Data points (observations):");
         AppendDataPoints(prompt, dataPoints);
         prompt.AppendLine();
-        prompt.AppendLine("Experiments already run or planned:");
-        if (experimentItems.Count == 0)
+        prompt.AppendLine("Not Yet Run experiments (do not repeat these):");
+        if (unrunItems.Count == 0)
             prompt.AppendLine("None.");
         else
-            foreach (var item in experimentItems)
-            {
-                prompt.AppendLine($"- {item.Title} ({(item.IsRun ? "run" : "planned")})");
-                prompt.AppendLine("  Steps in process:");
-                prompt.AppendLine(string.IsNullOrWhiteSpace(item.Description)
-                    ? "  Not defined."
-                    : item.Description);
-            }
+            foreach (var item in unrunItems)
+                prompt.AppendLine($"- {item.Title}");
+        prompt.AppendLine();
+        prompt.AppendLine("Up Next experiments (do not repeat these):");
+        if (queuedItems.Count == 0)
+            prompt.AppendLine("None.");
+        else
+            foreach (var item in queuedItems)
+                prompt.AppendLine($"- {item.Title}");
         prompt.AppendLine();
         prompt.AppendLine("Return each suggestion as:");
         prompt.AppendLine("Title: [short name]");
@@ -2901,6 +2926,16 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         prompt.Append("(continue for all suggestions)");
         return prompt.ToString();
     }
+
+    private static List<ClipsExperimentItemStatistics> GetExperimentResultStatistics(
+        IEnumerable<ClipsExperimentItemStatistics> statistics) =>
+        statistics
+            .Where(item =>
+            {
+                var status = FormatExperimentStatus(item.Experiment);
+                return status == "Currently running" || status == "Completed";
+            })
+            .ToList();
 
     private static string BuildPriorityRankingPrompt(
         List<ClipsPost> posts,
@@ -3002,6 +3037,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             var item = experimentStats.Experiment;
             report.AppendLine($"=== {item.Title} ===");
+            report.AppendLine($"Mode: {NormalizeExperimentMode(item.Mode)}");
             report.AppendLine("Steps in process:");
             report.AppendLine(string.IsNullOrWhiteSpace(item.Description) ? "Not defined" : item.Description.Trim());
             report.AppendLine($"Date range: {FormatDateRange(item)}");
