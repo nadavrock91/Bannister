@@ -43,6 +43,7 @@ public class ClipsExperimentItem
     public int ExperimentId { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
+    public string Mode { get; set; } = "";
     public DateTime? StartDate { get; set; }
     public DateTime? EndDate { get; set; }
     public int SortOrder { get; set; }

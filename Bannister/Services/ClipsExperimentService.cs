@@ -25,6 +25,14 @@ public class ClipsExperimentService
         await conn.CreateTableAsync<ClipsPostPlatformData>();
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN StartDate TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN EndDate TEXT"); } catch { }
+        try
+        {
+            await conn.ExecuteAsync(
+                "ALTER TABLE ClipsExperimentItem " +
+                "ADD COLUMN Mode TEXT NOT NULL DEFAULT ''");
+        }
+        catch { }
+        await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET Mode = '' WHERE Mode IS NULL");
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN SortOrder INTEGER NOT NULL DEFAULT 0"); } catch { }
         try
         {

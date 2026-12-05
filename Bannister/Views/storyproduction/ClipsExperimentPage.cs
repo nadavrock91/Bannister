@@ -1196,6 +1196,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     FontSize = 14,
                     FontAttributes = FontAttributes.Bold
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+                AddExperimentModeBadge(stack, item);
                 stack.Children.Add((new Label
                 {
                     Text = FormatDateRange(item),
@@ -1203,6 +1204,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
                 stack.Children.Add(CreateStepsDisplay(item.Description));
                 stack.Children.Add(CreateStepsLlmButtons(item));
+                AddDynamicExperimentControls(stack, item);
 
                 var idx = queuedItems.IndexOf(item);
                 var reorderRow = new HorizontalStackLayout { Spacing = 6 };
@@ -1281,6 +1283,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, activeItem == null ? ThemeKey.CardText2 : ThemeKey.InfoText, ThemeKey.PageText1));
         if (activeItem != null)
         {
+            AddExperimentModeBadge(activeStack, activeItem);
             activeStack.Children.Add((new Label
             {
                 Text = FormatDateRange(activeItem),
@@ -1288,6 +1291,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
             activeStack.Children.Add(CreateStepsDisplay(activeItem.Description));
             activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
+            AddDynamicExperimentControls(activeStack, activeItem);
             var activeButtons = new HorizontalStackLayout { Spacing = 8 };
             var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
             moveToNotRun.Clicked += async (_, _) =>
@@ -1340,6 +1344,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             startDatePicker,
             endDatePicker,
             noDatesInitially: false);
+        var modePicker = CreateExperimentModePicker(
+            "",
+            startDatePicker,
+            endDatePicker,
+            noDatesYet);
+        _content.Children.Add(CreateFieldLabel("Mode"));
+        _content.Children.Add(modePicker);
         _content.Children.Add(noDatesRow);
         _content.Children.Add(dateFields);
         var addButtons = new HorizontalStackLayout { Spacing = 8 };
@@ -1358,6 +1369,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
                     Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                    Mode = GetSelectedExperimentMode(modePicker),
                     StartDate = noDatesYet.IsChecked ? null : startDatePicker.Date.Date,
                     EndDate = noDatesYet.IsChecked ? null : endDatePicker.Date.Date,
                     IsQueued = false,
@@ -1383,6 +1395,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
                     Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                    Mode = GetSelectedExperimentMode(modePicker),
                     StartDate = noDatesYet.IsChecked ? null : startDatePicker.Date.Date,
                     EndDate = noDatesYet.IsChecked ? null : endDatePicker.Date.Date,
                     IsQueued = true,
@@ -1667,6 +1680,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 14,
                 FontAttributes = FontAttributes.Bold
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+            AddExperimentModeBadge(stack, item);
             stack.Children.Add((new Label
             {
                 Text = FormatDateRange(item),
@@ -1803,6 +1817,252 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             HorizontalOptions = LayoutOptions.Start
         };
         return (title, steps, start, end);
+    }
+
+    private static readonly string[] ExperimentModeChoices =
+        ["No mode", "Daily", "Weekly", "Monthly", "Dynamic"];
+
+    private Picker CreateExperimentModePicker(
+        string? currentMode,
+        DatePicker start,
+        DatePicker end,
+        CheckBox noDates)
+    {
+        var normalizedMode = NormalizeExperimentMode(currentMode);
+        var picker = (new Picker
+            {
+                Title = "Choose a mode",
+                ItemsSource = ExperimentModeChoices,
+                SelectedIndex = Array.FindIndex(
+                    ExperimentModeChoices,
+                    value => string.Equals(value, normalizedMode, StringComparison.OrdinalIgnoreCase))
+            })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        if (picker.SelectedIndex < 0)
+            picker.SelectedIndex = 0;
+
+        var selectedIndex = picker.SelectedIndex;
+        var datesChangedManually = false;
+        var applyingDefaults = false;
+        start.DateSelected += (_, _) =>
+        {
+            if (!applyingDefaults)
+                datesChangedManually = true;
+        };
+        end.DateSelected += (_, _) =>
+        {
+            if (!applyingDefaults)
+                datesChangedManually = true;
+        };
+        picker.SelectedIndexChanged += async (_, _) =>
+        {
+            if (picker.SelectedIndex < 0 || picker.SelectedIndex == selectedIndex)
+                return;
+
+            var requestedIndex = picker.SelectedIndex;
+            picker.IsEnabled = false;
+            try
+            {
+                var requestedMode = requestedIndex <= 0 || requestedIndex >= ExperimentModeChoices.Length
+                    ? ""
+                    : ExperimentModeChoices[requestedIndex];
+                if (string.IsNullOrEmpty(requestedMode))
+                {
+                    selectedIndex = requestedIndex;
+                    datesChangedManually = false;
+                    return;
+                }
+
+                if (datesChangedManually)
+                {
+                    var overwrite = await DisplayAlert(
+                        "Replace Dates?",
+                        "You changed the dates after selecting the last mode. Replace them with the new mode's default dates?",
+                        "Replace",
+                        "Keep current mode");
+                    if (!overwrite)
+                    {
+                        picker.SelectedIndex = selectedIndex;
+                        return;
+                    }
+                }
+
+                selectedIndex = requestedIndex;
+                var (defaultStart, defaultEnd) = GetDefaultExperimentDates(requestedMode);
+                applyingDefaults = true;
+                noDates.IsChecked = false;
+                start.Date = defaultStart;
+                end.Date = defaultEnd;
+                datesChangedManually = false;
+            }
+            finally
+            {
+                applyingDefaults = false;
+                picker.IsEnabled = true;
+            }
+        };
+        return picker;
+    }
+
+    private static string GetSelectedExperimentMode(Picker picker) =>
+        picker.SelectedIndex <= 0 || picker.SelectedIndex >= ExperimentModeChoices.Length
+            ? ""
+            : ExperimentModeChoices[picker.SelectedIndex];
+
+    private static string NormalizeExperimentMode(string? mode) =>
+        ExperimentModeChoices.FirstOrDefault(value =>
+            value != "No mode" &&
+            string.Equals(value, mode?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "No mode";
+
+    private static (DateTime Start, DateTime End) GetDefaultExperimentDates(string mode)
+    {
+        var today = DateTime.Today;
+        return mode switch
+        {
+            "Daily" => (today, today),
+            "Monthly" => (today, today.AddMonths(1).AddDays(-1)),
+            "Dynamic" => (today, today),
+            _ => (today, today.AddDays(6))
+        };
+    }
+
+    private static void AddExperimentModeBadge(
+        VerticalStackLayout stack,
+        ClipsExperimentItem item)
+    {
+        var mode = NormalizeExperimentMode(item.Mode);
+        if (mode == "No mode") return;
+
+        var text = mode;
+        if (mode == "Dynamic" && item.StartDate.HasValue)
+        {
+            var day = Math.Max(1, (DateTime.Today - item.StartDate.Value.Date).Days + 1);
+            text = $"Dynamic · day {day}";
+        }
+
+        var badge = (new Label
+        {
+            Text = text,
+            FontSize = 11,
+            FontAttributes = FontAttributes.Bold,
+            Padding = new Thickness(8, 3),
+            HorizontalOptions = LayoutOptions.Start
+        })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.CardText2)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground);
+        stack.Children.Add(badge);
+    }
+
+    private void AddDynamicExperimentControls(
+        VerticalStackLayout stack,
+        ClipsExperimentItem item)
+    {
+        if (NormalizeExperimentMode(item.Mode) != "Dynamic") return;
+
+        var buttons = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Direction = Microsoft.Maui.Layouts.FlexDirection.Row
+        };
+        var addDay = MakeButton("+1 day", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+        addDay.Margin = new Thickness(0, 0, 6, 6);
+        addDay.Clicked += async (_, _) => await ExtendDynamicExperimentAsync(item, 1);
+        buttons.Children.Add(addDay);
+
+        var addWeek = MakeButton("+1 week", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+        addWeek.Margin = new Thickness(0, 0, 6, 6);
+        addWeek.Clicked += async (_, _) => await ExtendDynamicExperimentAsync(item, 7);
+        buttons.Children.Add(addWeek);
+
+        var extendTo = MakeButton("Extend to…", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        extendTo.Margin = new Thickness(0, 0, 6, 6);
+        extendTo.Clicked += async (_, _) => await ShowDynamicEndDatePopupAsync(item);
+        buttons.Children.Add(extendTo);
+
+        var endToday = MakeButton("End today", ThemeKey.WarningBackground, ThemeKey.WarningText);
+        endToday.Margin = new Thickness(0, 0, 0, 6);
+        endToday.Clicked += async (_, _) => await SaveDynamicEndDateAsync(item, DateTime.Today);
+        buttons.Children.Add(endToday);
+        stack.Children.Add(buttons);
+    }
+
+    private async Task ExtendDynamicExperimentAsync(ClipsExperimentItem item, int days)
+    {
+        var today = DateTime.Today;
+        var from = item.EndDate.HasValue && item.EndDate.Value.Date >= today
+            ? item.EndDate.Value.Date
+            : today;
+        await SaveDynamicEndDateAsync(item, from.AddDays(days));
+    }
+
+    private async Task SaveDynamicEndDateAsync(ClipsExperimentItem item, DateTime endDate)
+    {
+        if (item.StartDate.HasValue && endDate.Date < item.StartDate.Value.Date)
+        {
+            await DisplayAlert("Invalid Date", "End date must be on or after the start date.", "OK");
+            return;
+        }
+
+        item.EndDate = endDate.Date;
+        await _service.SaveExperimentItemAsync(item);
+        await RefreshAsync();
+    }
+
+    private async Task ShowDynamicEndDatePopupAsync(ClipsExperimentItem item)
+    {
+        var minimumDate = DateTime.Today;
+        if (item.StartDate.HasValue && item.StartDate.Value.Date > minimumDate)
+            minimumDate = item.StartDate.Value.Date;
+        if (item.EndDate.HasValue && item.EndDate.Value.Date > minimumDate)
+            minimumDate = item.EndDate.Value.Date;
+        var picker = new DatePicker
+        {
+            Date = minimumDate,
+            MinimumDate = minimumDate,
+            Format = "dd MMM yyyy",
+            HorizontalOptions = LayoutOptions.Start
+        };
+        var completion = new TaskCompletionSource<DateTime?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+
+        void Complete(DateTime? date)
+        {
+            popup?.Close();
+            completion.TrySetResult(date);
+        }
+
+        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
+        cancel.Clicked += (_, _) => Complete(null);
+        var save = MakeButton("Save", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+        save.Clicked += (_, _) => Complete(picker.Date.Date);
+        var form = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                CreateFieldLabel("New end date"),
+                picker
+            }
+        };
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, save }
+        };
+        var header = (new Label
+        {
+            Text = "Extend Dynamic Experiment",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        popup = ViewportPopup.Show(this, form, actions, header, maximumWidth: 520, maximumHeight: 520);
+
+        var chosenDate = await completion.Task;
+        if (chosenDate.HasValue)
+            await SaveDynamicEndDateAsync(item, chosenDate.Value);
     }
 
     private static (CheckBox noDates, View toggleRow, VerticalStackLayout dateFields)
@@ -2056,6 +2316,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             start,
             end,
             noDatesInitially: !item.StartDate.HasValue && !item.EndDate.HasValue);
+        var modePicker = CreateExperimentModePicker(
+            item.Mode,
+            start,
+            end,
+            noDatesYet);
 
         void Complete(bool saved)
         {
@@ -2111,6 +2376,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 item.Title = title.Text.Trim();
                 item.Description = (steps.Text ?? "").ReplaceLineEndings("\n").Trim();
+                item.Mode = GetSelectedExperimentMode(modePicker);
                 item.StartDate = noDatesYet.IsChecked ? null : start.Date.Date;
                 item.EndDate = noDatesYet.IsChecked ? null : end.Date.Date;
                 await _service.SaveExperimentItemAsync(item);
@@ -2142,6 +2408,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 CreateFieldLabel("Steps in process"),
                 steps,
                 stepsLlmButtons,
+                CreateFieldLabel("Mode"),
+                modePicker,
                 noDatesRow,
                 dateFields
             }
