@@ -47,6 +47,7 @@ public class ClipsExperimentItem
     public string Mode { get; set; } = "";
     public DateTime? StartDate { get; set; }
     public DateTime? EndDate { get; set; }
+    public string Status { get; set; } = "";
     public int SortOrder { get; set; }
     public bool IsRun { get; set; }
     public bool IsQueued { get; set; }
@@ -54,6 +55,14 @@ public class ClipsExperimentItem
     public string QueuePlacement { get; set; } = "";
     public bool IsQueueParked { get; set; }
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
+}
+
+public static class ClipsExperimentItemStatus
+{
+    public const string NotYetRun = "NotYetRun";
+    public const string Queued = "Queued";
+    public const string Running = "Running";
+    public const string Completed = "Completed";
 }
 
 public static class ClipsExperimentQueuePlacement

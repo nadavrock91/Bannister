@@ -30,6 +30,14 @@ public class ClipsExperimentService
         {
             await conn.ExecuteAsync(
                 "ALTER TABLE ClipsExperimentItem " +
+                "ADD COLUMN Status TEXT NOT NULL DEFAULT ''");
+        }
+        catch { }
+        await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET Status = '' WHERE Status IS NULL");
+        try
+        {
+            await conn.ExecuteAsync(
+                "ALTER TABLE ClipsExperimentItem " +
                 "ADD COLUMN Mode TEXT NOT NULL DEFAULT ''");
         }
         catch { }
@@ -88,7 +96,64 @@ public class ClipsExperimentService
         await conn.ExecuteAsync(
             "UPDATE ClipsExperimentQueueSettings SET LastExperimentMode = '' " +
             "WHERE LastExperimentMode IS NULL");
+        await MigrateExperimentItemStatusesAsync(conn);
         _initialized = true;
+    }
+
+    private static async Task MigrateExperimentItemStatusesAsync(SQLite.ISQLiteAsyncConnection conn)
+    {
+        var emptyStatus = "";
+        var allItems = await conn.Table<ClipsExperimentItem>().ToListAsync();
+        if (!allItems.Any(item => item.Status == emptyStatus)) return;
+
+        var today = DateTime.Today;
+        var changed = new List<ClipsExperimentItem>();
+        foreach (var group in allItems.GroupBy(item => (item.Username, item.ExperimentId)))
+        {
+            var ordered = group
+                .OrderByDescending(item =>
+                    !item.IsExplicitlyNotYetRun &&
+                    (item.StartDate.HasValue || item.EndDate.HasValue))
+                .ThenBy(item => item.SortOrder)
+                .ThenByDescending(item => item.StartDate ?? item.EndDate)
+                .ThenByDescending(item => item.CreatedDate)
+                .ToList();
+            var alreadyHasRunning = ordered.Any(item =>
+                item.Status == ClipsExperimentItemStatus.Running);
+            var oldActive = alreadyHasRunning
+                ? null
+                : ordered.FirstOrDefault(item =>
+                    item.Status == emptyStatus &&
+                    !item.IsRun &&
+                    !item.IsQueued &&
+                    !item.IsExplicitlyNotYetRun &&
+                    item.StartDate.HasValue &&
+                    item.EndDate.HasValue &&
+                    item.StartDate.Value.Date <= today &&
+                    item.EndDate.Value.Date >= today);
+
+            foreach (var item in ordered.Where(item => item.Status == emptyStatus))
+            {
+                item.Status = !item.IsRun && item.IsQueued
+                    ? ClipsExperimentItemStatus.Queued
+                    : item.Id == oldActive?.Id
+                        ? ClipsExperimentItemStatus.Running
+                        : !item.IsExplicitlyNotYetRun &&
+                          (item.IsRun ||
+                           (!item.IsQueued && item.EndDate.HasValue &&
+                            item.EndDate.Value.Date < today))
+                            ? ClipsExperimentItemStatus.Completed
+                            : ClipsExperimentItemStatus.NotYetRun;
+                changed.Add(item);
+            }
+        }
+
+        if (changed.Count == 0) return;
+        await conn.RunInTransactionAsync(db =>
+        {
+            foreach (var item in changed)
+                db.Update(item);
+        });
     }
 
     public async Task<ClipsExperiment?> GetActiveExperimentAsync()
@@ -224,28 +289,28 @@ public class ClipsExperimentService
 
     public async Task<ClipsExperimentItem?> GetActiveExperimentItemAsync(string username, int experimentId)
     {
-        var items = await GetExperimentItemsAsync(username, experimentId);
-        var today = DateTime.Today;
-        return items.FirstOrDefault(item =>
-            !item.IsRun &&
-            !item.IsQueued &&
-            !item.IsExplicitlyNotYetRun &&
-            item.StartDate.HasValue &&
-            item.EndDate.HasValue &&
-            item.StartDate.Value.Date <= today &&
-            item.EndDate.Value.Date >= today);
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var runningStatus = ClipsExperimentItemStatus.Running;
+        return await conn.Table<ClipsExperimentItem>()
+            .Where(item =>
+                item.Username == username &&
+                item.ExperimentId == experimentId &&
+                item.Status == runningStatus)
+            .OrderBy(item => item.SortOrder)
+            .FirstOrDefaultAsync();
     }
 
     public async Task<List<ClipsExperimentItem>> GetUnrunExperimentItemsAsync(string username, int experimentId)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        var notYetRunStatus = ClipsExperimentItemStatus.NotYetRun;
         var items = await conn.Table<ClipsExperimentItem>()
             .Where(item =>
                 item.Username == username &&
                 item.ExperimentId == experimentId &&
-                !item.IsRun &&
-                !item.IsQueued)
+                item.Status == notYetRunStatus)
             .ToListAsync();
         return OrderExperimentItems(items);
     }
@@ -254,12 +319,12 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        var queuedStatus = ClipsExperimentItemStatus.Queued;
         var items = await conn.Table<ClipsExperimentItem>()
             .Where(item =>
                 item.Username == username &&
                 item.ExperimentId == experimentId &&
-                !item.IsRun &&
-                item.IsQueued)
+                item.Status == queuedStatus)
             .ToListAsync();
         return items
             .OrderBy(item => item.SortOrder)
@@ -353,8 +418,7 @@ public class ClipsExperimentService
             lists.Eventually.RemoveAll(existing => existing.Id == item.Id);
         }
 
-        item.IsQueued = true;
-        item.IsExplicitlyNotYetRun = false;
+        item.Status = ClipsExperimentItemStatus.Queued;
         if (placement == ClipsExperimentQueuePlacement.UpNext && upNextLimit > 0)
         {
             if (lists.UpNext.Count >= upNextLimit && lists.UpNext.Count > 0)
@@ -430,11 +494,7 @@ public class ClipsExperimentService
 
     private static List<ClipsExperimentItem> OrderExperimentItems(
         IEnumerable<ClipsExperimentItem> items) =>
-        items.OrderByDescending(item =>
-                !item.IsExplicitlyNotYetRun &&
-                (item.StartDate.HasValue || item.EndDate.HasValue))
-            .ThenBy(item => item.SortOrder)
-            .ThenByDescending(item => item.StartDate ?? item.EndDate)
+        items.OrderBy(item => item.SortOrder)
             .ThenByDescending(item => item.CreatedDate)
             .ToList();
 
@@ -442,6 +502,8 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        if (string.IsNullOrWhiteSpace(experimentItem.Status))
+            experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
         if (experimentItem.Id == 0)
             await conn.InsertAsync(experimentItem);
         else
@@ -460,6 +522,7 @@ public class ClipsExperimentService
         var excludedProperties = new HashSet<string>(StringComparer.Ordinal)
         {
             nameof(ClipsExperimentItem.Id),
+            nameof(ClipsExperimentItem.Status),
             nameof(ClipsExperimentItem.IsRun),
             nameof(ClipsExperimentItem.IsQueued),
             nameof(ClipsExperimentItem.IsExplicitlyNotYetRun),
@@ -479,9 +542,7 @@ public class ClipsExperimentService
         var existingItems = await GetExperimentItemsAsync(source.Username, source.ExperimentId);
         duplicate.Id = 0;
         duplicate.Title = title;
-        duplicate.IsRun = false;
-        duplicate.IsQueued = false;
-        duplicate.IsExplicitlyNotYetRun = true;
+        duplicate.Status = ClipsExperimentItemStatus.NotYetRun;
         duplicate.QueuePlacement = "";
         duplicate.IsQueueParked = false;
         duplicate.SortOrder = existingItems.Count == 0
@@ -509,8 +570,7 @@ public class ClipsExperimentService
         var conn = await _db.GetConnectionAsync();
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
         if (experimentItem == null) return;
-        experimentItem.IsRun = true;
-        experimentItem.IsExplicitlyNotYetRun = false;
+        experimentItem.Status = ClipsExperimentItemStatus.Completed;
         await conn.UpdateAsync(experimentItem);
     }
 
@@ -520,7 +580,7 @@ public class ClipsExperimentService
         var conn = await _db.GetConnectionAsync();
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
         if (experimentItem == null) return;
-        experimentItem.IsRun = false;
+        experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
         await conn.UpdateAsync(experimentItem);
     }
 
