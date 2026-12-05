@@ -38,6 +38,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
     private readonly MusicProductionService _musicProduction;
     private readonly CustomPromptService _customPrompts;
     private readonly PromptLibraryService _promptLibraryService;
+    private readonly PromptComparisonService _promptComparisonService;
     private readonly TaskService _taskService;
     private readonly WeeklyChallengeService _challengeService;
     private readonly SequenceTaskService _sequenceTaskService;
@@ -176,7 +177,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
         SubActivityService subActivityService, AudioLibraryService audioLibService,
         DailyLoginPromptService dailyLoginPrompts, DailyCheckService dailyChecks, MoneyManagementService moneyManagement, RecurringExpenditureService recurringExpenditureService, ListsService listsService,
         OperationQueueService operationQueue, SyncService sync, OperationApplierService applier,
-        PendingActivityIdeaService pendingIdeas, CustomPromptService customPrompts, PromptLibraryService promptLibraryService, DesignationService designationService,
+        PendingActivityIdeaService pendingIdeas, CustomPromptService customPrompts, PromptLibraryService promptLibraryService, PromptComparisonService promptComparisonService, DesignationService designationService,
          CommandsCasinoService commandsCasino, RoutineService routineService, DeadlineService deadlineService,
          DailyDeadlineService dailyDeadlineService, FeatService featService, ResetTimeService resetTime, MotivationService motivationService,
         AllowanceService allowanceService, PostponedTaskService postponedTaskService, QuickAccessActionService quickAccessService, CustomGameService customGames, OpenAIKeyService openAIKeyService,
@@ -219,6 +220,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
         _musicProduction = musicProduction;
         _customPrompts = customPrompts;
         _promptLibraryService = promptLibraryService;
+        _promptComparisonService = promptComparisonService;
         _taskService = taskService;
         _challengeService = challengeService;
         _sequenceTaskService = sequenceTaskService;
@@ -2969,7 +2971,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
 
     private async void OnPromptsClicked(object? sender, EventArgs e)
     {
-        var page = new PromptsHubPage(_auth, _customPrompts, _prompts, _ideaLogger, _ideas, _promptLibraryService);
+        var page = new PromptsHubPage(_auth, _customPrompts, _prompts, _ideaLogger, _ideas, _promptLibraryService, _promptComparisonService);
         await Navigation.PushAsync(page);
     }
 

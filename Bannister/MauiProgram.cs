@@ -118,6 +118,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<MusicProductionService>();
         builder.Services.AddSingleton<CustomPromptService>();
         builder.Services.AddSingleton<PromptLibraryService>();
+        builder.Services.AddSingleton<PromptComparisonService>();
         builder.Services.AddSingleton<TaskService>();
         builder.Services.AddSingleton<TaskMetricService>();
         builder.Services.AddSingleton<TaskMetricScoringService>();
@@ -215,6 +216,7 @@ public static class MauiProgram
         builder.Services.AddTransient<PromptsPage>();
         builder.Services.AddTransient<PromptsHubPage>();
         builder.Services.AddTransient<PromptsLibraryPage>();
+        builder.Services.AddTransient<PromptComparisonsPage>();
         builder.Services.AddTransient<PromptsEditPage>();
         builder.Services.AddTransient<StoryProductionPage>();
         builder.Services.AddTransient<ClipsCreationPage>();

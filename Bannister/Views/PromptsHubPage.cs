@@ -10,6 +10,7 @@ public class PromptsHubPage : Bannister.Views.ModeThemedPage
     private readonly IdeaLoggerService _ideaLogger;
     private readonly IdeasService _ideas;
     private readonly PromptLibraryService _libraryService;
+    private readonly PromptComparisonService _comparisonService;
 
     public PromptsHubPage(
         AuthService auth,
@@ -17,7 +18,8 @@ public class PromptsHubPage : Bannister.Views.ModeThemedPage
         PromptService prompts,
         IdeaLoggerService ideaLogger,
         IdeasService ideas,
-        PromptLibraryService libraryService)
+        PromptLibraryService libraryService,
+        PromptComparisonService comparisonService)
     {
         _auth = auth;
         _customPrompts = customPrompts;
@@ -25,6 +27,7 @@ public class PromptsHubPage : Bannister.Views.ModeThemedPage
         _ideaLogger = ideaLogger;
         _ideas = ideas;
         _libraryService = libraryService;
+        _comparisonService = comparisonService;
 
         Title = "Prompts";
 
@@ -65,6 +68,12 @@ public class PromptsHubPage : Bannister.Views.ModeThemedPage
             "Browse and organize your prompt collection.",
             ThemeKey.HighlightTealText,
             async () => await Navigation.PushAsync(new PromptsLibraryPage(_auth, _libraryService))));
+
+        stack.Children.Add(BuildHubCard(
+            "Prompt Comparisons",
+            "Compare free-form prompt methodologies across models and versions.",
+            ThemeKey.HighlightVioletText,
+            async () => await Navigation.PushAsync(new PromptComparisonsPage(_auth, _comparisonService))));
 
         Content = new ScrollView { Content = stack };
     }
