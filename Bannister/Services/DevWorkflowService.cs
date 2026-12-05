@@ -40,6 +40,15 @@ public sealed record DevProjectPromptMigrationResult(
     string ReportText);
 
 public sealed record DevWorkflowVariableSeed(string Name, string Description);
+public sealed record DevWorkflowProjectMemorySeed(
+    string Key,
+    string Kind,
+    string DisplayLabel,
+    string InitialValue = "",
+    bool ShowOnHeader = false,
+    string HeaderTemplate = "",
+    string HeaderVisibilityKey = "",
+    string HeaderFallbackTemplate = "");
 public sealed record DevWorkflowStepSeed(string Key, DevWorkflowStep Step);
 public sealed record DevWorkflowCompletionActionSeed(string Key, DevWorkflowCompletionAction Action);
 public sealed record DevWorkflowSeedVersion(IReadOnlyList<DevWorkflowStepSeed> Steps);
@@ -67,7 +76,8 @@ public sealed record DevWorkflowSeedDefinition(
     DevWorkflowSeedRecovery? Recovery = null,
     IReadOnlyList<DevWorkflowSeedReplacement>? Replacements = null,
     IReadOnlyList<DevWorkflowCompletionActionSeed>? CompletionActions = null,
-    IReadOnlyList<DevWorkflowSeedRemoval>? Removals = null);
+    IReadOnlyList<DevWorkflowSeedRemoval>? Removals = null,
+    IReadOnlyList<DevWorkflowProjectMemorySeed>? ProjectMemory = null);
 public sealed record DevExpandedCompletionAction(
     string Operation,
     string StateKey,
@@ -76,7 +86,8 @@ public sealed record DevExpandedCompletionAction(
     string DisplayLabel,
     bool ShowOnHeader,
     string HeaderTemplate = "",
-    string HeaderVisibilityKey = "");
+    string HeaderVisibilityKey = "",
+    string HeaderFallbackTemplate = "");
 public sealed record DevTemplateExpansionResult(
     string Text,
     IReadOnlyList<string> MissingVariables,
@@ -219,7 +230,8 @@ public class DevWorkflowService
                 ApplyMemoryOperation(db, run.Username, run.ProjectId,
                     NormalizeMemoryKey(action.StateKey), NormalizeMemoryKind(action.StateKind),
                     action.Operation, action.Value, action.DisplayLabel, action.ShowOnHeader,
-                    action.HeaderTemplate, action.HeaderVisibilityKey);
+                    action.HeaderTemplate, action.HeaderVisibilityKey,
+                    action.HeaderFallbackTemplate);
             run.CompletionActionsAppliedAt = DateTime.UtcNow;
             run.Updated = DateTime.UtcNow;
             run.Revision++;
@@ -244,7 +256,8 @@ public class DevWorkflowService
                 ApplyMemoryOperation(db, run.Username, run.ProjectId,
                     NormalizeMemoryKey(action.StateKey), NormalizeMemoryKind(action.StateKind),
                     action.Operation, action.Value, action.DisplayLabel, action.ShowOnHeader,
-                    action.HeaderTemplate, action.HeaderVisibilityKey);
+                    action.HeaderTemplate, action.HeaderVisibilityKey,
+                    action.HeaderFallbackTemplate);
             run.Updated = DateTime.UtcNow;
             run.Revision++;
             if (saved == null) db.Insert(run); else db.Update(run);
@@ -330,11 +343,14 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptField TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptValue TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptNegate INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN JsonMappingsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN RemoveButtonLabel TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN HeaderFallbackTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderFallbackTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -377,6 +393,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptField = '' WHERE ReviewPromptField IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptValue = '' WHERE ReviewPromptValue IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptNegate = 0 WHERE ReviewPromptNegate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET JsonMappingsJson = '[]' WHERE JsonMappingsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
@@ -389,6 +406,8 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET HeaderVisibilityKey = '' WHERE HeaderVisibilityKey IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET HeaderTemplate = '' WHERE HeaderTemplate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET HeaderVisibilityKey = '' WHERE HeaderVisibilityKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET HeaderFallbackTemplate = '' WHERE HeaderFallbackTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET HeaderFallbackTemplate = '' WHERE HeaderFallbackTemplate IS NULL");
         _initialized = true;
     }
 
@@ -425,6 +444,7 @@ public class DevWorkflowService
                         definitions.Add(existing);
                     }
                 }
+                EnsureSeedProjectMemory(db, username, seed.ProjectMemory ?? []);
 
                 string seedKey = seed.Key;
                 var provenance = db.Table<DevWorkflowSeedWorkflow>()
@@ -668,6 +688,73 @@ public class DevWorkflowService
         return addedTitles;
     }
 
+    private static void EnsureSeedProjectMemory(
+        SQLiteConnection db, string username,
+        IReadOnlyList<DevWorkflowProjectMemorySeed> definitions)
+    {
+        if (definitions.Count == 0) return;
+        var projects = db.Table<DevWorkflowProject>()
+            .Where(project => project.Username == username).ToList();
+        var rows = db.Table<DevWorkflowProjectMemory>()
+            .Where(memory => memory.Username == username).ToList();
+        foreach (var project in projects)
+        foreach (var definition in definitions)
+        {
+            var row = rows.FirstOrDefault(memory => memory.ProjectId == project.Id &&
+                string.Equals(memory.Key, definition.Key, StringComparison.OrdinalIgnoreCase));
+            if (row == null)
+            {
+                row = new DevWorkflowProjectMemory
+                {
+                    Username = username,
+                    ProjectId = project.Id,
+                    Key = NormalizeMemoryKey(definition.Key),
+                    Kind = NormalizeMemoryKind(definition.Kind),
+                    Value = definition.InitialValue.ReplaceLineEndings("\n").Trim(),
+                    DisplayLabel = definition.DisplayLabel.ReplaceLineEndings("\n").Trim(),
+                    ShowOnHeader = definition.ShowOnHeader,
+                    HeaderTemplate = definition.HeaderTemplate.ReplaceLineEndings("\n").Trim(),
+                    HeaderVisibilityKey = definition.HeaderVisibilityKey.ReplaceLineEndings("\n").Trim(),
+                    HeaderFallbackTemplate = definition.HeaderFallbackTemplate.ReplaceLineEndings("\n").Trim(),
+                    UpdatedAt = DateTime.UtcNow
+                };
+                db.Insert(row);
+                rows.Add(row);
+                continue;
+            }
+            bool changed = false;
+            if (!string.IsNullOrWhiteSpace(definition.DisplayLabel) &&
+                string.IsNullOrWhiteSpace(row.DisplayLabel))
+            {
+                row.DisplayLabel = definition.DisplayLabel.Trim();
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(definition.HeaderTemplate) &&
+                string.IsNullOrWhiteSpace(row.HeaderTemplate))
+            {
+                row.HeaderTemplate = definition.HeaderTemplate.ReplaceLineEndings("\n").Trim();
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(definition.HeaderVisibilityKey) &&
+                string.IsNullOrWhiteSpace(row.HeaderVisibilityKey))
+            {
+                row.HeaderVisibilityKey = definition.HeaderVisibilityKey.ReplaceLineEndings("\n").Trim();
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(definition.HeaderFallbackTemplate) &&
+                string.IsNullOrWhiteSpace(row.HeaderFallbackTemplate))
+            {
+                row.HeaderFallbackTemplate = definition.HeaderFallbackTemplate.ReplaceLineEndings("\n").Trim();
+                changed = true;
+            }
+            if (changed)
+            {
+                row.UpdatedAt = DateTime.UtcNow;
+                db.Update(row);
+            }
+        }
+    }
+
     private static void NormalizeWorkflowStepOrder(
         SQLiteConnection db, string username, int workflowId)
     {
@@ -855,7 +942,8 @@ public class DevWorkflowService
         NormalizeSeedText(left.ReviewPromptTemplate) == NormalizeSeedText(right.ReviewPromptTemplate) &&
         NormalizeSeedText(left.ReviewPromptField) == NormalizeSeedText(right.ReviewPromptField) &&
         NormalizeSeedText(left.ReviewPromptValue) == NormalizeSeedText(right.ReviewPromptValue) &&
-        (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false);
+        (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false) &&
+        NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -906,6 +994,7 @@ public class DevWorkflowService
         target.ReviewPromptField = source.ReviewPromptField;
         target.ReviewPromptValue = source.ReviewPromptValue;
         target.ReviewPromptNegate = source.ReviewPromptNegate;
+        target.JsonMappingsJson = source.JsonMappingsJson;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -977,7 +1066,8 @@ public class DevWorkflowService
         ReviewPromptTemplate = source.ReviewPromptTemplate,
         ReviewPromptField = source.ReviewPromptField,
         ReviewPromptValue = source.ReviewPromptValue,
-        ReviewPromptNegate = source.ReviewPromptNegate
+        ReviewPromptNegate = source.ReviewPromptNegate,
+        JsonMappingsJson = source.JsonMappingsJson
     };
 
     private static DevWorkflowCompletionAction CloneCompletionAction(
@@ -993,7 +1083,8 @@ public class DevWorkflowService
         DisplayLabel = source.DisplayLabel,
         ShowOnHeader = source.ShowOnHeader ?? false,
         HeaderTemplate = source.HeaderTemplate,
-        HeaderVisibilityKey = source.HeaderVisibilityKey
+        HeaderVisibilityKey = source.HeaderVisibilityKey,
+        HeaderFallbackTemplate = source.HeaderFallbackTemplate
     };
 
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
@@ -1026,6 +1117,17 @@ public class DevWorkflowService
                 .Select(removal => removal with
                 {
                     ExpectedStep = NormalizeSeedStep(removal.ExpectedStep)
+                }).ToList(),
+            ProjectMemory = seed.ProjectMemory?
+                .Select(memory => memory with
+                {
+                    Key = NormalizeSeedText(memory.Key),
+                    Kind = NormalizeSeedText(memory.Kind).ToLowerInvariant(),
+                    DisplayLabel = NormalizeSeedText(memory.DisplayLabel),
+                    InitialValue = NormalizeSeedText(memory.InitialValue),
+                    HeaderTemplate = NormalizeSeedText(memory.HeaderTemplate),
+                    HeaderVisibilityKey = NormalizeSeedText(memory.HeaderVisibilityKey),
+                    HeaderFallbackTemplate = NormalizeSeedText(memory.HeaderFallbackTemplate)
                 }).ToList()
         };
 
@@ -1040,7 +1142,8 @@ public class DevWorkflowService
         DisplayLabel = NormalizeSeedText(source.DisplayLabel),
         ShowOnHeader = source.ShowOnHeader ?? false,
         HeaderTemplate = NormalizeSeedText(source.HeaderTemplate),
-        HeaderVisibilityKey = NormalizeSeedText(source.HeaderVisibilityKey)
+        HeaderVisibilityKey = NormalizeSeedText(source.HeaderVisibilityKey),
+        HeaderFallbackTemplate = NormalizeSeedText(source.HeaderFallbackTemplate)
     };
 
     private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
@@ -1095,7 +1198,8 @@ public class DevWorkflowService
         ReviewPromptTemplate = NormalizeSeedText(source.ReviewPromptTemplate),
         ReviewPromptField = NormalizeSeedText(source.ReviewPromptField),
         ReviewPromptValue = NormalizeSeedText(source.ReviewPromptValue),
-        ReviewPromptNegate = source.ReviewPromptNegate ?? false
+        ReviewPromptNegate = source.ReviewPromptNegate ?? false,
+        JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson)
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -1451,7 +1555,7 @@ public class DevWorkflowService
     public async Task UpdateProjectMemoryMetadataAsync(
         DevWorkflowProjectMemory memory, string displayLabel, bool showOnHeader,
         string removeButtonLabel = "", string headerTemplate = "",
-        string headerVisibilityKey = "")
+        string headerVisibilityKey = "", string headerFallbackTemplate = "")
     {
         await InitAsync();
         memory.DisplayLabel = (displayLabel ?? "").ReplaceLineEndings("\n").Trim();
@@ -1459,6 +1563,7 @@ public class DevWorkflowService
         memory.RemoveButtonLabel = (removeButtonLabel ?? "").ReplaceLineEndings("\n").Trim();
         memory.HeaderTemplate = (headerTemplate ?? "").ReplaceLineEndings("\n").Trim();
         memory.HeaderVisibilityKey = (headerVisibilityKey ?? "").ReplaceLineEndings("\n").Trim();
+        memory.HeaderFallbackTemplate = (headerFallbackTemplate ?? "").ReplaceLineEndings("\n").Trim();
         memory.UpdatedAt = DateTime.UtcNow;
         await (await _db.GetConnectionAsync()).UpdateAsync(memory);
     }
@@ -1496,7 +1601,8 @@ public class DevWorkflowService
     private static void ApplyMemoryOperation(
         SQLiteConnection db, string username, int projectId, string key, string kind,
         string operation, string value, string displayLabel, bool showOnHeader,
-        string headerTemplate = "", string headerVisibilityKey = "")
+        string headerTemplate = "", string headerVisibilityKey = "",
+        string headerFallbackTemplate = "")
     {
         var rows = db.Table<DevWorkflowProjectMemory>()
             .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
@@ -1514,6 +1620,7 @@ public class DevWorkflowService
                 ShowOnHeader = showOnHeader,
                 HeaderTemplate = headerTemplate,
                 HeaderVisibilityKey = headerVisibilityKey,
+                HeaderFallbackTemplate = headerFallbackTemplate,
                 UpdatedAt = DateTime.UtcNow
             };
             db.Insert(row);
@@ -1560,6 +1667,8 @@ public class DevWorkflowService
         if (!string.IsNullOrWhiteSpace(headerTemplate)) row.HeaderTemplate = headerTemplate;
         if (!string.IsNullOrWhiteSpace(headerVisibilityKey))
             row.HeaderVisibilityKey = headerVisibilityKey;
+        if (!string.IsNullOrWhiteSpace(headerFallbackTemplate))
+            row.HeaderFallbackTemplate = headerFallbackTemplate;
         row.UpdatedAt = DateTime.UtcNow;
         db.Update(row);
     }
@@ -1668,6 +1777,35 @@ public class DevWorkflowService
             ? []
             : await GetProjectMemoryAsync(username, project.Id);
         var stateByKey = stateRows.ToDictionary(x => x.Key, StringComparer.OrdinalIgnoreCase);
+        var logMatches = Regex.Matches(
+                expanded, @"\{logs:([A-Za-z0-9_,]+)(?::([0-9]+))?\}", RegexOptions.IgnoreCase)
+            .Cast<Match>().ToList();
+        foreach (var match in logMatches)
+        {
+            var merged = new List<(DateTime Timestamp, int Sequence, string Label, string Text)>();
+            int sequence = 0;
+            foreach (string key in match.Groups[1].Value.Split(',',
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!stateByKey.TryGetValue(key, out var memory) || memory.Kind != "log") continue;
+                string label = string.IsNullOrWhiteSpace(memory.DisplayLabel)
+                    ? memory.Key
+                    : memory.DisplayLabel;
+                foreach (var entry in ReadLog(memory.Value))
+                    merged.Add((entry.Timestamp, sequence++, label, entry.Text));
+            }
+            var ordered = merged.OrderByDescending(entry => entry.Timestamp)
+                .ThenBy(entry => entry.Sequence);
+            if (match.Groups[2].Success &&
+                int.TryParse(match.Groups[2].Value, out int logLimit) && logLimit > 0)
+                ordered = ordered.Take(logLimit).OrderByDescending(entry => entry.Timestamp)
+                    .ThenBy(entry => entry.Sequence);
+            string text = string.Join("\n", ordered.SelectMany(entry =>
+                (entry.Text ?? "").ReplaceLineEndings("\n").Split('\n')
+                    .Select(line =>
+                        $"{entry.Timestamp.ToLocalTime():yyyy-MM-dd} — [{entry.Label}] {line}")));
+            expanded = expanded.Replace(match.Value, text, StringComparison.OrdinalIgnoreCase);
+        }
         var stateMatches = Regex.Matches(
                 expanded, @"\{state\.([A-Za-z0-9_]+)(?::([0-9]+))?\}", RegexOptions.IgnoreCase)
             .Cast<Match>().ToList();
@@ -1848,6 +1986,85 @@ public class DevWorkflowService
             return new();
         }
     }
+
+    public static List<DevWorkflowJsonFieldMapping> ReadJsonFieldMappings(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try { return JsonSerializer.Deserialize<List<DevWorkflowJsonFieldMapping>>(json) ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    public static Dictionary<string, string> ParseJsonObject(
+        string input, IReadOnlyList<DevWorkflowJsonFieldMapping> mappings, string outputName)
+    {
+        string normalized = (input ?? "").ReplaceLineEndings("\n").Trim();
+        var fence = Regex.Match(normalized,
+            @"```(?:json)?\s*(?<json>[\s\S]*?)```", RegexOptions.IgnoreCase);
+        string json = fence.Success ? fence.Groups["json"].Value.Trim() : normalized;
+        using var document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("Expected a JSON object.");
+        var outputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [outputName + "_json"] = document.RootElement.GetRawText()
+        };
+        foreach (var mapping in mappings)
+        {
+            string path = (mapping.Path ?? "").ReplaceLineEndings("\n").Trim();
+            string mappedOutput = (mapping.OutputName ?? "").ReplaceLineEndings("\n").Trim();
+            if (path.Length == 0 || !IsValidVariableName(mappedOutput))
+                throw new InvalidOperationException("Each JSON mapping needs a property path and a valid output name.");
+            bool found = TryReadJsonPath(document.RootElement, path, out var value);
+            string text = found ? JsonValueText(value) : "";
+            if (mapping.Required && text.Length == 0)
+                throw new InvalidOperationException($"Required JSON field '{path}' is missing or empty.");
+            if (text.Length > 0 && !string.IsNullOrWhiteSpace(mapping.AllowedValues))
+            {
+                var allowed = mapping.AllowedValues.ReplaceLineEndings("\n")
+                    .Split([',', '\n', '|'], StringSplitOptions.RemoveEmptyEntries |
+                                             StringSplitOptions.TrimEntries);
+                string? canonical = allowed.FirstOrDefault(candidate =>
+                    string.Equals(candidate, text, StringComparison.OrdinalIgnoreCase));
+                if (canonical == null)
+                    throw new InvalidOperationException(
+                        $"JSON field '{path}' must be one of: {string.Join(", ", allowed)}.");
+                text = canonical;
+            }
+            outputs[mappedOutput] = text;
+        }
+        return outputs;
+    }
+
+    private static bool TryReadJsonPath(JsonElement root, string path, out JsonElement value)
+    {
+        value = root;
+        foreach (string segment in path.Split('.', StringSplitOptions.RemoveEmptyEntries |
+                                                     StringSplitOptions.TrimEntries))
+        {
+            if (value.ValueKind == JsonValueKind.Object)
+            {
+                var property = value.EnumerateObject().FirstOrDefault(candidate =>
+                    string.Equals(candidate.Name, segment, StringComparison.OrdinalIgnoreCase));
+                if (property.Name == null) return false;
+                value = property.Value;
+            }
+            else if (value.ValueKind == JsonValueKind.Array &&
+                     int.TryParse(segment, out int index) && index >= 0 && index < value.GetArrayLength())
+                value = value[index];
+            else return false;
+        }
+        return true;
+    }
+
+    private static string JsonValueText(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString()?.Trim() ?? "",
+        JsonValueKind.Null or JsonValueKind.Undefined => "",
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        JsonValueKind.Number => value.GetRawText(),
+        _ => value.GetRawText()
+    };
 
     public static string WritePasteSections(IEnumerable<DevWorkflowPasteSection> sections) =>
         JsonSerializer.Serialize(sections.Select(section => new DevWorkflowPasteSection

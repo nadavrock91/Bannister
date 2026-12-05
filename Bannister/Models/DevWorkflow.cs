@@ -65,6 +65,7 @@ public class DevWorkflowStep
     public string ReviewPromptField { get; set; } = "";
     public string ReviewPromptValue { get; set; } = "";
     public bool? ReviewPromptNegate { get; set; } = false;
+    public string JsonMappingsJson { get; set; } = "[]";
 }
 
 public sealed class DevWorkflowPasteSection
@@ -279,6 +280,7 @@ public class DevWorkflowCompletionAction
     public bool? ShowOnHeader { get; set; } = false;
     public string HeaderTemplate { get; set; } = "";
     public string HeaderVisibilityKey { get; set; } = "";
+    public string HeaderFallbackTemplate { get; set; } = "";
 }
 
 [Table("dev_workflow_project_memory")]
@@ -294,6 +296,7 @@ public class DevWorkflowProjectMemory
     public string RemoveButtonLabel { get; set; } = "";
     public string HeaderTemplate { get; set; } = "";
     public string HeaderVisibilityKey { get; set; } = "";
+    public string HeaderFallbackTemplate { get; set; } = "";
     public bool? ShowOnHeader { get; set; } = false;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
@@ -325,6 +328,14 @@ public sealed class DevWorkflowReviewButton
     public string Value { get; set; } = "";
     public bool Negate { get; set; }
     public DevWorkflowCompletionAction Action { get; set; } = new();
+}
+
+public sealed class DevWorkflowJsonFieldMapping
+{
+    public string Path { get; set; } = "";
+    public string OutputName { get; set; } = "";
+    public bool Required { get; set; }
+    public string AllowedValues { get; set; } = "";
 }
 
 [Table("dev_project_prompt_migrations")]

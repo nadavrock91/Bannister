@@ -352,13 +352,16 @@ public class DevWorkflowView : ContentView
                 : memory.HeaderVisibilityKey;
             var visibility = _projectMemory.FirstOrDefault(item =>
                 string.Equals(item.Key, visibilityKey, StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrWhiteSpace(memory.HeaderVisibilityKey) &&
-                string.IsNullOrWhiteSpace(visibility?.Value))
-                continue;
-            if (!string.IsNullOrWhiteSpace(memory.HeaderTemplate))
+            bool visible = string.IsNullOrWhiteSpace(memory.HeaderVisibilityKey) ||
+                           !string.IsNullOrWhiteSpace(visibility?.Value);
+            string template = visible
+                ? memory.HeaderTemplate
+                : memory.HeaderFallbackTemplate;
+            if (!visible && string.IsNullOrWhiteSpace(template)) continue;
+            if (!string.IsNullOrWhiteSpace(template))
             {
                 var expansion = await _service.ExpandProjectTemplateAsync(
-                    Username, memory.HeaderTemplate, _selectedProject, _outputs);
+                    Username, template, _selectedProject, _outputs);
                 if (!string.IsNullOrWhiteSpace(expansion.Text)) parts.Add(expansion.Text.Trim());
             }
             else if (!string.IsNullOrWhiteSpace(memory.Value))
@@ -431,9 +434,10 @@ public class DevWorkflowView : ContentView
         bool confirmStep = step.StepType == "Check & confirm";
         bool choiceStep = step.StepType == "Choice";
         bool reviewStep = step.StepType == "Review list";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice" or "Review list");
+        bool pasteJsonStep = step.StepType == "Paste JSON";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Paste JSON" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice" or "Review list");
         checkBox.IsEnabled = !extended;
-        if (processStep || deployStep || confirmStep || choiceStep || reviewStep) checkBox.IsEnabled = false;
+        if (processStep || deployStep || confirmStep || choiceStep || reviewStep || pasteJsonStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -578,6 +582,12 @@ public class DevWorkflowView : ContentView
             pasteSections.Clicked += async (_, _) =>
                 await GuardRunAsync(() => RunPasteSectionsAsync(step));
             actions.Children.Add(pasteSections);
+        }
+        if (pasteJsonStep && !state.Done && !state.Skipped)
+        {
+            var pasteJson = Small("Paste JSON", ThemeKey.ButtonPrimaryBackground);
+            pasteJson.Clicked += async (_, _) => await GuardRunAsync(() => RunPasteJsonAsync(step));
+            actions.Children.Add(pasteJson);
         }
         if (step.StepType == "Pick items" && !state.Skipped)
             stack.Children.Add(BuildPickItemsControls(step));
@@ -835,6 +845,40 @@ public class DevWorkflowView : ContentView
             state.Done = false;
             state.Skipped = false;
             state.Message = ex.Message;
+            BuildRunUI();
+        }
+    }
+
+    private async Task RunPasteJsonAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        if (string.IsNullOrWhiteSpace(step.OutputName))
+        {
+            state.Message = "This step needs a base output name.";
+            BuildRunUI();
+            return;
+        }
+        string? input = await ShowMultilineInputAsync(
+            "Paste JSON", state.LastInput, "Paste a JSON object or a ```json code block");
+        if (input == null) return;
+        input = input.ReplaceLineEndings("\n");
+        state.LastInput = input;
+        try
+        {
+            var values = DevWorkflowService.ParseJsonObject(
+                input, DevWorkflowService.ReadJsonFieldMappings(step.JsonMappingsJson),
+                step.OutputName);
+            foreach (var pair in values) _outputs[pair.Key] = pair.Value;
+            state.Done = true;
+            state.Skipped = false;
+            state.Message = "Saved " + string.Join(", ", values.Keys.Select(key =>
+                "{output." + key + "}")) + ".";
+            await AdvanceAsync(step);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            state.Done = false;
+            state.Message = "Invalid JSON: " + ex.Message;
             BuildRunUI();
         }
     }
@@ -2251,6 +2295,8 @@ public class DevWorkflowView : ContentView
         headerTemplate.Text = memory.HeaderTemplate;
         var headerVisibility = ThemedEntry("Show only when this state key is not empty");
         headerVisibility.Text = memory.HeaderVisibilityKey;
+        var headerFallback = ThemedEntry("Fallback header template when that key is empty");
+        headerFallback.Text = memory.HeaderFallbackTemplate;
         var save = Button("Save", ThemeKey.ButtonPrimaryBackground);
         var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
         ViewportPopupHandle? popup = null;
@@ -2260,7 +2306,8 @@ public class DevWorkflowView : ContentView
                 memory, (label.Text ?? "").ReplaceLineEndings("\n"), show.IsChecked,
                 (removeLabel.Text ?? "").ReplaceLineEndings("\n"),
                 (headerTemplate.Text ?? "").ReplaceLineEndings("\n"),
-                (headerVisibility.Text ?? "").ReplaceLineEndings("\n"));
+                (headerVisibility.Text ?? "").ReplaceLineEndings("\n"),
+                (headerFallback.Text ?? "").ReplaceLineEndings("\n"));
             popup?.Close();
             await RefreshAsync();
         };
@@ -2274,6 +2321,7 @@ public class DevWorkflowView : ContentView
                 removeLabel,
                 headerTemplate,
                 headerVisibility,
+                headerFallback,
                 new HorizontalStackLayout
                 {
                     Spacing = 6,
@@ -2943,7 +2991,8 @@ public class DevWorkflowView : ContentView
                 expandedActions.Add(new(
                     action.Operation, action.StateKey, action.StateKind, expansion.Text,
                     action.DisplayLabel, action.ShowOnHeader == true,
-                    action.HeaderTemplate, action.HeaderVisibilityKey));
+                    action.HeaderTemplate, action.HeaderVisibilityKey,
+                    action.HeaderFallbackTemplate));
             }
             await _service.SaveRunAndApplyCompletionAsync(_run, expandedActions);
             if (_selectedProject != null)
@@ -2981,7 +3030,8 @@ public class DevWorkflowView : ContentView
                     string.Join(", ", result.MissingOutputs));
             expanded.Add(new(action.Operation, action.StateKey, action.StateKind, result.Text,
                 action.DisplayLabel, action.ShowOnHeader == true,
-                action.HeaderTemplate, action.HeaderVisibilityKey));
+                action.HeaderTemplate, action.HeaderVisibilityKey,
+                action.HeaderFallbackTemplate));
         }
         return expanded;
     }

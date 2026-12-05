@@ -126,7 +126,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Review list", "Git commit & push", "Run command", "Vercel deploy", "Deploy", "Choice" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Paste JSON", "Pick items", "Review list", "Git commit & push", "Run command", "Vercel deploy", "Deploy", "Choice" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -317,6 +317,13 @@ public class DevWorkflowEditorView : ContentView
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
             }
         };
+        var jsonMappings = new Editor
+        {
+            Placeholder = "JSON field mappings (path, outputName, required, allowedValues)",
+            Text = current?.JsonMappingsJson ?? "[]",
+            MinimumHeightRequest = 110,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        };
         var pasteSections = DevWorkflowService.ReadPasteSections(current?.SectionsJson);
         var pasteSectionRows = new VerticalStackLayout { Spacing = 6 };
         var addPasteSection = Small("Add section", ThemeKey.SecondaryButtonBackground);
@@ -390,7 +397,7 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Review list" or "Vercel deploy" or "Deploy" or "Choice");
+            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Paste JSON" or "Pick items" or "Review list" or "Vercel deploy" or "Deploy" or "Choice");
             text.Placeholder = selected switch
             {
                 "Wrap & Copy" => "Step name",
@@ -405,9 +412,10 @@ public class DevWorkflowEditorView : ContentView
             parser.IsVisible = selected == "Paste & Apply";
             begin.IsVisible = end.IsVisible = parser.IsVisible && parser.SelectedIndex == 0;
             output.IsVisible = begin.IsVisible ||
-                (input.IsVisible && selected != "Review list") || selected == "Paste list";
-            output.Placeholder = selected == "Paste list"
-                ? "Output name"
+                (input.IsVisible && selected != "Review list") || selected is "Paste list" or "Paste JSON";
+            output.Placeholder = selected == "Paste JSON"
+                ? "Base output name (whole JSON becomes <name>_json)"
+                : selected == "Paste list" ? "Output name"
                 : selected == "Pick items" ? "Result output name" : "Save output as";
             pickCount.IsVisible = includedGroups.IsVisible = pickMode.IsVisible = selected == "Pick items";
             listSaveState.IsVisible = listSaveMode.IsVisible = listExcludeState.IsVisible =
@@ -427,6 +435,7 @@ public class DevWorkflowEditorView : ContentView
             reviewRules.IsVisible = reviewButtons.IsVisible = reviewPromptLabel.IsVisible =
                 reviewPromptTemplate.IsVisible = reviewPromptField.IsVisible =
                 reviewPromptValue.IsVisible = reviewPromptNegateRow.IsVisible = selected == "Review list";
+            jsonMappings.IsVisible = selected == "Paste JSON";
         }
         parser.SelectedIndexChanged += (_, _) => UpdateFields();
         string previousSelectedType = current?.StepType ?? "Manual";
@@ -444,7 +453,7 @@ public class DevWorkflowEditorView : ContentView
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
             if (selected == "Wrap & Copy" && string.IsNullOrWhiteSpace(text.Text)) return;
-            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Review list" or "Vercel deploy" or "Deploy" or "Choice") &&
+            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Paste JSON" or "Pick items" or "Review list" or "Vercel deploy" or "Deploy" or "Choice") &&
                 !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
             if (selected == "Choice")
             {
@@ -473,6 +482,15 @@ public class DevWorkflowEditorView : ContentView
                 }
                 catch (System.Text.Json.JsonException) { return; }
             }
+            if (selected == "Paste JSON")
+            {
+                try
+                {
+                    _ = System.Text.Json.JsonSerializer.Deserialize<List<DevWorkflowJsonFieldMapping>>(
+                        (jsonMappings.Text ?? "[]").ReplaceLineEndings("\n")) ?? [];
+                }
+                catch (System.Text.Json.JsonException) { return; }
+            }
             if (selected == "Check & confirm" &&
                 (string.IsNullOrWhiteSpace(Value(confirmUrl)) ||
                  string.IsNullOrWhiteSpace(Value(confirmSuccessLabel)) ||
@@ -482,6 +500,7 @@ public class DevWorkflowEditorView : ContentView
             if (parser.IsVisible && ((parser.SelectedIndex == 0 && string.IsNullOrWhiteSpace(Value(output))) ||
                 (begin.IsVisible && string.IsNullOrWhiteSpace(Value(begin))))) return;
             if (selected == "Paste list" && string.IsNullOrWhiteSpace(Value(output))) return;
+            if (selected == "Paste JSON" && string.IsNullOrWhiteSpace(Value(output))) return;
             if (selected == "Pick items" &&
                 ((string.IsNullOrWhiteSpace(Value(input)) &&
                   string.IsNullOrWhiteSpace(Value(pickSourceState))) ||
@@ -515,7 +534,7 @@ public class DevWorkflowEditorView : ContentView
             item.ApprovedNext = Value(yes); item.RejectedNext = Value(no);
             item.StepType = selected;
             item.Title = title.Text?.ReplaceLineEndings("\n").Trim() ?? "";
-            item.Text = selected is "Vercel deploy" or "Check & confirm" or "Deploy" or "Review list"
+            item.Text = selected is "Vercel deploy" or "Check & confirm" or "Deploy" or "Review list" or "Paste JSON"
                 ? ""
                 : text.Text?.ReplaceLineEndings("\n").Trim() ?? "";
             item.UseAllConstraints = selected == "Copy" && all.IsChecked;
@@ -564,6 +583,8 @@ public class DevWorkflowEditorView : ContentView
             item.ReviewPromptField = selected == "Review list" ? Value(reviewPromptField) ?? "" : "";
             item.ReviewPromptValue = selected == "Review list" ? Value(reviewPromptValue) ?? "" : "";
             item.ReviewPromptNegate = selected == "Review list" && reviewPromptNegate.IsChecked;
+            item.JsonMappingsJson = selected == "Paste JSON"
+                ? (jsonMappings.Text ?? "[]").ReplaceLineEndings("\n").Trim() : "[]";
             item.SectionsJson = selected == "Paste sections"
                 ? DevWorkflowService.WritePasteSections(pasteSections)
                 : "[]";
@@ -591,7 +612,7 @@ public class DevWorkflowEditorView : ContentView
                 pickBlockRemove, conditionKey, conditionMode, conditionReason, stepActions,
                 choicePrompt, choices, reviewRules, reviewButtons, reviewPromptLabel,
                 reviewPromptTemplate, reviewPromptField, reviewPromptValue, reviewPromptNegateRow,
-                pasteSectionSettings, parser, begin, end, output, yes, no, apply
+                jsonMappings, pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
@@ -858,7 +879,8 @@ public class DevWorkflowEditorView : ContentView
         ReviewPromptTemplate = x.ReviewPromptTemplate,
         ReviewPromptField = x.ReviewPromptField,
         ReviewPromptValue = x.ReviewPromptValue,
-        ReviewPromptNegate = x.ReviewPromptNegate
+        ReviewPromptNegate = x.ReviewPromptNegate,
+        JsonMappingsJson = x.JsonMappingsJson
     };
 
     private static DevWorkflowCompletionAction Clone(DevWorkflowCompletionAction x) => new()
@@ -874,7 +896,8 @@ public class DevWorkflowEditorView : ContentView
         DisplayLabel = x.DisplayLabel,
         ShowOnHeader = x.ShowOnHeader,
         HeaderTemplate = x.HeaderTemplate,
-        HeaderVisibilityKey = x.HeaderVisibilityKey
+        HeaderVisibilityKey = x.HeaderVisibilityKey,
+        HeaderFallbackTemplate = x.HeaderFallbackTemplate
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);

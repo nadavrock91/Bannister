@@ -117,13 +117,16 @@ public static class DevWorkflowDefaults
     private static readonly DevWorkflowStepSeed PasteCodexResultStep =
         CreatePasteCodexResultStep(9);
 
+    private static readonly DevWorkflowStepSeed LegacyGitCommitPushStep =
+        CreateLegacyGitCommitPushStep(10);
+
     private static readonly DevWorkflowStepSeed GitCommitPushStep =
         CreateGitCommitPushStep(10);
 
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteCompletionTail =
     [
         PasteCodexResultStep,
-        GitCommitPushStep,
+        LegacyGitCommitPushStep,
         GenericDeployStep,
         ExplainedDeploymentConfirmationStep
     ];
@@ -166,7 +169,7 @@ public static class DevWorkflowDefaults
     [
         .. WebsiteStepsV3,
         PasteCodexResultStep,
-        GitCommitPushStep,
+        LegacyGitCommitPushStep,
         new("deploy", new DevWorkflowStep
         {
             SortOrder = WebsiteDeployCommandStep.SortOrder,
@@ -411,6 +414,80 @@ public static class DevWorkflowDefaults
             "Command that deploys this project, run in its folder")
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowProjectMemorySeed> WebsiteProjectMemory =
+    [
+        new("task_target", "number", "Task target"),
+        new("tasks_done", "number", "Tasks done", "0", true,
+            "Tasks done: {state.tasks_done}/{state.task_target}", "task_target",
+            "Tasks done: {state.tasks_done}")
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteInvestigateStuckSteps =
+    [
+        CheckGitStep,
+        new("copy-investigation-prompt", new DevWorkflowStep
+        {
+            SortOrder = 1, StepType = "Wrap & Copy", Title = "Investigate stuck symptom",
+            Text = "Describe the recurring symptom and include any related files or code paths.",
+            WrapPrefix = WebsiteInvestigationPromptPrefix,
+            WrapSuffix = WebsiteInvestigationPromptSuffix,
+            AppendConstraints = true
+        })
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteNextTaskSteps =
+    [
+        CheckGitStep,
+        new("copy-next-task-prompt", new DevWorkflowStep
+        {
+            SortOrder = 1, StepType = "Copy", Title = "Copy next task prompt",
+            Text = WebsiteNextTaskPrompt
+        }),
+        new("paste-next-task", new DevWorkflowStep
+        {
+            SortOrder = 2, StepType = "Paste sections", Title = "Paste next task",
+            SectionsJson = NextTaskSections
+        }),
+        CreateCopyCodexPromptStep(3),
+        .. CreateWebsiteCompletionTail(4),
+        .. CreateWebsiteVerificationSteps(8, "Title: {output.arc_title}")
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStuckAnalysisSteps =
+    [
+        new("copy-stuck-analysis", new DevWorkflowStep
+        {
+            SortOrder = 0, StepType = "Copy", Title = "Copy stuck analysis",
+            Text = WebsiteStuckAnalysisPrompt
+        }),
+        new("paste-stuck-analysis", new DevWorkflowStep
+        {
+            SortOrder = 1, StepType = "Paste JSON", Title = "Paste analysis result",
+            OutputName = "stuck_analysis",
+            JsonMappingsJson = StuckAnalysisMappings,
+            CompletionActionsJson = """
+            [{"SortOrder":0,"Operation":"set","StateKey":"stuck_risk","StateKind":"text","ValueTemplate":"{output.stuck_rating}","DisplayLabel":"Stuck risk","ShowOnHeader":true,"HeaderTemplate":"Stuck risk: {state.stuck_risk}","HeaderVisibilityKey":"stuck_risk"},{"SortOrder":1,"Operation":"set","StateKey":"stuck_analysis","StateKind":"text","ValueTemplate":"{output.stuck_analysis_json}","DisplayLabel":"Stuck analysis"}]
+            """
+        })
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteUpdateSummarySteps =
+    [
+        new("copy-summary-prompt", new DevWorkflowStep
+        {
+            SortOrder = 0, StepType = "Copy", Title = "Copy update summary prompt",
+            Text = WebsiteUpdateSummaryPrompt
+        }),
+        new("paste-summary", new DevWorkflowStep
+        {
+            SortOrder = 1, StepType = "Wrap & Copy", Title = "Paste summary result",
+            Text = "Paste the complete summary.",
+            CompletionActionsJson = """
+            [{"SortOrder":0,"Operation":"set","StateKey":"project_summary","StateKind":"text","ValueTemplate":"{input}","DisplayLabel":"Project summary"},{"SortOrder":1,"Operation":"set","StateKey":"tasks_since_summary","StateKind":"number","ValueTemplate":"0","DisplayLabel":"Since summary","ShowOnHeader":true}]
+            """
+        })
+    ];
+
     private static readonly IReadOnlyList<DevWorkflowCompletionActionSeed>
         WebsiteBuilderCompletionActions = CreateWebsiteCompletionActions("{output.picked_count}");
 
@@ -483,7 +560,8 @@ public static class DevWorkflowDefaults
                     WebsiteStepsV2[5].Step,
                     WebsiteMemoryBatchPickStep,
                     "Website builder flow: random batch now uses the project backlog and blocked list.",
-                    "Website builder flow: customized random batch pick was left unchanged.")
+                    "Website builder flow: customized random batch pick was left unchanged."),
+                CommitHistoryReplacement("Website builder flow")
             ],
             CompletionActions: WebsiteBuilderCompletionActions,
             Removals:
@@ -494,11 +572,13 @@ public static class DevWorkflowDefaults
                 new("remove-first-batch-prompt-v2", "copy-picked-qa-prompt", WebsiteStepsV2[4].Step,
                     "Website builder flow: removed duplicate Copy picked QA prompt.",
                     "Website builder flow: customized Copy picked QA prompt was left unchanged.")
-            ])),
+            ],
+            ProjectMemory: WebsiteProjectMemory)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-manual-task-flow", "Website manual task",
             WebsiteWorkflowVariables,
             WebsiteManualTaskSteps,
+            Replacements: [CommitHistoryReplacement("Website manual task")],
             CompletionActions: WebsiteSingleTaskCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-add-missing-feature-flow", "Website add missing feature",
@@ -529,9 +609,23 @@ public static class DevWorkflowDefaults
                 new("copy-next-missing-task", WebsiteAddMissingFeatureStepsV1[4].Step,
                     WebsiteAddMissingFeatureStepsV3[4],
                     "Website add missing feature: progress QA is now remembered between runs.",
-                    "Website add missing feature: customized progress QA step was left unchanged.")
+                    "Website add missing feature: customized progress QA step was left unchanged."),
+                CommitHistoryReplacement("Website add missing feature")
             ],
             CompletionActions: WebsiteMissingFeatureCompletionActions)),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-investigate-stuck-flow", "Website investigate stuck symptom",
+            WebsiteWorkflowVariables, WebsiteInvestigateStuckSteps)),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-next-task-flow", "Website next task",
+            WebsiteWorkflowVariables, WebsiteNextTaskSteps,
+            CompletionActions: WebsiteSingleTaskCompletionActions)),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-stuck-analysis-flow", "Website stuck analysis",
+            WebsiteWorkflowVariables, WebsiteStuckAnalysisSteps)),
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "website-update-summary-flow", "Website update summary",
+            WebsiteWorkflowVariables, WebsiteUpdateSummarySteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",
             [
@@ -574,7 +668,7 @@ public static class DevWorkflowDefaults
             SectionsJson = CodexResultSections
         });
 
-    private static DevWorkflowStepSeed CreateGitCommitPushStep(int sortOrder) => new(
+    private static DevWorkflowStepSeed CreateLegacyGitCommitPushStep(int sortOrder) => new(
         "git-commit-push",
         new DevWorkflowStep
         {
@@ -583,6 +677,27 @@ public static class DevWorkflowDefaults
             Title = "Commit & push",
             Text = "{output.commit_message}"
         });
+
+    private static DevWorkflowStepSeed CreateGitCommitPushStep(int sortOrder) => new(
+        "git-commit-push-history-v2",
+        new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Git commit & push",
+            Title = "Commit & push",
+            Text = "{output.commit_message}",
+            CompletionActionsJson = """
+            [{"Operation":"append log","StateKey":"commit_history","StateKind":"log","ValueTemplate":"{output.commit_message}","DisplayLabel":"Commit history"}]
+            """
+        });
+
+    private static DevWorkflowSeedReplacement CommitHistoryReplacement(string workflowName) =>
+        new(
+            "git-commit-push",
+            CreateLegacyGitCommitPushStep(0).Step,
+            CreateGitCommitPushStep(0),
+            $"{workflowName}: Commit & push now records commit history.",
+            $"{workflowName}: customized Commit & push was left unchanged.");
 
     private static DevWorkflowStepSeed CreateGenericDeployStep(int sortOrder) => new(
         "deploy-method",
@@ -777,6 +892,149 @@ public static class DevWorkflowDefaults
 
     private const string CodexResultSections =
         "[{\"Label\":\"COMMIT MESSAGE\",\"OutputName\":\"commit_message\",\"Required\":true}]";
+
+    private const string NextTaskSections =
+        "[{\"Label\":\"NEXT TASK\",\"OutputName\":\"arc_title\",\"Required\":true}," +
+        "{\"Label\":\"CODEX PROMPT\",\"OutputName\":\"codex_prompt\",\"Required\":true}]";
+
+    private const string StuckAnalysisMappings =
+        "[{\"Path\":\"Rating\",\"OutputName\":\"stuck_rating\",\"Required\":true," +
+        "\"AllowedValues\":\"LOW,MEDIUM,HIGH\"}," +
+        "{\"Path\":\"Summary\",\"OutputName\":\"stuck_summary\",\"Required\":false}," +
+        "{\"Path\":\"Patterns\",\"OutputName\":\"stuck_patterns\",\"Required\":false}]";
+
+    private const string WebsiteInvestigationPromptPrefix = """
+    INVESTIGATION TASK — no code changes, no builds, no git. Read-only.
+
+    Report findings under a REPORT heading. Read the codebase carefully. Do not attempt to fix anything in this pass.
+
+    The following symptom has recurred multiple times across previous fix attempts. The input also includes any related files or code paths the user has surfaced:
+
+    """;
+
+    private const string WebsiteInvestigationPromptSuffix = """
+    Your task:
+
+    1. Locate the code paths involved in this symptom. Report file paths, class names, method names, and quote the current implementation.
+
+    2. Read prior fix attempts (recent commits or code comments referencing the symptom) and report what was previously tried. This is critical — if the same fix keeps being re-attempted, that pattern is itself evidence of a wrong root-cause hypothesis.
+
+    3. Trace the actual data flow: what does the code EXPECT to happen, what could ACTUALLY happen at each step, and where does the assumption break down. Consider:
+       - API endpoint responses may differ from documentation.
+       - Rate limits, timeouts, or empty responses.
+       - Race conditions on client-side hydration.
+       - Cached stale data.
+       - Silent try/catch swallowing errors.
+       - Type coercion issues.
+       - Off-by-one on pagination or timestamps.
+
+    4. Propose a ROOT-CAUSE hypothesis, not a symptom-level patch. Explain what is fundamentally wrong. If multiple hypotheses fit the evidence, list them ranked by likelihood.
+
+    5. Propose a structural fix. Describe what to change and why. Do NOT write the code — this is a diagnosis, not a fix. The user will submit a follow-up fix task based on your findings.
+
+    6. If the true root cause is undiagnosable without more evidence, list what evidence would clarify it (specific log lines to add, specific test cases to run, specific API responses to capture).
+
+    Report format: numbered sections matching the questions above. Quote code where relevant. At the end, one short paragraph with your best-guess root cause and the single most important next diagnostic or fix step.
+
+    Do not modify any files. Do not run builds. Do not run git.
+    """;
+
+    private const string WebsiteNextTaskPrompt = """
+    You are helping me build a website step by step using Codex CLI. Suggest the next concrete development task.
+
+    PROJECT: {project.name}
+    PROGRESS: {state.tasks_done} of {state.task_target} tasks completed
+
+    VISION:
+    {project.context}
+
+    CURRENT STATE (latest Codex-generated summary):
+    {state.project_summary}
+
+    COMPLETED TASKS SO FAR (most recent first):
+    {state.completed_tasks:5}
+
+    LATEST QA REPORT:
+    Captured at: {state.qa_backlog_captured_at}
+    {state.qa_backlog}
+
+    Weight the QA findings heavily when choosing the next task. Prioritize BROKEN items above MISSING items, MISSING items above ROUGH items, and ROUGH items above net new ideas.
+
+    YOUR JOB:
+    Pick ONE concrete next task that advances this project. Be specific: which file or feature, what to add, why this step matters. Then write a ready-to-paste Codex prompt for the task. Respond in this exact format:
+
+    NEXT TASK:
+    (brief 1-2 sentence description of what to build and why)
+
+    CODEX PROMPT:
+    (the full prompt to paste into Codex CLI - clear, self-contained, specific about what files/components to edit)
+
+    IMPORTANT FORMATTING:
+    - Output the entire response as plain text. NO markdown code fences (no triple-backticks, no backticks anywhere). NO markdown bold or italics. Just plain text with the section headers NEXT TASK: and CODEX PROMPT:.
+    - Do this so the user can copy your entire response in one block and paste it into Bannister, which will parse out the CODEX PROMPT portion for them.
+    - NEXT TASK should be ONE LINE (max 100 chars) - this becomes the task title.
+    - CODEX PROMPT should be a complete self-contained prompt Codex can execute directly. Write it as flowing plain text with paragraph breaks and indented sub-points if needed, but NO code fences.
+    - End your CODEX PROMPT with these exact lines (no formatting):
+      IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. Do NOT stage or commit changes. Only edit files. Bannister will run the commit and push for you after you output the commit message below.
+      At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing what you did>
+    - Output the commit message as a single unbroken paragraph with no line breaks anywhere inside the COMMIT MESSAGE: section. The parser reads only the first line after the marker.
+    - This lets the automation extract the commit message after Codex finishes.
+
+    That's it. No other commentary.
+
+    {project.constraints}
+    """;
+
+    private const string WebsiteStuckAnalysisPrompt = """
+    You are analyzing a software development workflow for signs of being stuck.
+    Below is an interleaved timeline of TASK completions (website building QA tasks) and COMMIT statements (actual code changes to the Website Builder page itself — the orchestration tool).
+
+    CRITICAL: A COMMIT entry means the development tooling itself was changed. When you see a COMMIT, the workflow may have been unblocked or restructured. Do NOT treat tasks before and after a tooling COMMIT as part of the same stuck pattern. Evaluate each segment between COMMITs independently.
+
+    PROJECT: {project.name}
+    PROGRESS: {state.tasks_done} of {state.task_target} tasks completed
+
+    VISION:
+    {project.context}
+
+    TIMELINE (newest first):
+    ─────────────────────────────────────────
+    {logs:completed_tasks,commit_history}
+    ─────────────────────────────────────────
+
+    ANALYSIS REQUEST:
+    1. Identify any repeated patterns suggesting the workflow is stuck (same items appearing across multiple tasks, recurring failures, circular fixes).
+    2. For each stuck pattern found, note whether a COMMIT entry after it may have resolved it.
+    3. Rate current stuck risk: LOW / MEDIUM / HIGH with explanation.
+    4. If stuck, suggest what category of change (tooling commit vs QA task vs architecture) is most likely to unblock progress.
+
+    RESPONSE FORMAT:
+    After your analysis, output a JSON block wrapped in ```json fences with EXACTLY this shape:
+    ```json
+    {
+      "Rating": "LOW|MEDIUM|HIGH",
+      "Summary": "One or two sentence summary of current workflow health.",
+      "Patterns": [
+        { "Name": "Short pattern name", "Status": "ACTIVE|RESOLVED|EMERGING", "Detail": "Brief explanation" }
+      ]
+    }
+    ```
+    """;
+
+    private const string WebsiteUpdateSummaryPrompt = """
+    You are reviewing a website-in-progress to produce a summary that will give context to a fresh LLM chat session later.
+
+    Read through the project files in this folder and produce a concise summary covering:
+
+    1. WHAT THE SITE IS: one-paragraph description of the project's purpose and target audience based on the code.
+    2. CURRENT STATE: what pages, components, and features exist right now.
+    3. TECH STACK: framework, key dependencies, styling approach.
+    4. STRUCTURE: notable folder organization decisions.
+    5. RECENT WORK: from git log if available, what's been changed recently.
+    6. WHAT'S MISSING: obvious gaps or unfinished pieces.
+
+    Keep the summary to 200-400 words total. Use plain text with clear section headers. Output ONLY the summary text - no preamble, no follow-up offers, just the summary I can copy into a separate tool.
+    """;
 
     private const string WebsiteManualTaskPrefix = """
     You are generating a single Codex-ready task for a website project.
