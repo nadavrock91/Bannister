@@ -9,9 +9,6 @@ namespace Bannister.Views;
 
 public class WebsiteBuilderPage : Bannister.Views.ModeThemedPage
 {
-    private const string DefaultPromptConstraints =
-        "Never writes a fix prompt before an inspection. If the root cause isn't confirmed from actual code or a live API response, the only valid output is a READ-ONLY diagnostic prompt. A fix prompt without a preceding diagnostic is a guess, and guesses ship wrong commits.";
-
     private const string IdeasPrompt = @"I'm looking for 100 website ideas to build for the purpose of making money online.
 
 Generate the ideas based on what you know about me from public information and context: I'm Nadav, an independent content creator and software developer. I make AI-generated short films and philosophical video essays — typically 3-minute shorts and 8-minute vlog essays — with a painterly storybook aesthetic and themes around philosophy, AI, consciousness, fear, discipline, and human potential. On the software side I build Bannister, a gamified productivity app using .NET MAUI 8 and C# with SQLite, plus a few side projects involving image processing pipelines, Etsy publishing workflows, and AI image management tools. I have a daily creative discipline of producing one story or video per day. I'm comfortable with C#, .NET, basic web stack, and AI tooling.
@@ -46,8 +43,6 @@ Constraints for the domain suggestions:
 
 Output as a plain numbered list 1 to 20, one domain per line, with the TLD included on each line. No commentary, no explanation, no preamble. Just the numbered list of domain names.";
 
-    private const string UpdateSummaryPrompt = "You are reviewing a website-in-progress to produce a summary that will give context to a fresh LLM chat session later.\n\nRead through the project files in this folder and produce a concise summary covering:\n\n1. WHAT THE SITE IS: one-paragraph description of the project's purpose and target audience based on the code.\n2. CURRENT STATE: what pages, components, and features exist right now.\n3. TECH STACK: framework, key dependencies, styling approach.\n4. STRUCTURE: notable folder organization decisions.\n5. RECENT WORK: from git log if available, what's been changed recently.\n6. WHAT'S MISSING: obvious gaps or unfinished pieces.\n\nKeep the summary to 200-400 words total. Use plain text with clear section headers. Output ONLY the summary text - no preamble, no follow-up offers, just the summary I can copy into a separate tool.";
-
     private const string VisionRefinementPromptTemplate = "I'm building a website called {0}. Below is my raw description of what I want this site to be, written informally in my own words. Please rewrite this as a clear concise vision statement suitable for handing to other LLMs as context for development tasks. Keep the spirit of what I said but make it well-structured, complete, and actionable. Cover: target audience, core purpose, key features the site should have, the tone/feel, and what makes it different from alternatives. Output ONLY the rewritten vision text - no preamble, no follow-up offers.\n\nMY RAW DESCRIPTION:\n{1}";
 
     private readonly AuthService _auth;
@@ -70,24 +65,13 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     private int _embeddedDevWorkflowActivation;
     private readonly Label _projectTitleHeaderLabel;
     private readonly Label _projectIdeaReferenceLabel;
-    private readonly Label _visionStatusLabel;
+    private readonly Label _visionLinkMessageLabel;
     private readonly Label _visionPreviewLabel;
     private readonly Button _editVisionRawButton;
     private readonly Button _copyVisionRefinementPromptButton;
     private readonly Button _pasteVisionRefinedButton;
-    private readonly Label _summaryPreviewLabel;
-    private readonly Button _copySummaryPromptButton;
-    private readonly Button _pasteSummaryResultButton;
     private readonly Label _codebasePathLabel;
     private readonly Button _editCodebasePathButton;
-    private readonly Label _siteUrlLabel;
-    private readonly Button _editSiteUrlButton;
-    private readonly Label _deployDashboardLabel;
-    private readonly Button _editDeployDashboardButton;
-    private readonly Label _deployCommandLabel;
-    private readonly Button _editDeployCommandButton;
-    private readonly Label _promptConstraintsLabel;
-    private readonly Button _editPromptConstraintsButton;
     private readonly Button _copyCodexCommandButton;
     private readonly Button _openTerminalButton;
     private readonly Button _deleteProjectButton;
@@ -96,6 +80,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     private List<WebsiteProject> _projectsCache = new();
     private int _currentIdeaId;
     private int _currentProjectId;
+    private DevWorkflowProject? _linkedDevWorkflowProject;
     private bool _isRefreshingPickers;
 
     public WebsiteBuilderPage(AuthService auth, WebsiteProjectService projectService,
@@ -201,10 +186,12 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2);
 
-        _visionStatusLabel = (new Label
+        _visionLinkMessageLabel = (new Label
         {
+            Text = "This website isn't linked to a Dev Workflow project yet. Set the code folder to the project's folder.",
             FontSize = 12,
-            FontAttributes = FontAttributes.Italic
+            FontAttributes = FontAttributes.Italic,
+            LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3);
 
         _visionPreviewLabel = (new Label
@@ -251,7 +238,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
                     FontSize = 14,
                     FontAttributes = FontAttributes.Bold
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                _visionStatusLabel,
+                _visionLinkMessageLabel,
                 _visionPreviewLabel,
                 _editVisionRawButton,
                 _copyVisionRefinementPromptButton,
@@ -275,101 +262,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
         _editCodebasePathButton.Clicked += async (_, _) => await EditCodebasePathAsync();
 
-        _siteUrlLabel = (new Label
-        {
-            Text = "Site URL: (none)",
-            FontSize = 12,
-            LineBreakMode = LineBreakMode.TailTruncation
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3);
-
-        _editSiteUrlButton = (new Button
-        {
-            Text = "Set Site URL",
-            CornerRadius = 8,
-            HeightRequest = 32,
-            FontSize = 12,
-            Padding = new Thickness(10, 0)
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.InfoBackground).ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
-        _editSiteUrlButton.Clicked += async (_, _) => await EditSiteUrlAsync();
-
-        _deployDashboardLabel = (new Label
-        {
-            Text = "Deploy dashboard: (none)",
-            FontSize = 12,
-            LineBreakMode = LineBreakMode.TailTruncation
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3);
-
-        _editDeployDashboardButton = (new Button
-        {
-            Text = "Set Deploy Dashboard URL",
-            CornerRadius = 8,
-            HeightRequest = 32,
-            FontSize = 12,
-            Padding = new Thickness(10, 0)
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.InfoBackground).ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
-        _editDeployDashboardButton.Clicked += async (_, _) => await EditDeployDashboardAsync();
-
-        _deployCommandLabel = (new Label
-        {
-            Text = "Deploy command: (none)",
-            FontSize = 12,
-            LineBreakMode = LineBreakMode.TailTruncation
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3);
-
-        _editDeployCommandButton = (new Button
-        {
-            Text = "Set Deploy Command",
-            CornerRadius = 8,
-            HeightRequest = 32,
-            FontSize = 12,
-            Padding = new Thickness(10, 0)
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.InfoBackground).ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
-        _editDeployCommandButton.Clicked += async (_, _) => await EditDeployCommandAsync();
-
-        _promptConstraintsLabel = (new Label
-        {
-            Text = "Prompt constraints: (none)",
-            FontSize = 12,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3);
-
-        _editPromptConstraintsButton = (new Button
-        {
-            Text = "Edit Prompt Constraints",
-            CornerRadius = 8,
-            HeightRequest = 32,
-            FontSize = 12,
-            Padding = new Thickness(10, 0)
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.WarningBackground).ThemeColor(Button.TextColorProperty, ThemeKey.WarningText);
-        _editPromptConstraintsButton.Clicked += async (_, _) => await EditPromptConstraintsAsync();
-
-        var restoreDefaultConstraintsButton = (new Button
-        {
-            Text = "Restore Default Constraints",
-            CornerRadius = 8,
-            HeightRequest = 32,
-            FontSize = 12,
-            Padding = new Thickness(10, 0)
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.WarningBackground).ThemeColor(Button.TextColorProperty, ThemeKey.WarningText);
-        restoreDefaultConstraintsButton.Clicked += async (_, _) =>
-        {
-            var project = await GetCurrentProjectOrAlertAsync();
-            if (project == null) return;
-
-            bool confirmed = await DisplayAlert(
-                "Restore Default Constraints",
-                "This will append the default constraints to your existing ones. Continue?",
-                "Continue",
-                "Cancel");
-            if (!confirmed) return;
-
-            project.PromptConstraints = string.IsNullOrWhiteSpace(project.PromptConstraints)
-                ? DefaultPromptConstraints
-                : $"{project.PromptConstraints.TrimEnd()}\n{DefaultPromptConstraints}";
-            await _projectService.SaveAsync(project);
-            UpdatePromptConstraintsDisplay(project);
-        };
-
         _copyCodexCommandButton = (new Button
         {
             Text = "Copy CD + Codex Command",
@@ -387,48 +279,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
         _openTerminalButton.Clicked += async (_, _) => await OpenTerminalAsync();
 
-        _summaryPreviewLabel = (new Label
-        {
-            FontSize = 13,
-            MaxLines = 3,
-            LineBreakMode = LineBreakMode.TailTruncation,
-            IsVisible = false
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
-
-        _copySummaryPromptButton = (new Button
-        {
-            Text = "Copy Update Summary Prompt",
-            CornerRadius = 8,
-            HeightRequest = 42
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.InfoBackground).ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
-        _copySummaryPromptButton.Clicked += async (_, _) => await CopyUpdateSummaryPromptAsync();
-
-        _pasteSummaryResultButton = (new Button
-        {
-            Text = "Paste Summary Result",
-            CornerRadius = 8,
-            HeightRequest = 42,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Button.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        _pasteSummaryResultButton.Clicked += async (_, _) => await PasteSummaryResultAsync();
-
-        var projectSummarySection = new VerticalStackLayout
-        {
-            Spacing = 8,
-            Children =
-            {
-                (new Label
-                {
-                    Text = "Project Summary",
-                    FontSize = 14,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                _summaryPreviewLabel,
-                _copySummaryPromptButton,
-                _pasteSummaryResultButton
-            }
-        };
-
         var projectFilesSection = new VerticalStackLayout
         {
             Spacing = 8,
@@ -443,16 +293,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
                 _codebasePathLabel,
                 _editCodebasePathButton,
                 _copyCodexCommandButton,
-                _openTerminalButton,
-                _siteUrlLabel,
-                _editSiteUrlButton,
-                _deployDashboardLabel,
-                _editDeployDashboardButton,
-                _deployCommandLabel,
-                _editDeployCommandButton,
-                _promptConstraintsLabel,
-                _editPromptConstraintsButton,
-                restoreDefaultConstraintsButton
+                _openTerminalButton
             }
         };
 
@@ -517,7 +358,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
                 _projectIdeaReferenceLabel,
                 embeddedDevWorkflowSection,
                 visionSection,
-                projectSummarySection,
                 projectFilesSection,
                 _deleteProjectButton
             }
@@ -590,7 +430,9 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         return grid;
     }
 
-    private async Task ActivateEmbeddedDevWorkflowAsync(WebsiteProject websiteProject)
+    private async Task ActivateEmbeddedDevWorkflowAsync(
+        WebsiteProject websiteProject,
+        DevWorkflowProject? linkedProject)
     {
         int activation = ++_embeddedDevWorkflowActivation;
         var previous = _embeddedDevWorkflowView?.CurrentSelection;
@@ -599,20 +441,8 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         int? initialProjectId = previous?.ProjectId ??
             await _devWorkflowService.GetLastUsedProjectIdAsync();
 
-        if (!string.IsNullOrWhiteSpace(websiteProject.CodebasePath))
-        {
-            string websiteFolder = NormalizeFolderForMatch(websiteProject.CodebasePath);
-            foreach (var project in await _devWorkflowService.GetProjectsAsync(_auth.CurrentUsername))
-            {
-                string devFolder = await _devWorkflowService.GetProjectFolderAsync(project.Id);
-                if (string.Equals(websiteFolder, NormalizeFolderForMatch(devFolder),
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    initialProjectId = project.Id;
-                    break;
-                }
-            }
-        }
+        if (linkedProject != null)
+            initialProjectId = linkedProject.Id;
 
         if (activation != _embeddedDevWorkflowActivation || websiteProject.Id != _currentProjectId) return;
         var view = new DevWorkflowView(
@@ -626,6 +456,55 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         if (activation != _embeddedDevWorkflowActivation || websiteProject.Id != _currentProjectId) return;
         _embeddedDevWorkflowView = view;
         _embeddedDevWorkflowHost.Content = view;
+    }
+
+    private async Task<DevWorkflowProject?> FindLinkedDevWorkflowProjectAsync(
+        WebsiteProject websiteProject)
+    {
+        if (string.IsNullOrWhiteSpace(websiteProject.CodebasePath))
+            return null;
+
+        string websiteFolder = NormalizeFolderForMatch(websiteProject.CodebasePath);
+        foreach (var project in await _devWorkflowService.GetProjectsAsync(_auth.CurrentUsername))
+        {
+            string devFolder = await _devWorkflowService.GetProjectFolderAsync(project.Id);
+            if (string.Equals(websiteFolder, NormalizeFolderForMatch(devFolder),
+                    StringComparison.OrdinalIgnoreCase))
+                return project;
+        }
+
+        return null;
+    }
+
+    private static string GetVisionMigrationKey(
+        WebsiteProject websiteProject,
+        DevWorkflowProject devProject) =>
+        $"website_builder_vision_context_migrated_{websiteProject.Id}_{devProject.Id}";
+
+    private async Task MigrateVisionToProjectContextOnceAsync(
+        WebsiteProject websiteProject,
+        DevWorkflowProject? devProject)
+    {
+        if (devProject == null)
+            return;
+
+        string migrationKey = GetVisionMigrationKey(websiteProject, devProject);
+        if (Preferences.Default.Get(migrationKey, false))
+            return;
+
+        string legacyVision = !string.IsNullOrWhiteSpace(websiteProject.VisionRefined)
+            ? websiteProject.VisionRefined
+            : websiteProject.VisionRaw;
+        if (string.IsNullOrWhiteSpace(legacyVision))
+            return;
+
+        if (string.IsNullOrWhiteSpace(devProject.ProjectContext))
+        {
+            devProject.ProjectContext = legacyVision.ReplaceLineEndings("\n").Trim();
+            await _devWorkflowService.SaveProjectAsync(devProject);
+        }
+
+        Preferences.Default.Set(migrationKey, true);
     }
 
     private static string NormalizeFolderForMatch(string? folder)
@@ -872,6 +751,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     {
         _currentIdeaId = idea.Id;
         _currentProjectId = 0;
+        _linkedDevWorkflowProject = null;
         _ideaTitleEntry.Text = idea.Title;
         _ideaEditor.Text = idea.IdeaText;
         _purchasedDomainEntry.Text = "";
@@ -884,6 +764,8 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     {
         _currentProjectId = project.Id;
         _currentIdeaId = 0;
+        _linkedDevWorkflowProject = await FindLinkedDevWorkflowProjectAsync(project);
+        await MigrateVisionToProjectContextOnceAsync(project, _linkedDevWorkflowProject);
         UpdateProjectDisplay(project);
         _ideaTitleEntry.Text = "";
         _ideaEditor.Text = "";
@@ -891,7 +773,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         _ideaPicker.SelectedIndex = -1;
         _ = SaveLastSelectedProjectIdAsync(project.Id);
         RefreshStateVisibility();
-        await ActivateEmbeddedDevWorkflowAsync(project);
+        await ActivateEmbeddedDevWorkflowAsync(project, _linkedDevWorkflowProject);
     }
 
     private async Task SaveIdeaAsync()
@@ -1029,8 +911,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         {
             Username = _auth.CurrentUsername,
             Title = domain,
-            IdeaText = $"{ideaTitle}\n\n{ideaText}".Trim(),
-            PromptConstraints = DefaultPromptConstraints
+            IdeaText = $"{ideaTitle}\n\n{ideaText}".Trim()
         };
 
         await _projectService.SaveAsync(project);
@@ -1048,6 +929,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         await ClearLastSelectedProjectIdAsync();
         _currentIdeaId = 0;
         _currentProjectId = 0;
+        _linkedDevWorkflowProject = null;
         _ideaTitleEntry.Text = "";
         _ideaEditor.Text = "";
         _projectTitleHeaderLabel.Text = "";
@@ -1061,6 +943,7 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     {
         await ClearLastSelectedProjectIdAsync();
         _currentProjectId = 0;
+        _linkedDevWorkflowProject = null;
         _projectTitleHeaderLabel.Text = "";
         _projectIdeaReferenceLabel.Text = "";
         _projectPicker.SelectedIndex = -1;
@@ -1072,35 +955,20 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
     {
         _projectTitleHeaderLabel.Text = project.Title;
         _projectIdeaReferenceLabel.Text = project.IdeaText;
-        UpdateVisionDisplay(project);
-        UpdateProjectSummaryDisplay(project);
+        UpdateVisionDisplay();
         UpdateCodebasePathDisplay(project);
-        UpdateSiteUrlDisplay(project);
-        UpdateDeployDashboardDisplay(project);
-        UpdateDeployCommandDisplay(project);
-        UpdatePromptConstraintsDisplay(project);
     }
 
-    private void UpdateVisionDisplay(WebsiteProject project)
+    private void UpdateVisionDisplay()
     {
-        var hasRaw = !string.IsNullOrWhiteSpace(project.VisionRaw);
-        var hasRefined = !string.IsNullOrWhiteSpace(project.VisionRefined);
-
-        _visionStatusLabel.Text = hasRefined
-            ? "Refined vision set"
-            : hasRaw
-                ? "Raw vision set - not yet refined"
-                : "No vision set yet";
-
-        var preview = hasRefined ? project.VisionRefined : hasRaw ? project.VisionRaw : "";
-        _visionPreviewLabel.Text = preview;
-        _visionPreviewLabel.IsVisible = !string.IsNullOrWhiteSpace(preview);
-    }
-
-    private void UpdateProjectSummaryDisplay(WebsiteProject project)
-    {
-        _summaryPreviewLabel.Text = project.ProjectSummary;
-        _summaryPreviewLabel.IsVisible = !string.IsNullOrWhiteSpace(project.ProjectSummary);
+        bool isLinked = _linkedDevWorkflowProject != null;
+        string context = _linkedDevWorkflowProject?.ProjectContext ?? "";
+        _visionLinkMessageLabel.IsVisible = !isLinked;
+        _visionPreviewLabel.Text = context;
+        _visionPreviewLabel.IsVisible = isLinked && !string.IsNullOrWhiteSpace(context);
+        _editVisionRawButton.IsEnabled = isLinked;
+        _copyVisionRefinementPromptButton.IsEnabled = isLinked;
+        _pasteVisionRefinedButton.IsEnabled = isLinked;
     }
 
     private void UpdateCodebasePathDisplay(WebsiteProject project)
@@ -1113,39 +981,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         var isWindows = IsWindows();
         _copyCodexCommandButton.IsVisible = isWindows;
         _openTerminalButton.IsVisible = isWindows;
-    }
-
-    private void UpdateDeployCommandDisplay(WebsiteProject project)
-    {
-        _deployCommandLabel.Text = string.IsNullOrWhiteSpace(project.DeployCommand)
-            ? "Deploy command: (none)"
-            : $"Deploy command: {project.DeployCommand}";
-        _editDeployCommandButton.Text = string.IsNullOrWhiteSpace(project.DeployCommand)
-            ? "Set Deploy Command"
-            : "Edit Deploy Command";
-    }
-
-    private void UpdateSiteUrlDisplay(WebsiteProject project)
-    {
-        _siteUrlLabel.Text = string.IsNullOrWhiteSpace(project.SiteUrl)
-            ? "Site URL: (none)"
-            : $"Site URL: {project.SiteUrl}";
-    }
-
-    private void UpdateDeployDashboardDisplay(WebsiteProject project)
-    {
-        _deployDashboardLabel.Text = string.IsNullOrWhiteSpace(project.DeploymentUrl)
-            ? "Deploy dashboard: (none)"
-            : $"Deploy dashboard: {project.DeploymentUrl}";
-    }
-
-    private void UpdatePromptConstraintsDisplay(WebsiteProject project)
-    {
-        var lines = (project.PromptConstraints ?? "")
-            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        _promptConstraintsLabel.Text = lines.Length == 0
-            ? "Prompt constraints: (none)"
-            : $"Prompt constraints: {lines.Length} rule(s)";
     }
 
     private static bool IsWindows()
@@ -1165,9 +1000,12 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
             return;
         }
 
+        _linkedDevWorkflowProject = await FindLinkedDevWorkflowProjectAsync(project);
+        await MigrateVisionToProjectContextOnceAsync(project, _linkedDevWorkflowProject);
         UpdateProjectDisplay(project);
         await RefreshPickersAsync(selectProjectId: project.Id);
         RefreshStateVisibility();
+        await ActivateEmbeddedDevWorkflowAsync(project, _linkedDevWorkflowProject);
     }
 
     private async Task<WebsiteProject?> GetCurrentProjectOrAlertAsync()
@@ -1184,65 +1022,29 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         return null;
     }
 
-    private async Task CopyUpdateSummaryPromptAsync()
-    {
-        await Clipboard.SetTextAsync(UpdateSummaryPrompt);
-        await DisplayAlert(
-            "Prompt copied",
-            "Prompt copied. Paste into Codex CLI in your project folder. Codex will read the project files and output a summary. Then tap Paste Summary Result here and paste the response.",
-            "OK");
-    }
-
-    private async Task PasteSummaryResultAsync()
-    {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null)
-            return;
-
-        var result = await ShowMultilineEditorAsync(
-            "Edit Project Summary",
-            "Paste the summary Codex returned below. Multi-line content is preserved.",
-            project.ProjectSummary,
-            "Paste the full summary text here...");
-
-        if (result == null)
-            return;
-
-        try
-        {
-            if (await _projectService.SetProjectSummaryAsync(project.Id, result))
-                await RefreshCurrentProjectAsync();
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
-    }
-
     private async Task EditVisionRawAsync()
     {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null)
+        var websiteProject = await GetCurrentProjectOrAlertAsync();
+        if (websiteProject == null)
+            return;
+
+        _linkedDevWorkflowProject = await FindLinkedDevWorkflowProjectAsync(websiteProject);
+        UpdateVisionDisplay();
+        if (_linkedDevWorkflowProject == null)
             return;
 
         var result = await ShowMultilineEditorAsync(
             "Edit Vision (Your Words)",
             "Describe what you want this website to be, in your own words. Don't worry about polish - this is your raw vision.",
-            project.VisionRaw,
+            _linkedDevWorkflowProject.ProjectContext,
             "Type your raw vision here...");
 
         if (result == null)
             return;
 
-        try
-        {
-            if (await _projectService.SetVisionRawAsync(project.Id, result))
-                await RefreshCurrentProjectAsync();
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
+        _linkedDevWorkflowProject.ProjectContext = result.ReplaceLineEndings("\n").Trim();
+        await _devWorkflowService.SaveProjectAsync(_linkedDevWorkflowProject);
+        UpdateVisionDisplay();
     }
 
     private async Task CopyVisionRefinementPromptAsync()
@@ -1251,16 +1053,24 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
         if (project == null)
             return;
 
-        if (string.IsNullOrWhiteSpace(project.VisionRaw))
+        _linkedDevWorkflowProject = await FindLinkedDevWorkflowProjectAsync(project);
+        UpdateVisionDisplay();
+        if (_linkedDevWorkflowProject == null)
+            return;
+
+        if (string.IsNullOrWhiteSpace(_linkedDevWorkflowProject.ProjectContext))
         {
             await DisplayAlert(
-                "Raw vision missing",
-                "Write your raw vision first via Edit Vision (Your Words).",
+                "Vision missing",
+                "Write your vision first via Edit Vision (Your Words).",
                 "OK");
             return;
         }
 
-        var prompt = string.Format(VisionRefinementPromptTemplate, project.Title, project.VisionRaw);
+        var prompt = string.Format(
+            VisionRefinementPromptTemplate,
+            project.Title,
+            _linkedDevWorkflowProject.ProjectContext);
         await Clipboard.SetTextAsync(prompt);
         await DisplayAlert(
             "Prompt copied",
@@ -1270,28 +1080,27 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
 
     private async Task PasteVisionRefinedAsync()
     {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null)
+        var websiteProject = await GetCurrentProjectOrAlertAsync();
+        if (websiteProject == null)
+            return;
+
+        _linkedDevWorkflowProject = await FindLinkedDevWorkflowProjectAsync(websiteProject);
+        UpdateVisionDisplay();
+        if (_linkedDevWorkflowProject == null)
             return;
 
         var result = await ShowMultilineEditorAsync(
             "Paste Refined Vision",
             "Paste the refined vision the LLM returned.",
-            project.VisionRefined,
+            _linkedDevWorkflowProject.ProjectContext,
             "Paste refined vision text here...");
 
         if (result == null)
             return;
 
-        try
-        {
-            if (await _projectService.SetVisionRefinedAsync(project.Id, result))
-                await RefreshCurrentProjectAsync();
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
+        _linkedDevWorkflowProject.ProjectContext = result.ReplaceLineEndings("\n").Trim();
+        await _devWorkflowService.SaveProjectAsync(_linkedDevWorkflowProject);
+        UpdateVisionDisplay();
     }
 
     private async Task<string?> ShowMultilineEditorAsync(
@@ -1332,120 +1141,6 @@ Output as a plain numbered list 1 to 20, one domain per line, with the TLD inclu
             "Command copied",
             $"Command copied: {command}. Paste into a Command Prompt to navigate to your project folder and start Codex.",
             "OK");
-    }
-
-    private async Task EditPromptConstraintsAsync()
-    {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null) return;
-
-        var result = await ShowMultilineEditorAsync(
-            "Prompt Constraints",
-            "One constraint per line. These are appended to EVERY outgoing LLM prompt for this project.\n\nExample:\nNEVER use Vercel cron schedules — Hobby plan silently rejects deploys with sub-daily cron intervals.\nNEVER add new npm dependencies without explicit instruction.",
-            project.PromptConstraints,
-            "Add constraints here, one per line...");
-
-        if (result == null) return;
-
-        try
-        {
-            project.PromptConstraints = result.Trim();
-            await _projectService.SaveAsync(project);
-            UpdatePromptConstraintsDisplay(project);
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
-    }
-
-    private async Task EditSiteUrlAsync()
-    {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null) return;
-
-        var current = string.IsNullOrWhiteSpace(project.SiteUrl) ? "" : project.SiteUrl;
-
-        var result = await DisplayPromptAsync(
-            "Site URL",
-            "The live production URL for this site.\nUsed in QA prompts to tell the QA agent what to test.\n\nExample: https://www.nftprowl.com",
-            "Save",
-            "Cancel",
-            initialValue: current,
-            maxLength: 500);
-
-        if (result == null) return;
-
-        try
-        {
-            project.SiteUrl = result.Trim();
-            await _projectService.SaveAsync(project);
-            UpdateSiteUrlDisplay(project);
-            UpdateDeployDashboardDisplay(project);
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
-    }
-
-    private async Task EditDeployDashboardAsync()
-    {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null) return;
-
-        var current = string.IsNullOrWhiteSpace(project.DeploymentUrl) ? "" : project.DeploymentUrl;
-
-        var result = await DisplayPromptAsync(
-            "Deployment Dashboard URL",
-            "The hosting dashboard where you verify deployments happened.\n\nExample: https://vercel.com/nadavrock/~/deployments",
-            "Save",
-            "Cancel",
-            initialValue: current,
-            maxLength: 500);
-
-        if (result == null) return;
-
-        try
-        {
-            await _projectService.SetDeploymentUrlAsync(project.Id, result.Trim());
-            await RefreshCurrentProjectAsync();
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
-    }
-
-    private async Task EditDeployCommandAsync()
-    {
-        var project = await GetCurrentProjectOrAlertAsync();
-        if (project == null) return;
-
-        var current = string.IsNullOrWhiteSpace(project.DeployCommand) ? "" : project.DeployCommand;
-
-        var result = await DisplayPromptAsync(
-            "Deploy Command",
-            "Command to run after git push (from the project's codebase path).\n\nLeave empty to skip deploy.\n\nExample: vercel --prod",
-            "Save",
-            "Cancel",
-            initialValue: current,
-            maxLength: 500);
-
-        if (result == null) return;
-
-        try
-        {
-            project.DeployCommand = result.Trim();
-            await _projectService.SaveAsync(project);
-            UpdateSiteUrlDisplay(project);
-            UpdateDeployDashboardDisplay(project);
-            UpdateDeployCommandDisplay(project);
-        }
-        catch (ReadOnlyDatabaseException)
-        {
-            await ShowReadOnlyAlertAsync();
-        }
     }
 
     private async Task EditCodebasePathAsync()
