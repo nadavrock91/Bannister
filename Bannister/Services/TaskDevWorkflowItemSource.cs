@@ -83,6 +83,47 @@ public static class TaskDevWorkflowItemSource
                         "The created item belongs to a different user.");
                 await sequences.AddCandidateAsync(groupId, task.Id);
                 return ToItem(task, group.Name, 0, "candidate");
+            },
+            async (context, scopeKey, fields) =>
+            {
+                int groupId = ParseId(scopeKey, "sequence group");
+                var group = (await sequences.GetActiveGroupsAsync())
+                    .FirstOrDefault(item => item.Id == groupId) ??
+                    throw new InvalidOperationException(
+                        "The selected task sequence no longer exists.");
+                string title = Field(fields, "title");
+                if (string.IsNullOrWhiteSpace(title))
+                    throw new InvalidOperationException("A title is required to create an item.");
+                string notes = Field(fields, "notes");
+                string brief = Field(fields, "brief");
+                int priority = int.TryParse(Field(fields, "priority"), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out int parsedPriority)
+                    ? parsedPriority
+                    : 0;
+
+                var linkedTasks = new List<TaskItem>();
+                foreach (var link in await sequences.GetLinksAsync(groupId))
+                {
+                    var linked = await tasks.GetTaskAsync(context.Username, link.TaskItemId);
+                    if (linked != null) linkedTasks.Add(linked);
+                }
+                string category = linkedTasks
+                    .Where(task => !string.IsNullOrWhiteSpace(task.Category))
+                    .GroupBy(task => task.Category, StringComparer.OrdinalIgnoreCase)
+                    .OrderByDescending(categories => categories.Count())
+                    .ThenBy(categories => linkedTasks.FindIndex(task =>
+                        string.Equals(task.Category, categories.Key,
+                            StringComparison.OrdinalIgnoreCase)))
+                    .Select(categories => categories.First().Category)
+                    .FirstOrDefault() ?? "";
+
+                var task = await tasks.CreateTaskAsync(
+                    context.Username, title.Trim(), category, priority, notes: notes);
+                task.Brief = brief;
+                task.BriefUpdatedAt = DateTime.UtcNow;
+                await tasks.UpdateTaskAsync(task);
+                await sequences.AddCandidateAsync(groupId, task.Id);
+                return ToItem(task, group.Name, 0, "new");
             }));
     }
 
@@ -151,4 +192,10 @@ public static class TaskDevWorkflowItemSource
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0
             ? id
             : throw new InvalidOperationException($"The {label} identifier is invalid.");
+
+    private static string Field(
+        IReadOnlyDictionary<string, string> fields, string name) =>
+        fields.FirstOrDefault(pair => string.Equals(
+            pair.Key, name, StringComparison.OrdinalIgnoreCase)).Value?
+            .ReplaceLineEndings("\n").Trim() ?? "";
 }

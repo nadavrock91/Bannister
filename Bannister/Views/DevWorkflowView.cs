@@ -74,6 +74,7 @@ public class DevWorkflowView : ContentView
         public string Choice { get; set; } = "";
         public HashSet<string> UsedReviewButtons { get; set; } = new(StringComparer.Ordinal);
         public Dictionary<int, string> ReviewSelections { get; set; } = new();
+        public Dictionary<string, DevWorkflowListItem> CreatedReviewItems { get; set; } = new();
     }
 
     private enum ConstraintAddMode
@@ -258,6 +259,7 @@ public class DevWorkflowView : ContentView
                 state.AppliedMemoryActionKeys ??= new(StringComparer.Ordinal);
                 state.UsedReviewButtons ??= new(StringComparer.Ordinal);
                 state.ReviewSelections ??= new();
+                state.CreatedReviewItems ??= new();
                 foreach (string used in state.UsedReviewButtons)
                 {
                     int separator = used.IndexOf(':');
@@ -2415,6 +2417,8 @@ public class DevWorkflowView : ContentView
             ["item.group"] = item.Group,
             ["item.status"] = ReviewField(item, "status"),
             ["item.note"] = ReviewField(item, "note"),
+            ["item.notes"] = ReviewField(item, "notes"),
+            ["item.brief"] = ReviewField(item, "brief"),
             ["item.source_key"] = sourceKey,
             ["item.scope_key"] = scopeKey,
             ["item.key"] = itemKey
@@ -2902,7 +2906,8 @@ public class DevWorkflowView : ContentView
     {
         var state = StateFor(step);
         if (!SetReviewSelection(state, item.SourceIndex, button.Label)) return;
-        bool runOutputAction = ApplyReviewRunOutputAction(step, item, button.Action);
+        bool runOutputAction = await ApplyReviewRunOutputActionAsync(
+            step, item, button.Action);
         var expanded = IsNoOpAction(button.Action) || runOutputAction
             ? []
             : await ExpandMemoryActionsAsync(
@@ -2929,18 +2934,91 @@ public class DevWorkflowView : ContentView
         string.IsNullOrWhiteSpace(action.Operation) ||
         string.Equals(action.Operation.Trim(), "none", StringComparison.OrdinalIgnoreCase);
 
-    private bool ApplyReviewRunOutputAction(
+    private async Task<bool> ApplyReviewRunOutputActionAsync(
         DevWorkflowStep step, DevWorkflowListItem reviewedItem,
         DevWorkflowCompletionAction action)
     {
         string operation = (action.Operation ?? "").ReplaceLineEndings("\n").Trim().ToLowerInvariant();
+        var state = StateFor(step);
+        if (operation == "remove created source item from output")
+        {
+            string removeOutput = (action.StateKey ?? "").ReplaceLineEndings("\n").Trim();
+            ValidateReviewOutputName(action.Operation, removeOutput);
+            string removeKey = ReviewCreationKey(step, reviewedItem);
+            if (state.CreatedReviewItems.TryGetValue(removeKey, out var createdItem))
+                UpdateReviewOutput(removeOutput, createdItem, collect: false);
+            return true;
+        }
+        if (operation == "create source item from row and collect")
+        {
+            if (_selectedProject == null)
+                throw new InvalidOperationException("Select a project before creating an item.");
+            string createOutput = (action.StateKey ?? "").ReplaceLineEndings("\n").Trim();
+            ValidateReviewOutputName(action.Operation, createOutput);
+            string creationKey = ReviewCreationKey(step, reviewedItem);
+            if (!state.CreatedReviewItems.TryGetValue(creationKey, out var created))
+            {
+                Dictionary<string, string> mappings;
+                try
+                {
+                    mappings = JsonSerializer.Deserialize<Dictionary<string, string>>(
+                        (action.ItemFieldMappingsJson ?? "{}").ReplaceLineEndings("\n")) ?? [];
+                }
+                catch (JsonException ex)
+                {
+                    throw new InvalidOperationException(
+                        "The create-item field mapping is not valid JSON.", ex);
+                }
+                if (mappings.Count == 0 || mappings.Keys.Any(string.IsNullOrWhiteSpace))
+                    throw new InvalidOperationException(
+                        "The create-item action needs at least one named field mapping.");
+                var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var context = ReviewItemContext(step, reviewedItem);
+                foreach (var mapping in mappings)
+                {
+                    var expansion = await _service.ExpandProjectTemplateAsync(
+                        Username, mapping.Value ?? "", _selectedProject, _outputs,
+                        context: context);
+                    if (expansion.MissingVariables.Count > 0 || expansion.MissingOutputs.Count > 0)
+                        throw new InvalidOperationException(
+                            $"Could not expand create-item field '{mapping.Key}'.");
+                    fields[mapping.Key.Trim()] = expansion.Text;
+                }
+                created = await _service.CreateBoundItemFromFieldsAsync(
+                    Username, _selectedProject, fields);
+                state.CreatedReviewItems[creationKey] = created;
+                BeginRun();
+                _run!.StateJson = JsonSerializer.Serialize(_runStates);
+                _run.OutputsJson = JsonSerializer.Serialize(_outputs);
+                await _service.SaveRunAsync(_run);
+            }
+            UpdateReviewOutput(createOutput, created, collect: true);
+            BeginRun();
+            _run!.StateJson = JsonSerializer.Serialize(_runStates);
+            _run.OutputsJson = JsonSerializer.Serialize(_outputs);
+            await _service.SaveRunAsync(_run);
+            return true;
+        }
         if (operation is not ("collect into output" or "remove from output")) return false;
         string outputName = (action.StateKey ?? "").ReplaceLineEndings("\n").Trim();
+        ValidateReviewOutputName(action.Operation, outputName);
+        string existingCreationKey = ReviewCreationKey(step, reviewedItem);
+        var target = state.CreatedReviewItems.GetValueOrDefault(existingCreationKey) ??
+                     ResolveReviewRunOutputItem(step, reviewedItem);
+        UpdateReviewOutput(outputName, target, operation == "collect into output");
+        return true;
+    }
+
+    private static void ValidateReviewOutputName(string? operation, string outputName)
+    {
         if (!DevWorkflowService.IsValidVariableName(outputName))
             throw new InvalidOperationException(
-                $"Review action '{action.Operation}' needs a valid output name.");
+                $"Review action '{operation}' needs a valid output name.");
+    }
 
-        var target = ResolveReviewRunOutputItem(step, reviewedItem);
+    private void UpdateReviewOutput(
+        string outputName, DevWorkflowListItem target, bool collect)
+    {
         var items = _outputs.TryGetValue(outputName, out string? current) &&
                     !string.IsNullOrWhiteSpace(current)
             ? JsonSerializer.Deserialize<List<DevWorkflowListItem>>(current) ?? []
@@ -2954,16 +3032,23 @@ public class DevWorkflowView : ContentView
             return string.Equals(candidate.Title.Trim(), target.Title.Trim(),
                 StringComparison.OrdinalIgnoreCase);
         }
-        if (operation == "collect into output")
+        if (collect)
         {
             if (!items.Any(SameItem)) items.Add(target);
         }
         else
             items.RemoveAll(item => SameItem(item));
+        items = items.Select((item, index) => item with { SourceIndex = index + 1 }).ToList();
         _outputs[outputName] = JsonSerializer.Serialize(items);
         _outputs[outputName + "_count"] = items.Count.ToString(
             System.Globalization.CultureInfo.InvariantCulture);
-        return true;
+    }
+
+    private static string ReviewCreationKey(
+        DevWorkflowStep step, DevWorkflowListItem item)
+    {
+        string identity = $"{step.Id}\n{item.SourceIndex}\n{ReviewItemJson(item)}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
     }
 
     private DevWorkflowListItem ResolveReviewRunOutputItem(
@@ -3004,7 +3089,8 @@ public class DevWorkflowView : ContentView
         {
             string useKey = item.SourceIndex + ":" + button.Label;
             if (!SetReviewSelection(state, item.SourceIndex, button.Label)) continue;
-            bool runOutputAction = ApplyReviewRunOutputAction(step, item, button.Action);
+            bool runOutputAction = await ApplyReviewRunOutputActionAsync(
+                step, item, button.Action);
             if (!IsNoOpAction(button.Action) && !runOutputAction)
                 expanded.AddRange(await ExpandMemoryActionsAsync(
                     [button.Action], context: ReviewItemContext(step, item)));

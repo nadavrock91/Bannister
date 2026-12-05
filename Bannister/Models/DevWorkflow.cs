@@ -314,6 +314,7 @@ public class DevWorkflowCompletionAction
     public string ItemFieldName { get; set; } = "";
     public string ItemActionName { get; set; } = "";
     public string ItemListTemplate { get; set; } = "";
+    public string ItemFieldMappingsJson { get; set; } = "{}";
 }
 
 [Table("dev_workflow_project_item_sources")]

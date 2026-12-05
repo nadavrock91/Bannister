@@ -1168,7 +1168,8 @@ public class DevWorkflowEditorView : ContentView
         HeaderFallbackTemplate = x.HeaderFallbackTemplate,
         ItemFieldName = x.ItemFieldName,
         ItemActionName = x.ItemActionName,
-        ItemListTemplate = x.ItemListTemplate
+        ItemListTemplate = x.ItemListTemplate,
+        ItemFieldMappingsJson = x.ItemFieldMappingsJson
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);

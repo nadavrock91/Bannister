@@ -169,7 +169,9 @@ public sealed record DevItemSourceDefinition(
     Func<DevItemSourceContext, string, string, string, string, Task> SetField,
     Func<DevItemSourceContext, string, string, string, Task> InvokeAction,
     Func<DevItemSourceContext, string, string, Task<IReadOnlyList<DevItemSourceItem>>>? SearchItems = null,
-    Func<DevItemSourceContext, string, ContentPage, Task<DevItemSourceItem?>>? CreateItem = null);
+    Func<DevItemSourceContext, string, ContentPage, Task<DevItemSourceItem?>>? CreateItem = null,
+    Func<DevItemSourceContext, string, IReadOnlyDictionary<string, string>, Task<DevItemSourceItem>>?
+        CreateItemFromFields = null);
 
 public class DevWorkflowService
 {
@@ -410,6 +412,7 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemActionName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemListTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldMappingsJson TEXT NOT NULL DEFAULT '{}'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN RemoveButtonLabel TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -486,6 +489,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldName = '' WHERE ItemFieldName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemActionName = '' WHERE ItemActionName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemListTemplate = '' WHERE ItemListTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldMappingsJson = '{}' WHERE ItemFieldMappingsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
@@ -1260,7 +1264,8 @@ public class DevWorkflowService
         HeaderFallbackTemplate = source.HeaderFallbackTemplate,
         ItemFieldName = source.ItemFieldName,
         ItemActionName = source.ItemActionName,
-        ItemListTemplate = source.ItemListTemplate
+        ItemListTemplate = source.ItemListTemplate,
+        ItemFieldMappingsJson = source.ItemFieldMappingsJson
     };
 
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
@@ -1322,7 +1327,8 @@ public class DevWorkflowService
         HeaderFallbackTemplate = NormalizeSeedText(source.HeaderFallbackTemplate),
         ItemFieldName = NormalizeSeedText(source.ItemFieldName),
         ItemActionName = NormalizeSeedText(source.ItemActionName),
-        ItemListTemplate = NormalizeSeedText(source.ItemListTemplate)
+        ItemListTemplate = NormalizeSeedText(source.ItemListTemplate),
+        ItemFieldMappingsJson = NormalizeSeedText(source.ItemFieldMappingsJson)
     };
 
     private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
@@ -1769,6 +1775,29 @@ public class DevWorkflowService
         return item == null
             ? null
             : SerializeSourceItems([item], source.Key, binding.ScopeKey);
+    }
+
+    public async Task<DevWorkflowListItem> CreateBoundItemFromFieldsAsync(
+        string username,
+        DevWorkflowProject project,
+        IReadOnlyDictionary<string, string> fields)
+    {
+        var binding = await GetProjectItemSourceBindingAsync(username, project.Id) ??
+                      throw new InvalidOperationException(
+                          "This project has no item source. Set it in project Settings / Constraints.");
+        if (!ItemSources.TryGetValue(binding.SourceKey, out var source) ||
+            source.CreateItemFromFields == null)
+            throw new InvalidOperationException(
+                "The project's item source does not support creating items from fields.");
+        var normalized = fields.ToDictionary(
+            pair => (pair.Key ?? "").ReplaceLineEndings("\n").Trim(),
+            pair => (pair.Value ?? "").ReplaceLineEndings("\n").Trim(),
+            StringComparer.OrdinalIgnoreCase);
+        var item = await source.CreateItemFromFields(
+            new DevItemSourceContext(username, project), binding.ScopeKey, normalized);
+        return new DevWorkflowListItem(
+            0, item.Title, item.Group, item.Fields,
+            source.Key, binding.ScopeKey, item.ItemKey);
     }
 
     private static string SerializeSourceItems(
@@ -4203,6 +4232,7 @@ public class DevWorkflowService
             action.ItemFieldName = (action.ItemFieldName ?? "").ReplaceLineEndings("\n").Trim();
             action.ItemActionName = (action.ItemActionName ?? "").ReplaceLineEndings("\n").Trim();
             action.ItemListTemplate = (action.ItemListTemplate ?? "").ReplaceLineEndings("\n").Trim();
+            action.ItemFieldMappingsJson = (action.ItemFieldMappingsJson ?? "{}").ReplaceLineEndings("\n").Trim();
             action.DisplayLabel = (action.DisplayLabel ?? "").ReplaceLineEndings("\n").Trim();
             action.ShowOnHeader ??= false;
             if (action.Id == 0) await conn.InsertAsync(action); else await conn.UpdateAsync(action);
