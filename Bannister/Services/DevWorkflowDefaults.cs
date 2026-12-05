@@ -699,6 +699,33 @@ public static class DevWorkflowDefaults
     ```
     """;
 
+    private const string BundleTasksIdeasPromptV2 = """
+    Project context:
+    {project.context}
+
+    Already chosen (must be included in every bundle you propose; may be empty):
+    {output.chosen:json}
+
+    Pool:
+    {output.pool:json:exclude=chosen}
+
+    When chosen tasks exist, propose 2–4 alternative bundles. Each bundle is the chosen tasks plus tasks from the pool that fit with them. When no tasks are chosen, propose 2–4 useful bundles from the pool.
+
+    Rules:
+    - Bundle only tasks that are independent of each other. Prefer tasks that touch the same pages, services, or files.
+    - Never include a task whose "Depends on" names an unfinished task outside its bundle, or whose "Conflicts with" names another task in its bundle.
+    - Keep each bundle's total size reasonable for one run: about one L, or up to three M, or up to five S, including the already chosen tasks.
+    - Be conservative with tasks that have an empty brief, and say that the missing brief is the reason for caution.
+    - Name each proposed bundle and give one sentence explaining why each task belongs in it.
+    - List only pool tasks that belong to a proposed bundle. Do not list the already chosen tasks in the reply.
+
+    Reply ONLY with a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "id": "<item_key>", "title": "...", "bundle": "<bundle name>", "reason": "one sentence" } ] }
+    ```
+    """;
+
     private const string BundleTasksExplorationPrompt = """
     READ-ONLY: explore the codebase, do not change, build or commit anything.
 
@@ -718,6 +745,36 @@ public static class DevWorkflowDefaults
     Also list up to 5 NEW small improvements you noticed in that same code—bugs, inconsistencies, missing handling, or cleanups—that are worth doing in the same run.
 
     For every item, give a one-sentence reason and the files involved. Size each item S, M, or L. Keep the whole run within about one L, three M, or five S, including the chosen tasks.
+
+    Reply ONLY with a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "kind": "existing|new", "id": "<item_key for existing, empty for new>", "title": "...", "brief": "Goal/Changes/Touches/Size for new items", "files": "...", "size": "S|M|L", "reason": "..." } ] }
+    ```
+
+    Project constraints:
+    {project.constraints}
+    """;
+
+    private const string BundleTasksExplorationPromptV2 = """
+    READ-ONLY: explore the codebase, do not change, build or commit anything.
+
+    Project context:
+    {project.context}
+
+    These tasks are planned for the next run:
+    {output.bundle:json}
+
+    Find the code they touch.
+
+    From this pool, list existing tasks that touch the same code and can safely be done in the same run:
+    {output.pool:json:exclude=bundle}
+
+    Existing tasks must be independent, have no ordering dependency, and keep the total run to a reasonable size.
+
+    Also list up to 5 NEW small improvements you noticed in that same code—bugs, inconsistencies, missing handling, or cleanups—that are worth doing in the same run.
+
+    For every item, give a one-sentence reason and the files involved. Size each item S, M, or L. Keep the whole run within about one L, three M, or five S, including the planned tasks.
 
     Reply ONLY with a JSON code block in this exact shape:
 
@@ -1117,6 +1174,90 @@ public static class DevWorkflowDefaults
             ConditionReason = "starting tasks were chosen"
         });
 
+    private static readonly DevWorkflowStepSeed BundleTasksIdeasPromptStepV2 =
+        new("copy-bundle-ideas-prompt-always-v2", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Copy",
+            Title = "Copy bundle ideas prompt",
+            Text = BundleTasksIdeasPromptV2
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksPasteIdeasStepV2 =
+        new("paste-bundle-ideas-always-v2", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Paste list",
+            Title = "Paste bundle ideas",
+            OutputName = "ideas"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksChooseBundleStepV2 =
+        new("choose-a-bundle-always-v2", new DevWorkflowStep
+        {
+            SortOrder = 5,
+            StepType = "Review list",
+            Title = "Choose a bundle",
+            InputName = "ideas",
+            ReviewTargetItemKeyField = "id",
+            ReviewInitialItemsInput = "chosen",
+            ReviewInitialCollectOutput = "bundle",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","AlsoApplyToEachGroup":true,"ApplyGroupLabel":"Accept this bundle","ApplyGroupField":"bundle","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Action":{"Operation":"remove from output","StateKey":"bundle"}}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewGroupField = "bundle",
+            ReviewDisplayFields = "bundle\nreason",
+            ReviewHiddenFields = "id"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksExplorationPromptStepV7 =
+        new("copy-exploration-prompt-from-bundle-v7", new DevWorkflowStep
+        {
+            SortOrder = 6,
+            StepType = "Copy",
+            Title = "Copy exploration prompt (Codex, read-only)",
+            Text = BundleTasksExplorationPromptV2,
+            ConditionOutputName = "bundle",
+            ConditionMode = "not empty",
+            ConditionReason = "nothing chosen or accepted"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksPasteExplorationStepV6 =
+        new("paste-exploration-from-bundle-v6", new DevWorkflowStep
+        {
+            SortOrder = 7,
+            StepType = "Paste list",
+            Title = "Paste exploration",
+            OutputName = "exploration",
+            ConditionOutputName = "bundle",
+            ConditionMode = "not empty",
+            ConditionReason = "nothing chosen or accepted"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksReviewExplorationStepV7 =
+        new("review-exploration-from-bundle-v7", new DevWorkflowStep
+        {
+            SortOrder = 8,
+            StepType = "Review list",
+            Title = "Select from exploration",
+            InputName = "exploration",
+            ReviewTargetItemKeyField = "id",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","Field":"kind","Value":"existing","AlsoApplyToEachGroup":true,"ApplyGroupLabel":"Accept all","ApplyGroupField":"kind","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Field":"kind","Value":"existing","Action":{"Operation":"remove from output","StateKey":"bundle"}},{"Label":"Accept","Field":"kind","Value":"new","AlsoApplyToEachGroup":true,"ApplyGroupLabel":"Accept all","ApplyGroupField":"kind","Action":{"Operation":"create source item from row and collect","StateKey":"bundle","ItemFieldMappingsJson":"{\"title\":\"{item.title}\",\"notes\":\"{item.notes}\",\"brief\":\"{item.brief}\"}"}},{"Label":"Reject","Field":"kind","Value":"new","Action":{"Operation":"remove created source item from output","StateKey":"bundle"}}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewGroupField = "kind",
+            ReviewGroupsJson = """
+            [{"Value":"existing","Label":"From your tasks","StartCollapsed":false},{"Value":"new","Label":"New suggestions","StartCollapsed":false}]
+            """,
+            ReviewDisplayFields = "kind\nfiles\nsize\nreason\nbrief",
+            ReviewHiddenFields = "id",
+            ConditionOutputName = "bundle",
+            ConditionMode = "not empty",
+            ConditionReason = "nothing chosen or accepted"
+        });
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksFinalStepsV5 =
     [
         new("copy-combined-prompt", new DevWorkflowStep
@@ -1157,17 +1298,17 @@ public static class DevWorkflowDefaults
         })
     ];
 
-    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV5 =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV6 =
     [
         BundleNextTaskStepsV2[0],
         BundleTasksReadPoolStepV3,
         BundleTasksChooseStepV4,
-        BundleTasksIdeasPromptStep,
-        BundleTasksPasteIdeasStep,
-        BundleTasksChooseBundleStep,
-        BundleTasksExplorationPromptStepV6,
-        BundleTasksPasteExplorationStepV5,
-        BundleTasksReviewExplorationStepV6,
+        BundleTasksIdeasPromptStepV2,
+        BundleTasksPasteIdeasStepV2,
+        BundleTasksChooseBundleStepV2,
+        BundleTasksExplorationPromptStepV7,
+        BundleTasksPasteExplorationStepV6,
+        BundleTasksReviewExplorationStepV7,
         BundleTasksFinalStepsV5[0],
         BundleTasksFinalStepsV5[1],
         BundleTasksFinalStepsV5[2],
@@ -1177,7 +1318,7 @@ public static class DevWorkflowDefaults
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
-            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV5,
+            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV6,
             Replacements:
             [
                 new DevWorkflowSeedReplacement(
@@ -1269,7 +1410,43 @@ public static class DevWorkflowDefaults
                     BundleTasksReviewStepV5.Step,
                     BundleTasksReviewExplorationStepV6,
                     "Bundle tasks: recommendation review now accepts existing tasks or creates new source items.",
-                    "Bundle tasks: customized recommendation review was left unchanged.")
+                    "Bundle tasks: customized recommendation review was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "copy-bundle-ideas-prompt-v1",
+                    BundleTasksIdeasPromptStep.Step,
+                    BundleTasksIdeasPromptStepV2,
+                    "Bundle tasks: bundle ideas now always runs and builds alternatives around chosen tasks.",
+                    "Bundle tasks: customized bundle ideas prompt was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "paste-bundle-ideas-v1",
+                    BundleTasksPasteIdeasStep.Step,
+                    BundleTasksPasteIdeasStepV2,
+                    "Bundle tasks: Paste bundle ideas now always runs.",
+                    "Bundle tasks: customized Paste bundle ideas was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "choose-a-bundle-v1",
+                    BundleTasksChooseBundleStep.Step,
+                    BundleTasksChooseBundleStepV2,
+                    "Bundle tasks: Choose a bundle now starts with chosen tasks already collected.",
+                    "Bundle tasks: customized Choose a bundle was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "copy-exploration-prompt-v6",
+                    BundleTasksExplorationPromptStepV6.Step,
+                    BundleTasksExplorationPromptStepV7,
+                    "Bundle tasks: Codex exploration now starts from the accepted bundle.",
+                    "Bundle tasks: customized exploration prompt was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "paste-exploration-v5",
+                    BundleTasksPasteExplorationStepV5.Step,
+                    BundleTasksPasteExplorationStepV6,
+                    "Bundle tasks: Paste exploration now follows any non-empty bundle.",
+                    "Bundle tasks: customized Paste exploration was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "review-exploration-v6",
+                    BundleTasksReviewExplorationStepV6.Step,
+                    BundleTasksReviewExplorationStepV7,
+                    "Bundle tasks: exploration review now extends the current bundle without pre-collecting chosen tasks again.",
+                    "Bundle tasks: customized exploration review was left unchanged.")
             ],
             PreviousWorkflowNames: ["Bundle next task"])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
