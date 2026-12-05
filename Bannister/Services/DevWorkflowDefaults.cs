@@ -575,8 +575,149 @@ public static class DevWorkflowDefaults
         })
     ];
 
+    private const string BundleNextTaskFitPrompt = """
+    Project context:
+    {project.context}
+
+    Decide which tasks from the available pool can be bundled into the same single Codex run as the next task.
+
+    Next task:
+    {output.next:json}
+
+    Available pool:
+    {output.pool:json}
+
+    Rules:
+    - Always include the next task.
+    - Bundle only tasks that are independent of each other. Prefer tasks that touch the same pages, services, or files.
+    - Never bundle a task whose "Depends on" names an unfinished task outside the bundle, or whose "Conflicts with" names a bundled task.
+    - Keep the total size reasonable for one run: about one L, or up to three M, or up to five S, including the next task.
+    - Be conservative with tasks that have an empty brief, and say that the missing brief is the reason for caution.
+    - Cover every task in the available pool.
+
+    Return ONLY a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "id": "<item_key exactly as given>", "title": "<title>", "decision": "Bundle|Skip", "reason": "one sentence" } ] }
+    ```
+    """;
+
+    private const string BundleNextTaskCombinedPromptPrefix = """
+    Project context:
+    {project.context}
+
+    Turn the tasks in the JSON below into ONE Codex implementation prompt with one numbered section per task.
+    Use each task's title, notes, and brief when writing its section.
+
+    {output.bundle:json}
+
+    The Codex prompt must tell Codex to:
+    - Implement each numbered section independently.
+    - Report for each section what changed and whether that section is complete.
+    - List test steps for each section.
+    """;
+
+    private const string BundleNextTaskCombinedPromptSuffix = """
+    {project.closing}
+
+    {project.constraints}
+    """;
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleNextTaskSteps =
+    [
+        new("check-git-optional", new DevWorkflowStep
+        {
+            SortOrder = 0,
+            StepType = "Check",
+            Title = "Check git (optional)",
+            CheckKind = "GitUpToDate",
+            Text = "Check that the project folder is up to date before planning the bundled run."
+        }),
+        new("read-bundle-pool", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Read items",
+            Title = "Read task pool",
+            ItemQueryName = "bundle-pool",
+            OutputName = "pool"
+        }),
+        new("pick-next-task", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Pick items",
+            Title = "Take next task",
+            InputName = "pool",
+            OutputName = "next",
+            PickMode = "first",
+            PickCount = 1
+        }),
+        new("copy-fit-check-prompt", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Copy",
+            Title = "Copy fit-check prompt",
+            Text = BundleNextTaskFitPrompt
+        }),
+        new("paste-suggestions", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Paste list",
+            Title = "Paste bundle suggestions",
+            OutputName = "suggestions"
+        }),
+        new("review-suggestions", new DevWorkflowStep
+        {
+            SortOrder = 5,
+            StepType = "Review list",
+            Title = "Review bundle suggestions",
+            InputName = "suggestions",
+            ReviewTargetItemKeyField = "id",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","AlsoApplyToAll":true,"ApplyAllLabel":"Accept all suggested","ApplyAllField":"decision","ApplyAllValue":"Bundle","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Action":{"Operation":"remove from output","StateKey":"bundle"}}]
+            """
+        }),
+        new("copy-combined-prompt", new DevWorkflowStep
+        {
+            SortOrder = 6,
+            StepType = "Wrap & Copy",
+            Title = "Copy combined prompt",
+            Text = "Build one Codex prompt from the accepted bundle.",
+            WrapPrefix = BundleNextTaskCombinedPromptPrefix,
+            WrapSuffix = BundleNextTaskCombinedPromptSuffix,
+            WrapTemplateOnly = true
+        }),
+        new("paste-codex-result", new DevWorkflowStep
+        {
+            SortOrder = 7,
+            StepType = "Paste sections",
+            Title = "Paste Codex result",
+            SectionsJson = """
+            [{"Label":"COMMIT MESSAGE","OutputName":"commit_message","Required":false}]
+            """
+        }),
+        new("git-commit-push", new DevWorkflowStep
+        {
+            SortOrder = 8,
+            StepType = "Git commit & push",
+            Title = "Commit & push (optional)",
+            Text = "{output.commit_message}"
+        }),
+        new("mark-tasks-done", new DevWorkflowStep
+        {
+            SortOrder = 9,
+            StepType = "Review list",
+            Title = "Mark tasks done",
+            InputName = "bundle",
+            ReviewButtonsJson = """
+            [{"Label":"Done","AlsoApplyToAll":true,"ApplyAllLabel":"Done all","Action":{"Operation":"invoke item action","ItemActionName":"complete"}},{"Label":"Not done","Action":{"Operation":"none"}}]
+            """
+        })
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "bundle-next-task-flow", "Bundle next task", [], BundleNextTaskSteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "write-task-briefs-flow", "Write task briefs", [], WriteTaskBriefsSteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(

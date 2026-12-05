@@ -385,6 +385,7 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickFilterField TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickFilterMode TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewTargetItemKeyField TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN WrapTemplateOnly INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemActionName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemListTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -442,6 +443,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterField = '' WHERE PickFilterField IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterMode = '' WHERE PickFilterMode IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewTargetItemKeyField = '' WHERE ReviewTargetItemKeyField IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET WrapTemplateOnly = 0 WHERE WrapTemplateOnly IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldName = '' WHERE ItemFieldName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemActionName = '' WHERE ItemActionName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemListTemplate = '' WHERE ItemListTemplate IS NULL");
@@ -954,6 +956,7 @@ public class DevWorkflowService
         NormalizeSeedText(left.CheckKind) == NormalizeSeedText(right.CheckKind) &&
         NormalizeSeedText(left.WrapPrefix) == NormalizeSeedText(right.WrapPrefix) &&
         NormalizeSeedText(left.WrapSuffix) == NormalizeSeedText(right.WrapSuffix) &&
+        (left.WrapTemplateOnly ?? false) == (right.WrapTemplateOnly ?? false) &&
         NormalizeSeedText(left.InputName) == NormalizeSeedText(right.InputName) &&
         NormalizeSeedText(left.OutputName) == NormalizeSeedText(right.OutputName) &&
         NormalizeSeedText(left.Parser) == NormalizeSeedText(right.Parser) &&
@@ -1009,6 +1012,7 @@ public class DevWorkflowService
         target.CheckKind = source.CheckKind;
         target.WrapPrefix = source.WrapPrefix;
         target.WrapSuffix = source.WrapSuffix;
+        target.WrapTemplateOnly = source.WrapTemplateOnly;
         target.InputName = source.InputName;
         target.OutputName = source.OutputName;
         target.Parser = source.Parser;
@@ -1086,6 +1090,7 @@ public class DevWorkflowService
         CheckKind = source.CheckKind,
         WrapPrefix = source.WrapPrefix,
         WrapSuffix = source.WrapSuffix,
+        WrapTemplateOnly = source.WrapTemplateOnly,
         InputName = source.InputName,
         OutputName = source.OutputName,
         Parser = source.Parser,
@@ -1228,6 +1233,7 @@ public class DevWorkflowService
         CheckKind = NormalizeSeedText(source.CheckKind),
         WrapPrefix = NormalizeSeedText(source.WrapPrefix),
         WrapSuffix = NormalizeSeedText(source.WrapSuffix),
+        WrapTemplateOnly = source.WrapTemplateOnly ?? false,
         InputName = NormalizeNullableSeedText(source.InputName),
         OutputName = NormalizeNullableSeedText(source.OutputName),
         Parser = NormalizeNullableSeedText(source.Parser),

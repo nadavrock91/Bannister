@@ -210,6 +210,20 @@ public class DevWorkflowEditorView : ContentView
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
         };
+        var wrapTemplateOnly = new CheckBox { IsChecked = current?.WrapTemplateOnly == true };
+        var wrapTemplateOnlyRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                wrapTemplateOnly,
+                (new Label
+                {
+                    Text = "Prefix and suffix contain the whole prompt (no body input)",
+                    VerticalOptions = LayoutOptions.Center
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
+        };
         var appendConstraints = new CheckBox { IsChecked = current?.AppendConstraints ?? false };
         var appendConstraintsRow = new HorizontalStackLayout
         {
@@ -418,7 +432,8 @@ public class DevWorkflowEditorView : ContentView
                 "Run command" => "Command template ({var.name}, {output.name})",
                 _ => "Step text"
             };
-            input.IsVisible = selected is "Copy" or "Wrap & Copy" or "Pick items" or "Review list";
+            input.IsVisible = selected is "Copy" or "Pick items" or "Review list" ||
+                              selected == "Wrap & Copy" && !wrapTemplateOnly.IsChecked;
             input.Placeholder = selected is "Pick items" or "Review list"
                 ? "Source output name"
                 : "Saved input name (optional)";
@@ -444,6 +459,7 @@ public class DevWorkflowEditorView : ContentView
             requireGitRow.IsVisible = selected is "Run command" or "Vercel deploy" or "Deploy";
             prefix.IsVisible = selected == "Wrap & Copy";
             suffix.IsVisible = selected == "Wrap & Copy";
+            wrapTemplateOnlyRow.IsVisible = selected == "Wrap & Copy";
             appendConstraintsRow.IsVisible = selected == "Wrap & Copy";
             choicePrompt.IsVisible = choices.IsVisible = selected == "Choice";
             reviewRules.IsVisible = reviewButtons.IsVisible = reviewPromptLabel.IsVisible =
@@ -463,6 +479,7 @@ public class DevWorkflowEditorView : ContentView
             previousSelectedType = selected;
             UpdateFields();
         };
+        wrapTemplateOnly.CheckedChanged += (_, _) => UpdateFields();
         UpdateFields();
         var apply = Button(current == null ? "Add Step" : "Update Step", ThemeKey.ButtonPrimaryBackground);
         apply.Clicked += (_, _) =>
@@ -565,6 +582,7 @@ public class DevWorkflowEditorView : ContentView
             item.WrapSuffix = selected == "Wrap & Copy"
                 ? suffix.Text?.ReplaceLineEndings("\n").Trim() ?? ""
                 : "";
+            item.WrapTemplateOnly = selected == "Wrap & Copy" && wrapTemplateOnly.IsChecked;
             item.AppendConstraints = selected == "Wrap & Copy" && appendConstraints.IsChecked;
             if (pickCount.IsVisible &&
                 (!int.TryParse(Value(pickCount), out int parsedCount) || parsedCount < 1)) return;
@@ -630,7 +648,8 @@ public class DevWorkflowEditorView : ContentView
             {
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
                 type, title, text, allRow, checkPicker, confirmUrl, confirmSuccessLabel,
-                confirmFailureLabel, confirmFailurePrompt, requireGitRow, prefix, suffix, appendConstraintsRow,
+                confirmFailureLabel, confirmFailurePrompt, requireGitRow, prefix, suffix,
+                wrapTemplateOnlyRow, appendConstraintsRow,
                 input, pickCount, includedGroups, pickMode, pickFilterField, pickFilterMode,
                 listSaveState, listSaveMode, listExcludeState,
                 listDisplayLabel, pickSourceState, pickExcludeState, pickBlockState, pickBlockLabel,
@@ -914,6 +933,7 @@ public class DevWorkflowEditorView : ContentView
         SortOrder = x.SortOrder, StepType = x.StepType, Title = x.Title, Text = x.Text,
         UseAllConstraints = x.UseAllConstraints, CheckKind = x.CheckKind,
         WrapPrefix = x.WrapPrefix, WrapSuffix = x.WrapSuffix,
+        WrapTemplateOnly = x.WrapTemplateOnly,
         InputName = x.InputName, OutputName = x.OutputName, Parser = x.Parser, BeginMarker = x.BeginMarker,
         EndMarker = x.EndMarker, ApprovedNext = x.ApprovedNext, RejectedNext = x.RejectedNext,
         AppendConstraints = x.AppendConstraints, PickCount = x.PickCount,

@@ -1986,8 +1986,17 @@ public class DevWorkflowView : ContentView
         if (!state.Done)
             foreach (var buttonDefinition in buttons.Where(button => button.AlsoApplyToAll))
             {
+                string applyAllField = string.IsNullOrWhiteSpace(buttonDefinition.ApplyAllField)
+                    ? buttonDefinition.Field
+                    : buttonDefinition.ApplyAllField;
+                string applyAllValue = string.IsNullOrWhiteSpace(buttonDefinition.ApplyAllField)
+                    ? buttonDefinition.Value
+                    : buttonDefinition.ApplyAllValue;
+                bool applyAllNegate = string.IsNullOrWhiteSpace(buttonDefinition.ApplyAllField)
+                    ? buttonDefinition.Negate
+                    : buttonDefinition.ApplyAllNegate;
                 var remaining = items.Where(item => ReviewMatches(
-                        item, buttonDefinition.Field, buttonDefinition.Value, buttonDefinition.Negate) &&
+                        item, applyAllField, applyAllValue, applyAllNegate) &&
                     !ReviewItemHandled(state, item.SourceIndex))
                     .ToList();
                 if (remaining.Count == 0) continue;
@@ -2036,7 +2045,8 @@ public class DevWorkflowView : ContentView
     {
         var state = StateFor(step);
         if (!state.UsedReviewButtons.Add(useKey)) return;
-        var expanded = IsNoOpAction(button.Action)
+        bool runOutputAction = ApplyReviewRunOutputAction(step, item, button.Action);
+        var expanded = IsNoOpAction(button.Action) || runOutputAction
             ? []
             : await ExpandMemoryActionsAsync(
                 [button.Action], context: ReviewItemContext(step, item));
@@ -2062,6 +2072,70 @@ public class DevWorkflowView : ContentView
         string.IsNullOrWhiteSpace(action.Operation) ||
         string.Equals(action.Operation.Trim(), "none", StringComparison.OrdinalIgnoreCase);
 
+    private bool ApplyReviewRunOutputAction(
+        DevWorkflowStep step, DevWorkflowListItem reviewedItem,
+        DevWorkflowCompletionAction action)
+    {
+        string operation = (action.Operation ?? "").ReplaceLineEndings("\n").Trim().ToLowerInvariant();
+        if (operation is not ("collect into output" or "remove from output")) return false;
+        string outputName = (action.StateKey ?? "").ReplaceLineEndings("\n").Trim();
+        if (!DevWorkflowService.IsValidVariableName(outputName))
+            throw new InvalidOperationException(
+                $"Review action '{action.Operation}' needs a valid output name.");
+
+        var target = ResolveReviewRunOutputItem(step, reviewedItem);
+        var items = _outputs.TryGetValue(outputName, out string? current) &&
+                    !string.IsNullOrWhiteSpace(current)
+            ? JsonSerializer.Deserialize<List<DevWorkflowListItem>>(current) ?? []
+            : [];
+        bool SameItem(DevWorkflowListItem candidate)
+        {
+            if (!string.IsNullOrWhiteSpace(target.ItemKey))
+                return string.Equals(candidate.SourceKey, target.SourceKey, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(candidate.ScopeKey, target.ScopeKey, StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(candidate.ItemKey, target.ItemKey, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(candidate.Title.Trim(), target.Title.Trim(),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        if (operation == "collect into output")
+        {
+            if (!items.Any(SameItem)) items.Add(target);
+        }
+        else
+            items.RemoveAll(item => SameItem(item));
+        _outputs[outputName] = JsonSerializer.Serialize(items);
+        _outputs[outputName + "_count"] = items.Count.ToString(
+            System.Globalization.CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private DevWorkflowListItem ResolveReviewRunOutputItem(
+        DevWorkflowStep step, DevWorkflowListItem reviewedItem)
+    {
+        var context = ReviewItemContext(step, reviewedItem);
+        string sourceKey = context["item.source_key"];
+        string scopeKey = context["item.scope_key"];
+        string itemKey = context["item.key"];
+        if (!string.IsNullOrWhiteSpace(itemKey))
+            foreach (string value in _outputs.Values)
+            {
+                List<DevWorkflowListItem>? candidates;
+                try { candidates = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(value); }
+                catch (JsonException) { continue; }
+                var match = candidates?.FirstOrDefault(candidate =>
+                    string.Equals(candidate.SourceKey, sourceKey, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(candidate.ScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(candidate.ItemKey, itemKey, StringComparison.OrdinalIgnoreCase));
+                if (match != null) return match;
+            }
+        return reviewedItem with
+        {
+            SourceKey = sourceKey,
+            ScopeKey = scopeKey,
+            ItemKey = itemKey
+        };
+    }
+
     private async Task ApplyReviewButtonToAllAsync(
         DevWorkflowStep step,
         IReadOnlyList<DevWorkflowListItem> items,
@@ -2073,7 +2147,8 @@ public class DevWorkflowView : ContentView
         {
             string useKey = item.SourceIndex + ":" + button.Label;
             if (!state.UsedReviewButtons.Add(useKey)) continue;
-            if (!IsNoOpAction(button.Action))
+            bool runOutputAction = ApplyReviewRunOutputAction(step, item, button.Action);
+            if (!IsNoOpAction(button.Action) && !runOutputAction)
                 expanded.AddRange(await ExpandMemoryActionsAsync(
                     [button.Action], context: ReviewItemContext(step, item)));
         }
@@ -2951,13 +3026,17 @@ public class DevWorkflowView : ContentView
         if (!HandleMissingReferences(step, missing, missingOutputs)) return;
         string prefix = prefixExpansion.Text;
         string suffix = suffixExpansion.Text;
-        string? input = string.IsNullOrEmpty(step.InputName)
-            ? await ShowMultilineInputAsync("Paste your task", state.LastInput)
-            : ReadInput(step.InputName);
-        if (string.IsNullOrWhiteSpace(input)) return;
+        string? input = null;
+        if (step.WrapTemplateOnly != true)
+        {
+            input = string.IsNullOrEmpty(step.InputName)
+                ? await ShowMultilineInputAsync("Paste your task", state.LastInput)
+                : ReadInput(step.InputName);
+            if (string.IsNullOrWhiteSpace(input)) return;
+        }
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(prefix)) parts.Add(prefix);
-        parts.Add(input.Trim());
+        if (!string.IsNullOrWhiteSpace(input)) parts.Add(input.Trim());
         if (!string.IsNullOrWhiteSpace(suffix)) parts.Add(suffix);
         if (step.AppendConstraints && !string.IsNullOrWhiteSpace(ConstraintBlock()))
             parts.Add(ConstraintBlock().Trim());
@@ -2966,7 +3045,7 @@ public class DevWorkflowView : ContentView
         _missingVariablesByStep.Remove(step.Id);
         _missingOutputsByStep.Remove(step.Id);
         SaveOutput(step, result);
-        state.LastInput = input;
+        if (input != null) state.LastInput = input;
         state.Done = true;
         state.Skipped = false;
         state.Message = $"Copied ({result.Length} characters)";

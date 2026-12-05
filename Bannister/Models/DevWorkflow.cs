@@ -25,6 +25,7 @@ public class DevWorkflowStep
     public string CheckKind { get; set; } = "";
     public string WrapPrefix { get; set; } = "";
     public string WrapSuffix { get; set; } = "";
+    public bool? WrapTemplateOnly { get; set; } = false;
     public string? InputName { get; set; }
     public string? OutputName { get; set; }
     public string? Parser { get; set; }
@@ -346,6 +347,9 @@ public sealed class DevWorkflowReviewButton
     public bool Negate { get; set; }
     public bool AlsoApplyToAll { get; set; }
     public string ApplyAllLabel { get; set; } = "";
+    public string ApplyAllField { get; set; } = "";
+    public string ApplyAllValue { get; set; } = "";
+    public bool ApplyAllNegate { get; set; }
     public DevWorkflowCompletionAction Action { get; set; } = new();
 }
 
