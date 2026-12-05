@@ -239,6 +239,12 @@ public static class DevWorkflowDefaults
         .. CreateWebsiteCompletionTail(7)
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV9 =
+    [
+        .. WebsiteStepsV8,
+        .. CreateWebsiteVerificationSteps(11, "{output.picked}")
+    ];
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteManualTaskSteps =
     [
         CheckGitStep,
@@ -377,9 +383,20 @@ public static class DevWorkflowDefaults
         {
             SortOrder = 12, StepType = "Choice", Title = "Choose what happens next",
             ChoicePrompt = "What next for this feature?",
-            ChoicesJson = """
-            [{"Label":"Continue","Actions":[]},{"Label":"Done","Actions":[{"SortOrder":0,"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{state.missing_focus_title}"},{"SortOrder":1,"Operation":"clear","StateKey":"missing_focus_title","StateKind":"text"},{"SortOrder":2,"Operation":"clear","StateKey":"missing_focus_detail","StateKind":"text"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_tasks","StateKind":"number"},{"SortOrder":4,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]},{"Label":"Abandon","Actions":[{"SortOrder":0,"Operation":"clear","StateKey":"missing_focus_title","StateKind":"text"},{"SortOrder":1,"Operation":"clear","StateKey":"missing_focus_detail","StateKind":"text"},{"SortOrder":2,"Operation":"clear","StateKey":"missing_focus_tasks","StateKind":"number"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]}]
-            """
+            ChoicesJson = WebsiteMissingFeatureChoicesJson
+        })
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteAddMissingFeatureStepsV4 =
+    [
+        .. WebsiteAddMissingFeatureStepsV3.Take(WebsiteAddMissingFeatureStepsV3.Count - 1),
+        .. CreateWebsiteVerificationSteps(12,
+            "Title: {state.missing_focus_title}\n{output.missing_feature}"),
+        new("choose-missing-feature-next-v3", new DevWorkflowStep
+        {
+            SortOrder = 15, StepType = "Choice", Title = "Choose what happens next",
+            ChoicePrompt = "What next for this feature?",
+            ChoicesJson = WebsiteMissingFeatureChoicesJson
         })
     ];
 
@@ -416,7 +433,7 @@ public static class DevWorkflowDefaults
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-builder-flow", "Website builder flow",
             WebsiteWorkflowVariables,
-            WebsiteStepsV8,
+            WebsiteStepsV9,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
                 ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
@@ -486,7 +503,7 @@ public static class DevWorkflowDefaults
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-add-missing-feature-flow", "Website add missing feature",
             WebsiteWorkflowVariables,
-            WebsiteAddMissingFeatureStepsV3,
+            WebsiteAddMissingFeatureStepsV4,
             Replacements:
             [
                 new("paste-qa-report", WebsiteAddMissingFeatureStepsV1[1].Step,
@@ -597,6 +614,49 @@ public static class DevWorkflowDefaults
         CreateGitCommitPushStep(firstSortOrder + 1),
         CreateGenericDeployStep(firstSortOrder + 2),
         CreateExplainedDeploymentConfirmationStep(firstSortOrder + 3)
+    ];
+
+    private static IReadOnlyList<DevWorkflowStepSeed> CreateWebsiteVerificationSteps(
+        int firstSortOrder, string pickedItemsTemplate) =>
+    [
+        new("copy-verification-prompt-v1", new DevWorkflowStep
+        {
+            SortOrder = firstSortOrder,
+            StepType = "Wrap & Copy",
+            Title = "Copy verify prompt",
+            Text = "Paste Codex's full output. It will be wrapped in a verification prompt.",
+            WrapPrefix = WebsiteVerificationPromptPrefix.Replace(
+                "{picked_items}", pickedItemsTemplate, StringComparison.Ordinal),
+            WrapSuffix = WebsiteVerificationPromptSuffix
+        }),
+        new("paste-verification-v1", new DevWorkflowStep
+        {
+            SortOrder = firstSortOrder + 1,
+            StepType = "Paste list",
+            Title = "Paste verification",
+            OutputName = "verification"
+        }),
+        new("review-verification-v1", new DevWorkflowStep
+        {
+            SortOrder = firstSortOrder + 2,
+            StepType = "Review list",
+            Title = "Review verification",
+            InputName = "verification",
+            ReviewRulesJson = """
+            [{"Field":"status","Value":"Done","Negate":false,"Action":{"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{item.title}","DisplayLabel":"QA report"}}]
+            """,
+            ReviewButtonsJson = """
+            [{"Label":"Block","Field":"status","Value":"Done","Negate":true,"Action":{"Operation":"append list","StateKey":"blocked_items","StateKind":"list","ValueTemplate":"{item}","DisplayLabel":"Blocked items"}}]
+            """,
+            ReviewPromptLabel = "Copy block-or-keep prompt",
+            ReviewPromptField = "status",
+            ReviewPromptValue = "Done",
+            ReviewPromptNegate = true,
+            ReviewPromptTemplate = WebsiteBlockOrKeepPrompt,
+            CompletionActionsJson = """
+            [{"Operation":"append log","StateKey":"batch_history","StateKind":"log","ValueTemplate":"{output.arc_title}: {count.Done} done / {count.Partial} partial / {count.Not done} not done\n\n{items}","DisplayLabel":"Batch history"}]
+            """
+        })
     ];
 
     private static IReadOnlyList<DevWorkflowCompletionActionSeed>
@@ -878,6 +938,64 @@ public static class DevWorkflowDefaults
     At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing everything you did across all changes>"
 
     {project.constraints}
+    """;
+
+    private const string WebsiteMissingFeatureChoicesJson = """
+    [{"Label":"Continue","Actions":[]},{"Label":"Done","Actions":[{"SortOrder":0,"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{state.missing_focus_title}"},{"SortOrder":1,"Operation":"clear","StateKey":"missing_focus_title","StateKind":"text"},{"SortOrder":2,"Operation":"clear","StateKey":"missing_focus_detail","StateKind":"text"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_tasks","StateKind":"number"},{"SortOrder":4,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]},{"Label":"Abandon","Actions":[{"SortOrder":0,"Operation":"clear","StateKey":"missing_focus_title","StateKind":"text"},{"SortOrder":1,"Operation":"clear","StateKey":"missing_focus_detail","StateKind":"text"},{"SortOrder":2,"Operation":"clear","StateKey":"missing_focus_tasks","StateKind":"number"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]}]
+    """;
+
+    private const string WebsiteVerificationPromptPrefix = """
+    You are verifying whether a code change (Codex output) successfully addressed the QA items it was supposed to fix.
+
+    TASK TITLE: {output.arc_title}
+
+    TASK PROMPT GIVEN TO CODEX:
+    {output.codex_prompt}
+
+    QA ITEMS THIS BATCH WAS SUPPOSED TO ADDRESS:
+    {picked_items}
+
+    CODEX OUTPUT:
+    """;
+
+    private const string WebsiteVerificationPromptSuffix = """
+    INSTRUCTIONS:
+    For each QA item listed above, determine whether the Codex output addressed it.
+    Use the exact picked-item title. Classify the result as Done, Partial, or Not done.
+
+    Respond ONLY with a JSON code block in this exact shape:
+
+    ```json
+    {
+      "items": [
+        {
+          "title": "<exact picked title>",
+          "status": "Done|Partial|Not done",
+          "note": "Brief explanation"
+        }
+      ]
+    }
+    ```
+
+    Include ALL QA items from the list above. No commentary outside the code block.
+
+    {project.constraints}
+    """;
+
+    private const string WebsiteBlockOrKeepPrompt = """
+    I need help deciding whether to block these QA items from future automated task picks.
+
+    CONTEXT: I am building a website using an automated workflow where a QA agent finds issues, they get picked for Codex (an AI coding agent) to fix, and the results are verified. Items that Codex cannot fix (infrastructure, deployment config, external service issues) should be BLOCKED so they stop wasting cycles.
+
+    ITEMS TO EVALUATE:
+    {items}
+
+    QUESTION: Can each issue be fixed by editing source code files in the repo, or does it require manual action outside of code (hosting dashboard, DNS config, third-party service setup, environment variables, etc.)?
+
+    For each item, respond with exactly one of:
+    BLOCK — if this requires action outside of code changes
+    KEEP — if this can be fixed by editing source code
+    Then briefly explain why.
     """;
 
     private const string WebsiteDeploymentFailurePrompt = """

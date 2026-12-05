@@ -58,6 +58,13 @@ public class DevWorkflowStep
     public string ConditionReason { get; set; } = "";
     public string ChoicePrompt { get; set; } = "";
     public string ChoicesJson { get; set; } = "[]";
+    public string ReviewRulesJson { get; set; } = "[]";
+    public string ReviewButtonsJson { get; set; } = "[]";
+    public string ReviewPromptLabel { get; set; } = "";
+    public string ReviewPromptTemplate { get; set; } = "";
+    public string ReviewPromptField { get; set; } = "";
+    public string ReviewPromptValue { get; set; } = "";
+    public bool? ReviewPromptNegate { get; set; } = false;
 }
 
 public sealed class DevWorkflowPasteSection
@@ -301,6 +308,23 @@ public sealed class DevWorkflowChoice
 {
     public string Label { get; set; } = "";
     public List<DevWorkflowCompletionAction> Actions { get; set; } = [];
+}
+
+public sealed class DevWorkflowReviewRule
+{
+    public string Field { get; set; } = "";
+    public string Value { get; set; } = "";
+    public bool Negate { get; set; }
+    public DevWorkflowCompletionAction Action { get; set; } = new();
+}
+
+public sealed class DevWorkflowReviewButton
+{
+    public string Label { get; set; } = "";
+    public string Field { get; set; } = "";
+    public string Value { get; set; } = "";
+    public bool Negate { get; set; }
+    public DevWorkflowCompletionAction Action { get; set; } = new();
 }
 
 [Table("dev_project_prompt_migrations")]

@@ -323,6 +323,13 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConditionReason TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ChoicePrompt TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ChoicesJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewRulesJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewButtonsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptLabel TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptField TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptValue TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptNegate INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN RemoveButtonLabel TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -363,6 +370,13 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionReason = '' WHERE ConditionReason IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ChoicePrompt = '' WHERE ChoicePrompt IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ChoicesJson = '[]' WHERE ChoicesJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewRulesJson = '[]' WHERE ReviewRulesJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewButtonsJson = '[]' WHERE ReviewButtonsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptLabel = '' WHERE ReviewPromptLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptTemplate = '' WHERE ReviewPromptTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptField = '' WHERE ReviewPromptField IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptValue = '' WHERE ReviewPromptValue IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptNegate = 0 WHERE ReviewPromptNegate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
@@ -834,7 +848,14 @@ public class DevWorkflowService
         NormalizeSeedText(left.ConditionMode) == NormalizeSeedText(right.ConditionMode) &&
         NormalizeSeedText(left.ConditionReason) == NormalizeSeedText(right.ConditionReason) &&
         NormalizeSeedText(left.ChoicePrompt) == NormalizeSeedText(right.ChoicePrompt) &&
-        NormalizeSeedText(left.ChoicesJson) == NormalizeSeedText(right.ChoicesJson);
+        NormalizeSeedText(left.ChoicesJson) == NormalizeSeedText(right.ChoicesJson) &&
+        NormalizeSeedText(left.ReviewRulesJson) == NormalizeSeedText(right.ReviewRulesJson) &&
+        NormalizeSeedText(left.ReviewButtonsJson) == NormalizeSeedText(right.ReviewButtonsJson) &&
+        NormalizeSeedText(left.ReviewPromptLabel) == NormalizeSeedText(right.ReviewPromptLabel) &&
+        NormalizeSeedText(left.ReviewPromptTemplate) == NormalizeSeedText(right.ReviewPromptTemplate) &&
+        NormalizeSeedText(left.ReviewPromptField) == NormalizeSeedText(right.ReviewPromptField) &&
+        NormalizeSeedText(left.ReviewPromptValue) == NormalizeSeedText(right.ReviewPromptValue) &&
+        (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -878,6 +899,13 @@ public class DevWorkflowService
         target.ConditionReason = source.ConditionReason;
         target.ChoicePrompt = source.ChoicePrompt;
         target.ChoicesJson = source.ChoicesJson;
+        target.ReviewRulesJson = source.ReviewRulesJson;
+        target.ReviewButtonsJson = source.ReviewButtonsJson;
+        target.ReviewPromptLabel = source.ReviewPromptLabel;
+        target.ReviewPromptTemplate = source.ReviewPromptTemplate;
+        target.ReviewPromptField = source.ReviewPromptField;
+        target.ReviewPromptValue = source.ReviewPromptValue;
+        target.ReviewPromptNegate = source.ReviewPromptNegate;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -942,7 +970,14 @@ public class DevWorkflowService
         ConditionMode = source.ConditionMode,
         ConditionReason = source.ConditionReason,
         ChoicePrompt = source.ChoicePrompt,
-        ChoicesJson = source.ChoicesJson
+        ChoicesJson = source.ChoicesJson,
+        ReviewRulesJson = source.ReviewRulesJson,
+        ReviewButtonsJson = source.ReviewButtonsJson,
+        ReviewPromptLabel = source.ReviewPromptLabel,
+        ReviewPromptTemplate = source.ReviewPromptTemplate,
+        ReviewPromptField = source.ReviewPromptField,
+        ReviewPromptValue = source.ReviewPromptValue,
+        ReviewPromptNegate = source.ReviewPromptNegate
     };
 
     private static DevWorkflowCompletionAction CloneCompletionAction(
@@ -1053,7 +1088,14 @@ public class DevWorkflowService
         ConditionMode = NormalizeSeedText(source.ConditionMode),
         ConditionReason = NormalizeSeedText(source.ConditionReason),
         ChoicePrompt = NormalizeSeedText(source.ChoicePrompt),
-        ChoicesJson = NormalizeSeedText(source.ChoicesJson)
+        ChoicesJson = NormalizeSeedText(source.ChoicesJson),
+        ReviewRulesJson = NormalizeSeedText(source.ReviewRulesJson),
+        ReviewButtonsJson = NormalizeSeedText(source.ReviewButtonsJson),
+        ReviewPromptLabel = NormalizeSeedText(source.ReviewPromptLabel),
+        ReviewPromptTemplate = NormalizeSeedText(source.ReviewPromptTemplate),
+        ReviewPromptField = NormalizeSeedText(source.ReviewPromptField),
+        ReviewPromptValue = NormalizeSeedText(source.ReviewPromptValue),
+        ReviewPromptNegate = source.ReviewPromptNegate ?? false
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -1598,11 +1640,17 @@ public class DevWorkflowService
 
     public async Task<DevTemplateExpansionResult> ExpandProjectTemplateAsync(
         string username, string? template, DevWorkflowProject? project,
-        IReadOnlyDictionary<string, string>? outputs = null, string? input = null)
+        IReadOnlyDictionary<string, string>? outputs = null, string? input = null,
+        IReadOnlyDictionary<string, string>? context = null)
     {
         string expanded = (template ?? "").ReplaceLineEndings("\n");
         expanded = expanded.Replace("{input}", (input ?? "").ReplaceLineEndings("\n"),
             StringComparison.OrdinalIgnoreCase);
+        if (context != null)
+            foreach (var pair in context)
+                expanded = expanded.Replace("{" + pair.Key + "}",
+                    (pair.Value ?? "").ReplaceLineEndings("\n"),
+                    StringComparison.OrdinalIgnoreCase);
         expanded = ReplaceProjectPlaceholder(expanded, ProjectNamePlaceholder, project?.Name ?? "");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectContextPlaceholder, project?.ProjectContext ?? "");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectClosingPlaceholder, project?.PromptClosing ?? "");

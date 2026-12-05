@@ -59,6 +59,7 @@ public class DevWorkflowView : ContentView
         public string Output { get; set; } = "";
         public bool CompletionActionsApplied { get; set; }
         public string Choice { get; set; } = "";
+        public HashSet<string> UsedReviewButtons { get; set; } = new(StringComparer.Ordinal);
     }
 
     private enum ConstraintAddMode
@@ -429,9 +430,10 @@ public class DevWorkflowView : ContentView
                 DevPublishAction.CustomCommand;
         bool confirmStep = step.StepType == "Check & confirm";
         bool choiceStep = step.StepType == "Choice";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice");
+        bool reviewStep = step.StepType == "Review list";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice" or "Review list");
         checkBox.IsEnabled = !extended;
-        if (processStep || deployStep || confirmStep || choiceStep) checkBox.IsEnabled = false;
+        if (processStep || deployStep || confirmStep || choiceStep || reviewStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -591,6 +593,8 @@ public class DevWorkflowView : ContentView
                 actions.Children.Add(choiceButton);
             }
         }
+        if (reviewStep && !state.Skipped)
+            stack.Children.Add(BuildReviewListControls(step));
         if (step.StepType == "Check" && !state.Done && !state.Skipped &&
             _checkResultsByStep.TryGetValue(step.Id, out var checkResult))
         {
@@ -1657,6 +1661,242 @@ public class DevWorkflowView : ContentView
         }
     }
 
+    private static List<DevWorkflowReviewRule> ReadReviewRules(string? json)
+    {
+        try { return JsonSerializer.Deserialize<List<DevWorkflowReviewRule>>(json ?? "[]") ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    private static List<DevWorkflowReviewButton> ReadReviewButtons(string? json)
+    {
+        try { return JsonSerializer.Deserialize<List<DevWorkflowReviewButton>>(json ?? "[]") ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    private static string ReviewField(DevWorkflowListItem item, string field)
+    {
+        if (field.Equals("title", StringComparison.OrdinalIgnoreCase)) return item.Title;
+        if (field.Equals("group", StringComparison.OrdinalIgnoreCase)) return item.Group;
+        var pair = item.Fields.FirstOrDefault(candidate =>
+            string.Equals(candidate.Key, field, StringComparison.OrdinalIgnoreCase));
+        if (pair.Key == null) return "";
+        var value = pair.Value;
+        return value.Items == null ? value.Text ?? "" : string.Join(", ", value.Items);
+    }
+
+    private static bool ReviewMatches(
+        DevWorkflowListItem item, string field, string value, bool negate)
+    {
+        bool equal = string.Equals(ReviewField(item, field).Trim(), value.Trim(),
+            StringComparison.OrdinalIgnoreCase);
+        return negate ? !equal : equal;
+    }
+
+    private static string ReviewItemJson(DevWorkflowListItem item)
+    {
+        var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["title"] = item.Title
+        };
+        if (!string.IsNullOrWhiteSpace(item.Group)) values["group"] = item.Group;
+        foreach (var field in item.Fields)
+            values[field.Key] = field.Value.Items ?? (object?)field.Value.Text ?? "";
+        return JsonSerializer.Serialize(values);
+    }
+
+    private static string FormatReviewItems(IEnumerable<DevWorkflowListItem> source)
+    {
+        return string.Join("\n", source.Select(item =>
+        {
+            string status = ReviewField(item, "status").Trim();
+            string note = ReviewField(item, "note").Trim();
+            string prefix = status.Length == 0 ? "" : $"[{status}] ";
+            return prefix + item.Title + (note.Length == 0 ? "" : $" — {note}");
+        }));
+    }
+
+    private static Dictionary<string, string> ReviewItemContext(DevWorkflowListItem item)
+    {
+        var context = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["item"] = ReviewItemJson(item),
+            ["item.title"] = item.Title,
+            ["item.group"] = item.Group,
+            ["item.status"] = ReviewField(item, "status"),
+            ["item.note"] = ReviewField(item, "note")
+        };
+        foreach (var field in item.Fields)
+            context["item." + field.Key] = ReviewField(item, field.Key);
+        return context;
+    }
+
+    private static Dictionary<string, string> ReviewAggregateContext(
+        IReadOnlyList<DevWorkflowListItem> items)
+    {
+        var context = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["items"] = FormatReviewItems(items)
+        };
+        foreach (var group in items.GroupBy(item => ReviewField(item, "status").Trim(),
+                     StringComparer.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(group.Key))
+                context["count." + group.Key] = group.Count().ToString(
+                    System.Globalization.CultureInfo.InvariantCulture);
+        foreach (string status in new[] { "Done", "Partial", "Not done" })
+            context.TryAdd("count." + status, "0");
+        return context;
+    }
+
+    private View BuildReviewListControls(DevWorkflowStep step)
+    {
+        var stack = new VerticalStackLayout { Spacing = 8 };
+        var state = StateFor(step);
+        if (string.IsNullOrWhiteSpace(step.InputName) ||
+            !_outputs.TryGetValue(step.InputName, out string? source) ||
+            string.IsNullOrWhiteSpace(source))
+        {
+            stack.Children.Add((new Label
+            {
+                Text = $"Run the earlier step that produces {{output.{step.InputName}}}.",
+                FontSize = 12
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText2));
+            return stack;
+        }
+        List<DevWorkflowListItem> items;
+        try { items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(source) ?? []; }
+        catch (JsonException)
+        {
+            stack.Children.Add((new Label { Text = "The review source is not a valid list." })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText));
+            return stack;
+        }
+        var buttons = ReadReviewButtons(step.ReviewButtonsJson);
+        foreach (var item in items)
+        {
+            var itemStack = new VerticalStackLayout { Spacing = 4 };
+            itemStack.Children.Add((new Label
+            {
+                Text = (string.IsNullOrWhiteSpace(item.Group) ? "" : $"[{item.Group}] ") + item.Title,
+                FontAttributes = FontAttributes.Bold,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+            foreach (var field in item.Fields)
+            {
+                string fieldValue = field.Value.Items == null
+                    ? field.Value.Text ?? ""
+                    : string.Join(", ", field.Value.Items);
+                if (fieldValue.Length == 0) continue;
+                itemStack.Children.Add((new Label
+                {
+                    Text = $"{field.Key}: {fieldValue}", FontSize = 11,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+            }
+            if (!state.Done)
+                foreach (var buttonDefinition in buttons.Where(button => ReviewMatches(
+                             item, button.Field, button.Value, button.Negate)))
+                {
+                    string useKey = item.SourceIndex + ":" + buttonDefinition.Label;
+                    if (state.UsedReviewButtons.Contains(useKey)) continue;
+                    var button = Small(buttonDefinition.Label, ThemeKey.SecondaryButtonBackground);
+                    button.Clicked += async (_, _) => await GuardRunAsync(() =>
+                        ApplyReviewButtonAsync(step, item, buttonDefinition, useKey));
+                    itemStack.Children.Add(button);
+                }
+            stack.Children.Add(Card(itemStack));
+        }
+        if (!state.Done && !string.IsNullOrWhiteSpace(step.ReviewPromptTemplate))
+        {
+            var matching = items.Where(item => ReviewMatches(item,
+                step.ReviewPromptField, step.ReviewPromptValue,
+                step.ReviewPromptNegate == true)).ToList();
+            if (matching.Count > 0)
+            {
+                var copyPrompt = Button(
+                    string.IsNullOrWhiteSpace(step.ReviewPromptLabel)
+                        ? "Copy prompt for these items"
+                        : step.ReviewPromptLabel,
+                    ThemeKey.SecondaryButtonBackground);
+                copyPrompt.Clicked += async (_, _) => await GuardRunAsync(() =>
+                    CopyReviewPromptAsync(step, matching));
+                stack.Children.Add(copyPrompt);
+            }
+        }
+        if (!state.Done)
+        {
+            var finish = Button("Finish review", ThemeKey.SuccessButtonBackground);
+            finish.Clicked += async (_, _) => await GuardRunAsync(() => FinishReviewAsync(step, items));
+            stack.Children.Add(finish);
+        }
+        return stack;
+    }
+
+    private async Task ApplyReviewButtonAsync(DevWorkflowStep step, DevWorkflowListItem item,
+        DevWorkflowReviewButton button, string useKey)
+    {
+        var state = StateFor(step);
+        if (!state.UsedReviewButtons.Add(useKey)) return;
+        var expanded = await ExpandMemoryActionsAsync([button.Action], context: ReviewItemContext(item));
+        BeginRun();
+        _run!.StateJson = JsonSerializer.Serialize(_runStates);
+        _run.OutputsJson = JsonSerializer.Serialize(_outputs);
+        await _service.SaveRunAndApplyMemoryActionsAsync(_run, expanded);
+        if (_selectedProject != null)
+        {
+            _projectMemory = await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
+            _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
+        }
+        state.Message = $"{button.Label}: {item.Title}";
+        BuildRunUI();
+    }
+
+    private async Task CopyReviewPromptAsync(
+        DevWorkflowStep step, IReadOnlyList<DevWorkflowListItem> items)
+    {
+        var expansion = await _service.ExpandProjectTemplateAsync(
+            Username, step.ReviewPromptTemplate, _selectedProject, _outputs,
+            context: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["items"] = FormatReviewItems(items)
+            });
+        if (!HandleMissingReferences(step, expansion.MissingVariables, expansion.MissingOutputs)) return;
+        await Clipboard.SetTextAsync(expansion.Text);
+        StateFor(step).Message = $"Copied prompt for {items.Count} item(s).";
+        BuildRunUI();
+    }
+
+    private async Task FinishReviewAsync(
+        DevWorkflowStep step, IReadOnlyList<DevWorkflowListItem> items)
+    {
+        var expanded = new List<DevExpandedCompletionAction>();
+        var changes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in ReadReviewRules(step.ReviewRulesJson))
+        {
+            foreach (var item in items.Where(item => ReviewMatches(
+                         item, rule.Field, rule.Value, rule.Negate)))
+            {
+                expanded.AddRange(await ExpandMemoryActionsAsync(
+                    [rule.Action], context: ReviewItemContext(item)));
+                string label = string.IsNullOrWhiteSpace(rule.Action.DisplayLabel)
+                    ? rule.Action.StateKey
+                    : rule.Action.DisplayLabel;
+                string key = rule.Action.Operation + " " + label;
+                changes[key] = changes.GetValueOrDefault(key) + 1;
+            }
+        }
+        var aggregateContext = ReviewAggregateContext(items);
+        expanded.AddRange(await ExpandMemoryActionsAsync(
+            ReadMemoryActions(step.CompletionActionsJson), context: aggregateContext));
+        var state = StateFor(step);
+        state.Done = true;
+        state.Skipped = false;
+        state.Message = changes.Count == 0
+            ? $"Reviewed {items.Count} item(s)."
+            : $"Reviewed {items.Count} item(s): " + string.Join(", ",
+                changes.Select(change => $"{change.Key} ({change.Value})")) + ".";
+        await AdvanceAsync(step, expandedActionsOverride: expanded);
+    }
+
     private async Task BlockPickedItemAsync(DevWorkflowStep step, string title)
     {
         if (_selectedProject == null || string.IsNullOrWhiteSpace(step.OutputName) ||
@@ -1863,6 +2103,8 @@ public class DevWorkflowView : ContentView
         var page = PopupHostPage();
         if (page == null) return;
         string value = DevWorkflowService.FormatProjectMemory(memory);
+        string copyValue = value;
+        string copyLabel = "Copy all";
         ViewportPopupHandle? popup = null;
         View body;
         if (memory.Kind == "list")
@@ -1902,6 +2144,69 @@ public class DevWorkflowView : ContentView
             }
             body = rows;
         }
+        else if (memory.Kind == "log")
+        {
+            List<DevWorkflowLogEntry> entries;
+            try { entries = JsonSerializer.Deserialize<List<DevWorkflowLogEntry>>(memory.Value) ?? []; }
+            catch (JsonException) { entries = []; }
+            DateTime earliest = entries.Count == 0
+                ? DateTime.Today.AddDays(-30)
+                : entries.Min(entry => entry.Timestamp.ToLocalTime().Date);
+            var from = new DatePicker
+            {
+                Date = DateTime.Today.AddDays(-30) < earliest ? earliest : DateTime.Today.AddDays(-30),
+                MinimumDate = earliest.AddYears(-1), MaximumDate = DateTime.Today
+            }.ThemeColor(DatePicker.BackgroundColorProperty, ThemeKey.InputBackground);
+            var to = new DatePicker
+            {
+                Date = DateTime.Today, MinimumDate = earliest.AddYears(-1), MaximumDate = DateTime.Today
+            }.ThemeColor(DatePicker.BackgroundColorProperty, ThemeKey.InputBackground);
+            var filtered = (new Editor
+            {
+                IsReadOnly = true, FontFamily = "Consolas", MinimumHeightRequest = 300,
+                AutoSize = EditorAutoSizeOption.TextChanges
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
+              .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText);
+            void RebuildLogFilter()
+            {
+                DateTime fromDate = from.Date;
+                DateTime through = to.Date.AddDays(1);
+                copyValue = string.Join("\n\n", entries
+                    .Where(entry =>
+                    {
+                        DateTime local = entry.Timestamp.ToLocalTime();
+                        return local >= fromDate && local < through;
+                    })
+                    .OrderByDescending(entry => entry.Timestamp)
+                    .Select(entry => $"{entry.Timestamp.ToLocalTime():yyyy-MM-dd — HH:mm}\n{entry.Text}"));
+                filtered.Text = copyValue.Length == 0 ? "No entries in this date range." : copyValue;
+            }
+            from.DateSelected += (_, _) => RebuildLogFilter();
+            to.DateSelected += (_, _) => RebuildLogFilter();
+            RebuildLogFilter();
+            copyLabel = "Copy filtered";
+            body = new VerticalStackLayout
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new HorizontalStackLayout
+                    {
+                        Spacing = 7,
+                        Children =
+                        {
+                            (new Label { Text = "From", VerticalOptions = LayoutOptions.Center })
+                                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                            from,
+                            (new Label { Text = "To", VerticalOptions = LayoutOptions.Center })
+                                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                            to
+                        }
+                    },
+                    filtered
+                }
+            };
+        }
         else
             body = (new Editor
         {
@@ -1912,9 +2217,9 @@ public class DevWorkflowView : ContentView
             AutoSize = EditorAutoSizeOption.TextChanges
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
           .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText);
-        var copy = Button("Copy all", ThemeKey.ButtonPrimaryBackground);
+        var copy = Button(copyLabel, ThemeKey.ButtonPrimaryBackground);
         var close = Button("Close", ThemeKey.NeutralDarkButton);
-        copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(value);
+        copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(copyValue);
         close.Clicked += (_, _) => popup?.Close();
         popup = ViewportPopup.Show(page, body, PopupButtons(copy, close),
             PopupHeader(string.IsNullOrWhiteSpace(memory.DisplayLabel)
@@ -2660,13 +2965,14 @@ public class DevWorkflowView : ContentView
     }
 
     private async Task<List<DevExpandedCompletionAction>> ExpandMemoryActionsAsync(
-        IEnumerable<DevWorkflowCompletionAction> actions, string? input = null)
+        IEnumerable<DevWorkflowCompletionAction> actions, string? input = null,
+        IReadOnlyDictionary<string, string>? context = null)
     {
         var expanded = new List<DevExpandedCompletionAction>();
         foreach (var action in actions.OrderBy(action => action.SortOrder).ThenBy(action => action.Id))
         {
             var result = await _service.ExpandProjectTemplateAsync(
-                Username, action.ValueTemplate, _selectedProject, _outputs, input);
+                Username, action.ValueTemplate, _selectedProject, _outputs, input, context);
             if (result.MissingVariables.Count > 0)
                 throw new InvalidOperationException("Missing project variable(s) for memory action: " +
                     string.Join(", ", result.MissingVariables));
@@ -2714,16 +3020,19 @@ public class DevWorkflowView : ContentView
     }
 
     private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false,
-        IReadOnlyList<DevWorkflowCompletionAction>? explicitActions = null)
+        IReadOnlyList<DevWorkflowCompletionAction>? explicitActions = null,
+        IReadOnlyList<DevExpandedCompletionAction>? expandedActionsOverride = null)
     {
         BeginRun();
         var state = StateFor(step);
         var stepActions = explicitActions ?? ReadMemoryActions(step.CompletionActionsJson);
         bool completeBeforeActions = _steps.Count > 0 && _steps.All(IsFinished) &&
                                      _runStates.Values.Any(item => item.Done);
-        if (state.Done && !state.CompletionActionsApplied && stepActions.Count > 0)
+        if (state.Done && !state.CompletionActionsApplied &&
+            (stepActions.Count > 0 || expandedActionsOverride != null))
         {
-            var expandedStepActions = await ExpandMemoryActionsAsync(stepActions, state.LastInput);
+            var expandedStepActions = expandedActionsOverride?.ToList() ??
+                                      await ExpandMemoryActionsAsync(stepActions, state.LastInput);
             state.CompletionActionsApplied = true;
             _run!.StateJson = JsonSerializer.Serialize(_runStates);
             _run.OutputsJson = JsonSerializer.Serialize(_outputs);
