@@ -128,7 +128,10 @@ public class DevWorkflowEditorView : ContentView
         var current = _editingStep;
         var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Paste JSON", "Read items", "Pick items", "Review list", "Git commit & push", "Run command", "Vercel deploy", "Deploy", "Choice" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
-            .Append(current?.StepType ?? "Manual").Distinct().ToArray();
+            .Append(current?.StepType ?? "Manual")
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(DisplayHandler, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         var type = new Picker
         {
             Title = "Step type",
@@ -161,7 +164,10 @@ public class DevWorkflowEditorView : ContentView
                 new Label { Text = "Copy all programming constraints", VerticalOptions = LayoutOptions.Center }
             }
         };
-        var checkKinds = _service.CheckHandlers.Values.OrderBy(handler => handler.DisplayName).ToList();
+        var checkKinds = _service.CheckHandlers.Values
+            .OrderBy(handler => handler.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(handler => handler.Kind, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         int selectedCheckIndex = Math.Max(0, checkKinds.FindIndex(handler =>
             string.Equals(handler.Kind, current?.CheckKind, StringComparison.Ordinal)));
         var checkPicker = new Picker
@@ -417,8 +423,12 @@ public class DevWorkflowEditorView : ContentView
         var end = Field("END marker (empty for label)", current?.EndMarker);
         var yes = Field("Approved next step number (optional)", current?.ApprovedNext);
         var no = Field("Rejected next step number (optional)", current?.RejectedNext);
-        var parserNames = new[] { "marker block" }.Concat(_service.Handlers.Values.Where(h => h.IsParser).Select(h => h.Key))
-            .Append(current?.Parser ?? "marker block").Distinct().ToList();
+        var parserNames = new[] { "marker block" }
+            .Concat(_service.Handlers.Values.Where(h => h.IsParser).Select(h => h.Key))
+            .Append(current?.Parser ?? "marker block")
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(DisplayHandler, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var parser = (new Picker { ItemsSource = parserNames.Select(DisplayHandler).ToList(), SelectedIndex = parserNames.IndexOf(current?.Parser ?? "marker block") })
             .ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1);
         void UpdateFields()

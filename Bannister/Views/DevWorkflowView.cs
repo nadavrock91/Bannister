@@ -31,6 +31,8 @@ public class DevWorkflowView : ContentView
     private List<DevWorkflowProject> _projects = new();
     private Dictionary<int, int> _projectConstraintCounts = new();
     private readonly Dictionary<int, string> _projectFolders = new();
+    private readonly Dictionary<int, DevWorkflowProjectItemSourceBinding> _projectItemSourceBindings = new();
+    private readonly Dictionary<int, string> _projectItemSourceLabels = new();
     private DevWorkflow? _selected;
     private DevWorkflowProject? _selectedProject;
     private DevWorkflowProjectItemSourceBinding? _itemSourceBinding;
@@ -216,6 +218,20 @@ public class DevWorkflowView : ContentView
         _archivedVariableDefinitions = await _service.GetArchivedVariableDefinitionsAsync(Username);
         _projects = await _service.GetProjectsAsync(Username);
         _projectConstraintCounts = await _service.GetProjectConstraintCountsAsync(Username);
+        _projectItemSourceBindings.Clear();
+        _projectItemSourceLabels.Clear();
+        foreach (var binding in await _service.GetProjectItemSourceBindingsAsync(Username))
+            _projectItemSourceBindings[binding.ProjectId] = binding;
+        foreach (var project in _projects)
+        {
+            if (!_projectItemSourceBindings.TryGetValue(project.Id, out var binding) ||
+                !_service.ItemSources.TryGetValue(binding.SourceKey, out var source))
+                continue;
+            var scopes = await source.GetScopes(new DevItemSourceContext(Username, project));
+            string scopeName = scopes.FirstOrDefault(scope => string.Equals(
+                scope.Key, binding.ScopeKey, StringComparison.Ordinal))?.Name ?? binding.ScopeKey;
+            _projectItemSourceLabels[project.Id] = $"{source.DisplayName} → {scopeName}";
+        }
         if (_selectedProject != null)
             _selectedProject = _projects.FirstOrDefault(x => x.Id == _selectedProject.Id);
         _selectedProjectConstraints = _selectedProject == null
@@ -224,9 +240,11 @@ public class DevWorkflowView : ContentView
         _projectMemory = _selectedProject == null
             ? new()
             : await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
-        _itemSourceBinding = _selectedProject == null
-            ? null
-            : await _service.GetProjectItemSourceBindingAsync(Username, _selectedProject.Id);
+        _itemSourceBinding = _selectedProject != null &&
+                             _projectItemSourceBindings.TryGetValue(
+                                 _selectedProject.Id, out var selectedBinding)
+            ? selectedBinding
+            : null;
         _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
         _projectFolders.Clear();
         foreach (var project in _projects)
@@ -1162,7 +1180,10 @@ public class DevWorkflowView : ContentView
     {
         var page = PopupHostPage();
         if (page == null) return null;
-        var methods = _service.PublishMethods.Values.ToList();
+        var methods = _service.PublishMethods.Values
+            .OrderBy(method => method.Label, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(method => method.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         if (methods.Count == 0) return null;
         var custom = methods.FirstOrDefault(method =>
             method.Action == DevPublishAction.CustomCommand);
@@ -2312,6 +2333,16 @@ public class DevWorkflowView : ContentView
             item.Children.Add((new Label
             {
                 Text = $"Publishing: {publishMethod}",
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3,
+                classifyPageText: true));
+            string itemBinding = _projectItemSourceLabels.TryGetValue(project.Id, out var bindingLabel)
+                ? bindingLabel
+                : "Not set";
+            item.Children.Add((new Label
+            {
+                Text = $"Items: {itemBinding}",
                 FontSize = 11,
                 LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3,
@@ -3758,7 +3789,10 @@ public class DevWorkflowView : ContentView
         if (page == null) return;
         var variableDefinitions = await _service.GetVariableDefinitionsAsync(Username);
         var variableValues = await _service.GetProjectVariableValuesAsync(Username, project.Id);
-        var itemSources = _service.ItemSources.Values.OrderBy(source => source.DisplayName).ToList();
+        var itemSources = _service.ItemSources.Values
+            .OrderBy(source => source.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(source => source.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var existingItemBinding = await _service.GetProjectItemSourceBindingAsync(Username, project.Id);
         int itemSourceIndex = existingItemBinding == null ? -1 : itemSources.FindIndex(source =>
             string.Equals(source.Key, existingItemBinding.SourceKey, StringComparison.Ordinal));
@@ -3784,7 +3818,9 @@ public class DevWorkflowView : ContentView
                 return;
             }
             var source = itemSources[itemSourcePicker.SelectedIndex - 1];
-            itemScopes.AddRange(await source.GetScopes(new DevItemSourceContext(Username, project)));
+            itemScopes.AddRange((await source.GetScopes(new DevItemSourceContext(Username, project)))
+                .OrderBy(scope => scope.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(scope => scope.Key, StringComparer.OrdinalIgnoreCase));
             itemScopePicker.ItemsSource = itemScopes.Select(scope => scope.Name).ToList();
             int selectedScope = keepExisting && existingItemBinding != null &&
                                 string.Equals(existingItemBinding.SourceKey, source.Key, StringComparison.Ordinal)
@@ -3796,7 +3832,10 @@ public class DevWorkflowView : ContentView
         }
         itemSourcePicker.SelectedIndexChanged += async (_, _) => await UpdateItemScopesAsync(false);
         await UpdateItemScopesAsync(true);
-        var publishMethods = _service.PublishMethods.Values.ToList();
+        var publishMethods = _service.PublishMethods.Values
+            .OrderBy(method => method.Label, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(method => method.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var customPublishMethod = publishMethods.FirstOrDefault(method =>
             method.Action == DevPublishAction.CustomCommand);
         string publishCommandValue = (project.PublishCommand ?? "").ReplaceLineEndings("\n").Trim();
@@ -3875,7 +3914,7 @@ public class DevWorkflowView : ContentView
                 FontSize = 12,
                 LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-        var savePromptFields = Button("Save project settings and variables", ThemeKey.ButtonPrimaryBackground);
+        var saveProjectSettings = Button("Save", ThemeKey.ButtonPrimaryBackground);
         var addEntry = ThemedEditor("One or more project-specific programming constraints");
         var add = Button("Add", ThemeKey.SuccessButtonBackground);
         var archivedToggle = Button("Archived project-only constraints (0)", ThemeKey.NeutralDarkButton);
@@ -3923,7 +3962,6 @@ public class DevWorkflowView : ContentView
                 (new Label { Text = "Variables", FontSize = 12, FontAttributes = FontAttributes.Bold })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 variableRows,
-                PopupButtons(savePromptFields),
                 (new Label
                 {
                     Text = "Wrap & Copy appends the Applied order below. Shared globals can be enabled independently for this project.",
@@ -3958,7 +3996,60 @@ public class DevWorkflowView : ContentView
             }
         };
 
-        savePromptFields.Clicked += async (_, _) =>
+        string SelectedPublishMethodKey() => publishMethodPicker.SelectedIndex > 0
+            ? publishMethods[publishMethodPicker.SelectedIndex - 1].Key
+            : "";
+        string SelectedItemSourceKey() => itemSourcePicker.SelectedIndex > 0
+            ? itemSources[itemSourcePicker.SelectedIndex - 1].Key
+            : "";
+        string SelectedItemScopeKey() => itemScopePicker.SelectedIndex >= 0 &&
+                                         itemScopePicker.SelectedIndex < itemScopes.Count
+            ? itemScopes[itemScopePicker.SelectedIndex].Key
+            : "";
+        string savedPublishMethod = SelectedPublishMethodKey();
+        string savedPublishCommand = (publishCommandEditor.Text ?? "")
+            .ReplaceLineEndings("\n").Trim();
+        string savedItemSource = SelectedItemSourceKey();
+        string savedItemScope = SelectedItemScopeKey();
+        string savedProjectContext = (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim();
+        string savedPromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
+        var savedVariables = variableEditors.ToDictionary(
+            pair => pair.Key,
+            pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n"));
+
+        bool HasUnsavedProjectSettings() =>
+            !string.Equals(savedPublishMethod, SelectedPublishMethodKey(), StringComparison.Ordinal) ||
+            !string.Equals(savedPublishCommand,
+                (publishCommandEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                StringComparison.Ordinal) ||
+            !string.Equals(savedItemSource, SelectedItemSourceKey(), StringComparison.Ordinal) ||
+            !string.Equals(savedItemScope, SelectedItemScopeKey(), StringComparison.Ordinal) ||
+            !string.Equals(savedProjectContext,
+                (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                StringComparison.Ordinal) ||
+            !string.Equals(savedPromptClosing,
+                (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                StringComparison.Ordinal) ||
+            variableEditors.Any(pair => !string.Equals(
+                savedVariables.GetValueOrDefault(pair.Key, ""),
+                (pair.Value.Text ?? "").ReplaceLineEndings("\n"),
+                StringComparison.Ordinal));
+
+        void CaptureSavedProjectSettings()
+        {
+            savedPublishMethod = SelectedPublishMethodKey();
+            savedPublishCommand = (publishCommandEditor.Text ?? "")
+                .ReplaceLineEndings("\n").Trim();
+            savedItemSource = SelectedItemSourceKey();
+            savedItemScope = SelectedItemScopeKey();
+            savedProjectContext = (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim();
+            savedPromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
+            savedVariables = variableEditors.ToDictionary(
+                pair => pair.Key,
+                pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n"));
+        }
+
+        async Task<bool> SaveProjectSettingsAsync()
         {
             var selectedPublishMethod = publishMethodPicker.SelectedIndex > 0
                 ? publishMethods[publishMethodPicker.SelectedIndex - 1]
@@ -3970,7 +4061,7 @@ public class DevWorkflowView : ContentView
             {
                 status.Text = "Enter the publish command before saving Another command.";
                 publishCommandEditor.Focus();
-                return;
+                return false;
             }
             project.ProjectContext = (projectContext.Text ?? "").ReplaceLineEndings("\n").Trim();
             project.PromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
@@ -3985,21 +4076,50 @@ public class DevWorkflowView : ContentView
             {
                 status.Text = "Choose an item source scope before saving.";
                 itemScopePicker.Focus();
-                return;
+                return false;
             }
-            await _service.SaveProjectAsync(project);
-            await _service.SetProjectItemSourceBindingAsync(
-                Username, project.Id, selectedItemSourceKey, selectedItemScopeKey);
-            await _service.SaveProjectVariableValuesAsync(
-                Username, project.Id,
-                variableEditors.ToDictionary(
-                    pair => pair.Key,
-                    pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n")));
-            if (_selectedProject?.Id == project.Id) _selectedProject = project;
-            if (_selectedProject?.Id == project.Id)
-                _itemSourceBinding = await _service.GetProjectItemSourceBindingAsync(Username, project.Id);
-            status.Text = "Project settings and variable values saved.";
+            try
+            {
+                await _service.SaveProjectSettingsAsync(
+                    project, selectedItemSourceKey, selectedItemScopeKey,
+                    variableEditors.ToDictionary(
+                        pair => pair.Key,
+                        pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n")));
+                if (_selectedProject?.Id == project.Id) _selectedProject = project;
+                if (_selectedProject?.Id == project.Id)
+                    _itemSourceBinding = await _service.GetProjectItemSourceBindingAsync(
+                        Username, project.Id);
+                CaptureSavedProjectSettings();
+                status.Text = "Saved.";
+                saveProjectSettings.Text = "Saved";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                status.Text = "Could not save project settings: " + ex.Message;
+                saveProjectSettings.Text = "Save";
+                return false;
+            }
+        }
+
+        saveProjectSettings.Clicked += async (_, _) =>
+        {
+            saveProjectSettings.IsEnabled = false;
+            await SaveProjectSettingsAsync();
+            saveProjectSettings.IsEnabled = true;
         };
+        void MarkProjectSettingsDirty()
+        {
+            if (HasUnsavedProjectSettings()) saveProjectSettings.Text = "Save";
+        }
+        publishMethodPicker.SelectedIndexChanged += (_, _) => MarkProjectSettingsDirty();
+        publishCommandEditor.TextChanged += (_, _) => MarkProjectSettingsDirty();
+        itemSourcePicker.SelectedIndexChanged += (_, _) => MarkProjectSettingsDirty();
+        itemScopePicker.SelectedIndexChanged += (_, _) => MarkProjectSettingsDirty();
+        projectContext.TextChanged += (_, _) => MarkProjectSettingsDirty();
+        promptClosing.TextChanged += (_, _) => MarkProjectSettingsDirty();
+        foreach (var editor in variableEditors.Values)
+            editor.TextChanged += (_, _) => MarkProjectSettingsDirty();
 
         async Task ReloadRowsAsync()
         {
@@ -4309,8 +4429,15 @@ public class DevWorkflowView : ContentView
 
         var close = Button("Close", ThemeKey.SecondaryButtonBackground);
         ViewportPopupHandle? popup = null;
-        close.Clicked += (_, _) =>
+        close.Clicked += async (_, _) =>
         {
+            if (HasUnsavedProjectSettings())
+            {
+                bool saveBeforeClosing = await ShowSaveOrDiscardAsync(
+                    "Unsaved project settings",
+                    "Save changes to publishing, items, project prompt, and variables before closing?");
+                if (saveBeforeClosing && !await SaveProjectSettingsAsync()) return;
+            }
             if (!closed.TrySetResult(true)) return;
             popup?.Close();
         };
@@ -4318,7 +4445,7 @@ public class DevWorkflowView : ContentView
         popup = ViewportPopup.Show(
             page,
             body,
-            PopupButtons(close),
+            PopupButtons(saveProjectSettings, close),
             PopupHeader($"{project.Name} settings / constraints"),
             maximumWidth: 820,
             maximumHeight: 760);
@@ -4549,6 +4676,37 @@ public class DevWorkflowView : ContentView
             page,
             content,
             PopupButtons(confirm, cancel),
+            PopupHeader(title),
+            maximumWidth: 680,
+            maximumHeight: 520);
+        return await result.Task;
+    }
+
+    private async Task<bool> ShowSaveOrDiscardAsync(string title, string message)
+    {
+        var page = PopupHostPage();
+        if (page == null) return false;
+        var result = new TaskCompletionSource<bool>();
+        var content = (new Label
+        {
+            Text = message,
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var save = Button("Save", ThemeKey.SuccessButtonBackground);
+        var discard = Button("Discard", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        void Complete(bool value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        save.Clicked += (_, _) => Complete(true);
+        discard.Clicked += (_, _) => Complete(false);
+        popup = ViewportPopup.Show(
+            page,
+            content,
+            PopupButtons(save, discard),
             PopupHeader(title),
             maximumWidth: 680,
             maximumHeight: 520);

@@ -3574,6 +3574,75 @@ public class DevWorkflowService
         if (project.Id == 0) await conn.InsertAsync(project); else await conn.UpdateAsync(project);
     }
 
+    public async Task SaveProjectSettingsAsync(
+        DevWorkflowProject project,
+        string sourceKey,
+        string scopeKey,
+        IReadOnlyDictionary<int, string> variableValues)
+    {
+        await InitAsync();
+        sourceKey = (sourceKey ?? "").ReplaceLineEndings("\n").Trim();
+        scopeKey = (scopeKey ?? "").ReplaceLineEndings("\n").Trim();
+        if ((sourceKey.Length == 0) != (scopeKey.Length == 0))
+            throw new InvalidOperationException("Choose both an item source and scope.");
+        if (sourceKey.Length > 0 && !ItemSources.ContainsKey(sourceKey))
+            throw new InvalidOperationException("The selected item source is unavailable.");
+
+        string username = project.Username;
+        int projectId = project.Id;
+        var normalizedValues = variableValues.ToDictionary(
+            pair => pair.Key,
+            pair => (pair.Value ?? "").ReplaceLineEndings("\n").Trim());
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            db.Update(project);
+
+            var binding = db.Table<DevWorkflowProjectItemSourceBinding>()
+                .Where(item => item.Username == username && item.ProjectId == projectId)
+                .FirstOrDefault();
+            if (sourceKey.Length == 0)
+            {
+                if (binding != null) db.Delete(binding);
+            }
+            else if (binding == null)
+                db.Insert(new DevWorkflowProjectItemSourceBinding
+                {
+                    Username = username,
+                    ProjectId = projectId,
+                    SourceKey = sourceKey,
+                    ScopeKey = scopeKey
+                });
+            else
+            {
+                binding.SourceKey = sourceKey;
+                binding.ScopeKey = scopeKey;
+                db.Update(binding);
+            }
+
+            var existingValues = db.Table<DevWorkflowProjectVariableValue>()
+                .Where(value => value.Username == username && value.ProjectId == projectId)
+                .ToList()
+                .ToDictionary(value => value.VariableDefinitionId);
+            foreach (var pair in normalizedValues)
+            {
+                if (existingValues.TryGetValue(pair.Key, out var value))
+                {
+                    value.Value = pair.Value;
+                    db.Update(value);
+                }
+                else if (pair.Value.Length > 0)
+                    db.Insert(new DevWorkflowProjectVariableValue
+                    {
+                        Username = username,
+                        ProjectId = projectId,
+                        VariableDefinitionId = pair.Key,
+                        Value = pair.Value
+                    });
+            }
+        });
+    }
+
     public async Task DeleteProjectAsync(DevWorkflowProject project)
     {
         await EnsureConstraintModelMigrationAsync(project.Username); var conn = await _db.GetConnectionAsync();
@@ -3626,6 +3695,17 @@ public class DevWorkflowService
         return await conn.Table<DevWorkflowProjectItemSourceBinding>()
             .Where(binding => binding.Username == username && binding.ProjectId == projectId)
             .FirstOrDefaultAsync();
+    }
+
+    public async Task<List<DevWorkflowProjectItemSourceBinding>>
+        GetProjectItemSourceBindingsAsync(string username)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevWorkflowProjectItemSourceBinding>()
+            .Where(binding => binding.Username == username)
+            .OrderBy(binding => binding.ProjectId)
+            .ToListAsync();
     }
 
     public async Task SetProjectItemSourceBindingAsync(
