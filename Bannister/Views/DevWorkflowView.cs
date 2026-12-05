@@ -33,6 +33,7 @@ public class DevWorkflowView : ContentView
     private readonly Dictionary<int, string> _projectFolders = new();
     private DevWorkflow? _selected;
     private DevWorkflowProject? _selectedProject;
+    private DevWorkflowProjectItemSourceBinding? _itemSourceBinding;
     private string _projectFolder = "";
     private string _migrationNotice = "";
     private DevWorkflowRun? _run;
@@ -223,6 +224,9 @@ public class DevWorkflowView : ContentView
         _projectMemory = _selectedProject == null
             ? new()
             : await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
+        _itemSourceBinding = _selectedProject == null
+            ? null
+            : await _service.GetProjectItemSourceBindingAsync(Username, _selectedProject.Id);
         _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
         _projectFolders.Clear();
         foreach (var project in _projects)
@@ -460,9 +464,10 @@ public class DevWorkflowView : ContentView
         bool choiceStep = step.StepType == "Choice";
         bool reviewStep = step.StepType == "Review list";
         bool pasteJsonStep = step.StepType == "Paste JSON";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Paste JSON" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice" or "Review list");
+        bool readItemsStep = step.StepType == "Read items";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Paste JSON" or "Read items" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice" or "Review list");
         checkBox.IsEnabled = !extended;
-        if (processStep || deployStep || confirmStep || choiceStep || reviewStep || pasteJsonStep) checkBox.IsEnabled = false;
+        if (processStep || deployStep || confirmStep || choiceStep || reviewStep || pasteJsonStep || readItemsStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -606,6 +611,31 @@ public class DevWorkflowView : ContentView
             var pasteList = Small("Paste list", ThemeKey.ButtonPrimaryBackground);
             pasteList.Clicked += async (_, _) => await GuardRunAsync(() => RunPasteListAsync(step));
             actions.Children.Add(pasteList);
+        }
+        if (readItemsStep && !state.Done && !state.Skipped)
+        {
+            if (_itemSourceBinding == null)
+            {
+                stack.Children.Add((new Label
+                {
+                    Text = "This project has no item source. Set one in project Settings / Constraints.",
+                    FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText2));
+                if (_selectedProject != null)
+                {
+                    var setSource = Small("Set item source", ThemeKey.SecondaryButtonBackground);
+                    setSource.Clicked += async (_, _) =>
+                        await GuardRunAsync(() => ShowProjectConstraintsAsync(_selectedProject));
+                    actions.Children.Add(setSource);
+                }
+            }
+            else
+            {
+                var read = Small("Read items", ThemeKey.ButtonPrimaryBackground);
+                read.Clicked += async (_, _) => await GuardRunAsync(() => RunReadItemsAsync(step));
+                actions.Children.Add(read);
+            }
         }
         if (step.StepType == "Paste sections" && !state.Done && !state.Skipped)
         {
@@ -844,6 +874,39 @@ public class DevWorkflowView : ContentView
         {
             state.Done = false;
             state.Message = "Invalid list: " + ex.Message;
+            BuildRunUI();
+        }
+    }
+
+    private async Task RunReadItemsAsync(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        if (_selectedProject == null)
+        {
+            state.Message = "Select a project before reading items.";
+            BuildRunUI();
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(step.ItemQueryName) || string.IsNullOrWhiteSpace(step.OutputName))
+        {
+            state.Message = "This step needs an item query name and result output name.";
+            BuildRunUI();
+            return;
+        }
+        try
+        {
+            string json = await _service.ReadBoundItemsAsync(
+                Username, _selectedProject, step.ItemQueryName);
+            var parsed = DevWorkflowService.ParseList(json);
+            _outputs[step.OutputName] = json;
+            state.Done = true;
+            state.Skipped = false;
+            state.Message = $"Read {parsed.Items.Count} item(s) from {step.ItemQueryName}.";
+            await AdvanceAsync(step);
+        }
+        catch (InvalidOperationException ex)
+        {
+            state.Message = ex.Message;
             BuildRunUI();
         }
     }
@@ -1622,6 +1685,12 @@ public class DevWorkflowView : ContentView
                     result = DevWorkflowService.PickSelectedListItems(
                         source, history, selectedIndexes);
                 }
+                else if (string.Equals(step.PickMode, "first", StringComparison.OrdinalIgnoreCase))
+                {
+                    var eligible = DevWorkflowService.EligibleListItems(source, history, groups);
+                    result = DevWorkflowService.PickSelectedListItems(
+                        source, history, eligible.Take(requested).Select(item => item.SourceIndex).ToList());
+                }
                 else
                     result = DevWorkflowService.PickListItems(source, history, requested, groups);
                 if (result.PickedCount == 0)
@@ -1773,6 +1842,9 @@ public class DevWorkflowView : ContentView
             ["title"] = item.Title
         };
         if (!string.IsNullOrWhiteSpace(item.Group)) values["group"] = item.Group;
+        if (!string.IsNullOrWhiteSpace(item.SourceKey)) values["_source_key"] = item.SourceKey;
+        if (!string.IsNullOrWhiteSpace(item.ScopeKey)) values["_scope_key"] = item.ScopeKey;
+        if (!string.IsNullOrWhiteSpace(item.ItemKey)) values["_item_key"] = item.ItemKey;
         foreach (var field in item.Fields)
             values[field.Key] = field.Value.Items ?? (object?)field.Value.Text ?? "";
         return JsonSerializer.Serialize(values);
@@ -1797,7 +1869,10 @@ public class DevWorkflowView : ContentView
             ["item.title"] = item.Title,
             ["item.group"] = item.Group,
             ["item.status"] = ReviewField(item, "status"),
-            ["item.note"] = ReviewField(item, "note")
+            ["item.note"] = ReviewField(item, "note"),
+            ["item.source_key"] = item.SourceKey,
+            ["item.scope_key"] = item.ScopeKey,
+            ["item.key"] = item.ItemKey
         };
         foreach (var field in item.Fields)
             context["item." + field.Key] = ReviewField(item, field.Key);
@@ -3050,25 +3125,7 @@ public class DevWorkflowView : ContentView
         _run.OutputsJson = JsonSerializer.Serialize(_outputs);
         if (applyCompletion && _run.CompletionActionsAppliedAt == null)
         {
-            var expandedActions = new List<DevExpandedCompletionAction>();
-            foreach (var action in _completionActions.OrderBy(x => x.SortOrder).ThenBy(x => x.Id))
-            {
-                var expansion = await _service.ExpandProjectTemplateAsync(
-                    Username, action.ValueTemplate, _selectedProject, _outputs);
-                if (expansion.MissingVariables.Count > 0)
-                    throw new InvalidOperationException(
-                        "Missing project variable(s) for completion action: " +
-                        string.Join(", ", expansion.MissingVariables));
-                if (expansion.MissingOutputs.Count > 0)
-                    throw new InvalidOperationException(
-                        "Missing saved output(s) for completion action: " +
-                        string.Join(", ", expansion.MissingOutputs));
-                expandedActions.Add(new(
-                    action.Operation, action.StateKey, action.StateKind, expansion.Text,
-                    action.DisplayLabel, action.ShowOnHeader == true,
-                    action.HeaderTemplate, action.HeaderVisibilityKey,
-                    action.HeaderFallbackTemplate));
-            }
+            var expandedActions = await ExpandMemoryActionsAsync(_completionActions);
             await _service.SaveRunAndApplyCompletionAsync(_run, expandedActions);
             if (_selectedProject != null)
             {
@@ -3103,10 +3160,28 @@ public class DevWorkflowView : ContentView
             if (result.MissingOutputs.Count > 0)
                 throw new InvalidOperationException("Missing saved output(s) for memory action: " +
                     string.Join(", ", result.MissingOutputs));
+            string itemListJson = "";
+            if (!string.IsNullOrWhiteSpace(action.ItemListTemplate))
+            {
+                var listResult = await _service.ExpandProjectTemplateAsync(
+                    Username, action.ItemListTemplate, _selectedProject, _outputs, input, context);
+                if (listResult.MissingVariables.Count > 0)
+                    throw new InvalidOperationException("Missing project variable(s) for item action: " +
+                        string.Join(", ", listResult.MissingVariables));
+                if (listResult.MissingOutputs.Count > 0)
+                    throw new InvalidOperationException("Missing saved output(s) for item action: " +
+                        string.Join(", ", listResult.MissingOutputs));
+                itemListJson = listResult.Text;
+            }
+            string ContextValue(string key) => context != null && context.TryGetValue(key, out string? value)
+                ? value : "";
             expanded.Add(new(action.Operation, action.StateKey, action.StateKind, result.Text,
                 action.DisplayLabel, action.ShowOnHeader == true,
                 action.HeaderTemplate, action.HeaderVisibilityKey,
-                action.HeaderFallbackTemplate));
+                action.HeaderFallbackTemplate,
+                action.ItemFieldName, action.ItemActionName, itemListJson,
+                ContextValue("item.source_key"), ContextValue("item.scope_key"),
+                ContextValue("item.key")));
         }
         return expanded;
     }
@@ -3518,6 +3593,44 @@ public class DevWorkflowView : ContentView
         if (page == null) return;
         var variableDefinitions = await _service.GetVariableDefinitionsAsync(Username);
         var variableValues = await _service.GetProjectVariableValuesAsync(Username, project.Id);
+        var itemSources = _service.ItemSources.Values.OrderBy(source => source.DisplayName).ToList();
+        var existingItemBinding = await _service.GetProjectItemSourceBindingAsync(Username, project.Id);
+        int itemSourceIndex = existingItemBinding == null ? -1 : itemSources.FindIndex(source =>
+            string.Equals(source.Key, existingItemBinding.SourceKey, StringComparison.Ordinal));
+        var itemSourcePicker = (new Picker
+        {
+            Title = "Item source",
+            ItemsSource = new[] { "Not set" }.Concat(itemSources.Select(source => source.DisplayName)).ToList(),
+            SelectedIndex = itemSourceIndex + 1
+        }).ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+          .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
+        var itemScopePicker = (new Picker { Title = "Item source scope" })
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
+        var itemScopes = new List<DevItemSourceScope>();
+        async Task UpdateItemScopesAsync(bool keepExisting)
+        {
+            itemScopes.Clear();
+            if (itemSourcePicker.SelectedIndex <= 0)
+            {
+                itemScopePicker.ItemsSource = Array.Empty<string>();
+                itemScopePicker.SelectedIndex = -1;
+                itemScopePicker.IsEnabled = false;
+                return;
+            }
+            var source = itemSources[itemSourcePicker.SelectedIndex - 1];
+            itemScopes.AddRange(await source.GetScopes(new DevItemSourceContext(Username, project)));
+            itemScopePicker.ItemsSource = itemScopes.Select(scope => scope.Name).ToList();
+            int selectedScope = keepExisting && existingItemBinding != null &&
+                                string.Equals(existingItemBinding.SourceKey, source.Key, StringComparison.Ordinal)
+                ? itemScopes.FindIndex(scope => string.Equals(
+                    scope.Key, existingItemBinding.ScopeKey, StringComparison.Ordinal))
+                : -1;
+            itemScopePicker.SelectedIndex = selectedScope;
+            itemScopePicker.IsEnabled = true;
+        }
+        itemSourcePicker.SelectedIndexChanged += async (_, _) => await UpdateItemScopesAsync(false);
+        await UpdateItemScopesAsync(true);
         var publishMethods = _service.PublishMethods.Values.ToList();
         var customPublishMethod = publishMethods.FirstOrDefault(method =>
             method.Action == DevPublishAction.CustomCommand);
@@ -3618,6 +3731,16 @@ public class DevWorkflowView : ContentView
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
                 publishMethodPicker,
                 publishCommandEditor,
+                (new Label { Text = "Items", FontSize = 16, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                (new Label
+                {
+                    Text = "Bind this project to a registered item source and scope for Read items steps.",
+                    FontSize = 11,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),
+                itemSourcePicker,
+                itemScopePicker,
                 (new Label { Text = "Project prompt", FontSize = 16, FontAttributes = FontAttributes.Bold })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 (new Label
@@ -3688,13 +3811,28 @@ public class DevWorkflowView : ContentView
             project.PromptClosing = (promptClosing.Text ?? "").ReplaceLineEndings("\n").Trim();
             project.PublishMethod = selectedPublishMethod?.Key ?? "";
             project.PublishCommand = publishCommand;
+            string selectedItemSourceKey = itemSourcePicker.SelectedIndex > 0
+                ? itemSources[itemSourcePicker.SelectedIndex - 1].Key : "";
+            string selectedItemScopeKey = itemScopePicker.SelectedIndex >= 0 &&
+                                          itemScopePicker.SelectedIndex < itemScopes.Count
+                ? itemScopes[itemScopePicker.SelectedIndex].Key : "";
+            if (selectedItemSourceKey.Length > 0 && selectedItemScopeKey.Length == 0)
+            {
+                status.Text = "Choose an item source scope before saving.";
+                itemScopePicker.Focus();
+                return;
+            }
             await _service.SaveProjectAsync(project);
+            await _service.SetProjectItemSourceBindingAsync(
+                Username, project.Id, selectedItemSourceKey, selectedItemScopeKey);
             await _service.SaveProjectVariableValuesAsync(
                 Username, project.Id,
                 variableEditors.ToDictionary(
                     pair => pair.Key,
                     pair => (pair.Value.Text ?? "").ReplaceLineEndings("\n")));
             if (_selectedProject?.Id == project.Id) _selectedProject = project;
+            if (_selectedProject?.Id == project.Id)
+                _itemSourceBinding = await _service.GetProjectItemSourceBindingAsync(Username, project.Id);
             status.Text = "Project settings and variable values saved.";
         };
 

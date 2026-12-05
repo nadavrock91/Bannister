@@ -66,6 +66,7 @@ public class DevWorkflowStep
     public string ReviewPromptValue { get; set; } = "";
     public bool? ReviewPromptNegate { get; set; } = false;
     public string JsonMappingsJson { get; set; } = "[]";
+    public string ItemQueryName { get; set; } = "";
 }
 
 public sealed class DevWorkflowPasteSection
@@ -281,6 +282,19 @@ public class DevWorkflowCompletionAction
     public string HeaderTemplate { get; set; } = "";
     public string HeaderVisibilityKey { get; set; } = "";
     public string HeaderFallbackTemplate { get; set; } = "";
+    public string ItemFieldName { get; set; } = "";
+    public string ItemActionName { get; set; } = "";
+    public string ItemListTemplate { get; set; } = "";
+}
+
+[Table("dev_workflow_project_item_sources")]
+public sealed class DevWorkflowProjectItemSourceBinding
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    public string SourceKey { get; set; } = "";
+    public string ScopeKey { get; set; } = "";
 }
 
 [Table("dev_workflow_project_memory")]

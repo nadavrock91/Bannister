@@ -19,6 +19,10 @@ public class TaskItem
 
     public string Impact { get; set; } = "";
 
+    public string Brief { get; set; } = "";
+
+    public DateTime? BriefUpdatedAt { get; set; }
+
     public bool IsPrivate { get; set; } = false;
     
     public bool IsCompleted { get; set; } = false;

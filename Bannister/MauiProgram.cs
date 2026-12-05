@@ -103,6 +103,11 @@ public static class MauiProgram
         {
             var service = new DevWorkflowService(sp.GetRequiredService<DatabaseService>());
             DevWorkflowDefaults.Register(service);
+            TaskDevWorkflowItemSource.Register(
+                service,
+                sp.GetRequiredService<SequenceTaskService>(),
+                sp.GetRequiredService<TaskService>(),
+                sp.GetRequiredService<TaskCompletionService>());
             return service;
         });
         builder.Services.AddSingleton<CompanionService>();
@@ -116,6 +121,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<TaskMetricScoringService>();
         builder.Services.AddSingleton<SequenceTaskService>();
         builder.Services.AddSingleton<WeeklyChallengeService>();
+        builder.Services.AddSingleton<TaskCompletionService>();
         builder.Services.AddSingleton<IdeasService>();
         builder.Services.AddSingleton<IdeaLoggerService>(sp =>
             new IdeaLoggerService(

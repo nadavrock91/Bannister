@@ -87,7 +87,13 @@ public sealed record DevExpandedCompletionAction(
     bool ShowOnHeader,
     string HeaderTemplate = "",
     string HeaderVisibilityKey = "",
-    string HeaderFallbackTemplate = "");
+    string HeaderFallbackTemplate = "",
+    string ItemFieldName = "",
+    string ItemActionName = "",
+    string ItemListJson = "",
+    string SourceKey = "",
+    string ScopeKey = "",
+    string ItemKey = "");
 public sealed record DevTemplateExpansionResult(
     string Text,
     IReadOnlyList<string> MissingVariables,
@@ -122,7 +128,10 @@ public sealed record DevWorkflowListItem(
     int SourceIndex,
     string Title,
     string Group,
-    IReadOnlyDictionary<string, DevWorkflowListValue> Fields);
+    IReadOnlyDictionary<string, DevWorkflowListValue> Fields,
+    string SourceKey = "",
+    string ScopeKey = "",
+    string ItemKey = "");
 public sealed record DevWorkflowListParseResult(
     string Json,
     string ListJson,
@@ -139,6 +148,25 @@ public sealed record DevWorkflowPickResult(
     IReadOnlyDictionary<string, int> GroupCounts);
 public sealed record DevListMemorySaveResult(
     string RunOutputJson, int SavedCount, int ExcludedCount, string CapturedAt);
+public sealed record DevItemSourceContext(string Username, DevWorkflowProject Project);
+public sealed record DevItemSourceScope(string Key, string Name);
+public sealed record DevItemSourceQuery(string Key, string DisplayName);
+public sealed record DevItemSourceOperation(string Key, string DisplayName);
+public sealed record DevItemSourceItem(
+    string ItemKey,
+    string Title,
+    string Group,
+    IReadOnlyDictionary<string, DevWorkflowListValue> Fields);
+public sealed record DevItemSourceDefinition(
+    string Key,
+    string DisplayName,
+    IReadOnlyList<DevItemSourceQuery> Queries,
+    IReadOnlyList<DevItemSourceOperation> SetFieldOperations,
+    IReadOnlyList<DevItemSourceOperation> Actions,
+    Func<DevItemSourceContext, Task<IReadOnlyList<DevItemSourceScope>>> GetScopes,
+    Func<DevItemSourceContext, string, string, Task<IReadOnlyList<DevItemSourceItem>>> ReadItems,
+    Func<DevItemSourceContext, string, string, string, string, Task> SetField,
+    Func<DevItemSourceContext, string, string, string, Task> InvokeAction);
 
 public class DevWorkflowService
 {
@@ -169,6 +197,8 @@ public class DevWorkflowService
     public Dictionary<string, DevCheckHandler> CheckHandlers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, DevPublishMethodDefinition> PublishMethods { get; } =
         new(StringComparer.Ordinal);
+    public Dictionary<string, DevItemSourceDefinition> ItemSources { get; } =
+        new(StringComparer.Ordinal);
 
     public bool CanRunLocalProcesses
     {
@@ -186,6 +216,7 @@ public class DevWorkflowService
     public void RegisterCheck(DevCheckHandler handler) => CheckHandlers.Add(handler.Kind, handler);
     public void RegisterPublishMethod(DevPublishMethodDefinition method) =>
         PublishMethods.Add(method.Key, method);
+    public void RegisterItemSource(DevItemSourceDefinition source) => ItemSources.Add(source.Key, source);
 
     public async Task<DevWorkflowRun?> ActiveRunAsync(string user, int workflow, int project)
     {
@@ -212,6 +243,8 @@ public class DevWorkflowService
     public async Task<bool> SaveRunAndApplyCompletionAsync(
         DevWorkflowRun run, IReadOnlyList<DevExpandedCompletionAction> actions)
     {
+        await ApplyItemActionsAsync(run.Username, run.ProjectId, actions);
+        actions = actions.Where(action => !IsItemOperation(action.Operation)).ToList();
         var conn = await _db.GetConnectionAsync();
         bool applied = false;
         await conn.RunInTransactionAsync(db =>
@@ -244,6 +277,8 @@ public class DevWorkflowService
     public async Task SaveRunAndApplyMemoryActionsAsync(
         DevWorkflowRun run, IReadOnlyList<DevExpandedCompletionAction> actions)
     {
+        await ApplyItemActionsAsync(run.Username, run.ProjectId, actions);
+        actions = actions.Where(action => !IsItemOperation(action.Operation)).ToList();
         var conn = await _db.GetConnectionAsync();
         await conn.RunInTransactionAsync(db =>
         {
@@ -284,6 +319,7 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowDeviceSetting>();
         await conn.CreateTableAsync<DevWorkflowProject>();
         await conn.CreateTableAsync<DevWorkflowProjectFolder>();
+        await conn.CreateTableAsync<DevWorkflowProjectItemSourceBinding>();
         await conn.CreateTableAsync<DevProjectPromptMigration>();
         await conn.CreateTableAsync<DevWorkflowVariableDefinition>();
         await conn.CreateTableAsync<DevWorkflowProjectVariableValue>();
@@ -302,6 +338,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_action ON dev_workflow_seed_actions(Username, SeedKey, WorkflowId, ActionKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_removal ON dev_workflow_seed_removals(Username, SeedKey, WorkflowId, RemovalKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_memory_key ON dev_workflow_project_memory(Username, ProjectId, Key COLLATE NOCASE)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_item_source ON dev_workflow_project_item_sources(Username, ProjectId)");
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsAppliedAt TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedWorkflowId INTEGER"); } catch { }
@@ -344,6 +381,10 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptValue TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptNegate INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN JsonMappingsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ItemQueryName TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemActionName TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemListTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN RemoveButtonLabel TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -394,6 +435,10 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptValue = '' WHERE ReviewPromptValue IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptNegate = 0 WHERE ReviewPromptNegate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET JsonMappingsJson = '[]' WHERE JsonMappingsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ItemQueryName = '' WHERE ItemQueryName IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldName = '' WHERE ItemFieldName IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemActionName = '' WHERE ItemActionName IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemListTemplate = '' WHERE ItemListTemplate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
@@ -943,7 +988,8 @@ public class DevWorkflowService
         NormalizeSeedText(left.ReviewPromptField) == NormalizeSeedText(right.ReviewPromptField) &&
         NormalizeSeedText(left.ReviewPromptValue) == NormalizeSeedText(right.ReviewPromptValue) &&
         (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false) &&
-        NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson);
+        NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson) &&
+        NormalizeSeedText(left.ItemQueryName) == NormalizeSeedText(right.ItemQueryName);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -995,6 +1041,7 @@ public class DevWorkflowService
         target.ReviewPromptValue = source.ReviewPromptValue;
         target.ReviewPromptNegate = source.ReviewPromptNegate;
         target.JsonMappingsJson = source.JsonMappingsJson;
+        target.ItemQueryName = source.ItemQueryName;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -1067,7 +1114,8 @@ public class DevWorkflowService
         ReviewPromptField = source.ReviewPromptField,
         ReviewPromptValue = source.ReviewPromptValue,
         ReviewPromptNegate = source.ReviewPromptNegate,
-        JsonMappingsJson = source.JsonMappingsJson
+        JsonMappingsJson = source.JsonMappingsJson,
+        ItemQueryName = source.ItemQueryName
     };
 
     private static DevWorkflowCompletionAction CloneCompletionAction(
@@ -1084,7 +1132,10 @@ public class DevWorkflowService
         ShowOnHeader = source.ShowOnHeader ?? false,
         HeaderTemplate = source.HeaderTemplate,
         HeaderVisibilityKey = source.HeaderVisibilityKey,
-        HeaderFallbackTemplate = source.HeaderFallbackTemplate
+        HeaderFallbackTemplate = source.HeaderFallbackTemplate,
+        ItemFieldName = source.ItemFieldName,
+        ItemActionName = source.ItemActionName,
+        ItemListTemplate = source.ItemListTemplate
     };
 
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
@@ -1143,7 +1194,10 @@ public class DevWorkflowService
         ShowOnHeader = source.ShowOnHeader ?? false,
         HeaderTemplate = NormalizeSeedText(source.HeaderTemplate),
         HeaderVisibilityKey = NormalizeSeedText(source.HeaderVisibilityKey),
-        HeaderFallbackTemplate = NormalizeSeedText(source.HeaderFallbackTemplate)
+        HeaderFallbackTemplate = NormalizeSeedText(source.HeaderFallbackTemplate),
+        ItemFieldName = NormalizeSeedText(source.ItemFieldName),
+        ItemActionName = NormalizeSeedText(source.ItemActionName),
+        ItemListTemplate = NormalizeSeedText(source.ItemListTemplate)
     };
 
     private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
@@ -1199,7 +1253,8 @@ public class DevWorkflowService
         ReviewPromptField = NormalizeSeedText(source.ReviewPromptField),
         ReviewPromptValue = NormalizeSeedText(source.ReviewPromptValue),
         ReviewPromptNegate = source.ReviewPromptNegate ?? false,
-        JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson)
+        JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson),
+        ItemQueryName = NormalizeSeedText(source.ItemQueryName)
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -1520,6 +1575,22 @@ public class DevWorkflowService
         return (ParseList(json).Json, excluded);
     }
 
+    public async Task<string> ReadBoundItemsAsync(
+        string username, DevWorkflowProject project, string queryName)
+    {
+        var binding = await GetProjectItemSourceBindingAsync(username, project.Id) ??
+                      throw new InvalidOperationException("This project has no item source. Set it in project Settings / Constraints.");
+        if (!ItemSources.TryGetValue(binding.SourceKey, out var source))
+            throw new InvalidOperationException("The project's item source is not available on this device.");
+        if (!source.Queries.Any(query => string.Equals(query.Key, queryName, StringComparison.Ordinal)))
+            throw new InvalidOperationException($"The item source does not provide query '{queryName}'.");
+        var items = await source.ReadItems(
+            new DevItemSourceContext(username, project), binding.ScopeKey, queryName);
+        return JsonSerializer.Serialize(items.Select((item, index) => new DevWorkflowListItem(
+            index + 1, item.Title, item.Group, item.Fields,
+            source.Key, binding.ScopeKey, item.ItemKey)).ToList());
+    }
+
     public async Task<(string SourceJson, int ExcludedCount)> ExcludeProjectListFromPickSourceAsync(
         string username, int projectId, string sourceJson, string excludeKey)
     {
@@ -1536,6 +1607,61 @@ public class DevWorkflowService
         var parsed = ParseList(string.IsNullOrWhiteSpace(json) ? "[]" : json);
         return parsed.Items.Select(x => x.Title.Trim())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool IsItemOperation(string operation) =>
+        operation.Trim().ToLowerInvariant() is "set item field" or "invoke item action";
+
+    private async Task ApplyItemActionsAsync(
+        string username, int projectId, IReadOnlyList<DevExpandedCompletionAction> actions)
+    {
+        var itemActions = actions.Where(action => IsItemOperation(action.Operation)).ToList();
+        if (itemActions.Count == 0) return;
+        if (projectId <= 0)
+            throw new InvalidOperationException("Select a project before running item actions.");
+        var project = (await GetProjectsAsync(username)).FirstOrDefault(item => item.Id == projectId) ??
+                      throw new InvalidOperationException("The selected project no longer exists.");
+        var context = new DevItemSourceContext(username, project);
+        foreach (var action in itemActions)
+        {
+            IReadOnlyList<DevWorkflowListItem> items;
+            if (!string.IsNullOrWhiteSpace(action.ItemListJson))
+                items = ParseList(action.ItemListJson).Items;
+            else
+                items = [new DevWorkflowListItem(1, "", "",
+                    new Dictionary<string, DevWorkflowListValue>(),
+                    action.SourceKey, action.ScopeKey, action.ItemKey)];
+
+            foreach (var item in items)
+            {
+                if (string.IsNullOrWhiteSpace(item.SourceKey) ||
+                    string.IsNullOrWhiteSpace(item.ScopeKey) ||
+                    string.IsNullOrWhiteSpace(item.ItemKey))
+                    throw new InvalidOperationException(
+                        "The item action needs items read from a registered source.");
+                if (!ItemSources.TryGetValue(item.SourceKey, out var source))
+                    throw new InvalidOperationException($"Item source '{item.SourceKey}' is unavailable.");
+                string operation = action.Operation.Trim().ToLowerInvariant();
+                if (operation == "set item field")
+                {
+                    if (!source.SetFieldOperations.Any(field => string.Equals(
+                            field.Key, action.ItemFieldName, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException(
+                            $"Item source '{source.DisplayName}' cannot set '{action.ItemFieldName}'.");
+                    await source.SetField(context, item.ScopeKey, item.ItemKey,
+                        action.ItemFieldName, action.Value);
+                }
+                else
+                {
+                    if (!source.Actions.Any(sourceAction => string.Equals(
+                            sourceAction.Key, action.ItemActionName, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException(
+                            $"Item source '{source.DisplayName}' cannot run '{action.ItemActionName}'.");
+                    await source.InvokeAction(context, item.ScopeKey, item.ItemKey,
+                        action.ItemActionName);
+                }
+            }
+        }
     }
 
     private static (string Json, int ExcludedCount) FilterExternalListByTitles(
@@ -1942,11 +2068,22 @@ public class DevWorkflowService
                     throw new InvalidOperationException($"Item {sourceIndex} group must be a string.");
                 group = groupProperty.GetString()?.Trim() ?? "";
             }
+            string sourceKey = ReadItemMetadata(element, "_source_key");
+            string scopeKey = ReadItemMetadata(element, "_scope_key");
+            string itemKey = ReadItemMetadata(element, "_item_key");
             var fields = new Dictionary<string, DevWorkflowListValue>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in element.EnumerateObject())
             {
                 if (property.Name.Equals("title", StringComparison.OrdinalIgnoreCase) ||
-                    property.Name.Equals("group", StringComparison.OrdinalIgnoreCase))
+                    property.Name.Equals("group", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("_source_key", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("_scope_key", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("_item_key", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("sourceKey", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("scopeKey", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("itemKey", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("sourceIndex", StringComparison.OrdinalIgnoreCase) ||
+                    property.Name.Equals("fields", StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (property.Value.ValueKind == JsonValueKind.String)
                     fields[property.Name] = new(property.Value.GetString() ?? "", null);
@@ -1966,12 +2103,43 @@ public class DevWorkflowService
                     throw new InvalidOperationException(
                         $"Item {sourceIndex} field '{property.Name}' must be a string or an array of strings.");
             }
-            items.Add(new(sourceIndex, titleProperty.GetString()!.Trim(), group, fields));
+            if (TryGetJsonProperty(element, "fields", out var nestedFields) &&
+                nestedFields.ValueKind == JsonValueKind.Object)
+                foreach (var property in nestedFields.EnumerateObject())
+                {
+                    if (property.Value.ValueKind == JsonValueKind.Object &&
+                        TryGetJsonProperty(property.Value, "text", out var textValue) &&
+                        textValue.ValueKind == JsonValueKind.String)
+                        fields[property.Name] = new(textValue.GetString() ?? "", null);
+                    else if (property.Value.ValueKind == JsonValueKind.Object &&
+                             TryGetJsonProperty(property.Value, "items", out var itemValues) &&
+                             itemValues.ValueKind == JsonValueKind.Array)
+                        fields[property.Name] = new(null, itemValues.EnumerateArray()
+                            .Select(value => value.GetString() ?? "").ToList());
+                }
+            items.Add(new(sourceIndex, titleProperty.GetString()!.Trim(), group, fields,
+                sourceKey, scopeKey, itemKey));
         }
         var counts = items.GroupBy(x => string.IsNullOrWhiteSpace(x.Group) ? "(no group)" : x.Group,
                 StringComparer.OrdinalIgnoreCase)
             .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
         return new(JsonSerializer.Serialize(items), listJson, capturedAt, items, counts);
+    }
+
+    private static string ReadItemMetadata(JsonElement element, string snakeName)
+    {
+        if (TryGetJsonProperty(element, snakeName, out var value) && value.ValueKind == JsonValueKind.String)
+            return value.GetString()?.Trim() ?? "";
+        string camelName = snakeName switch
+        {
+            "_source_key" => "sourceKey",
+            "_scope_key" => "scopeKey",
+            "_item_key" => "itemKey",
+            _ => snakeName
+        };
+        return TryGetJsonProperty(element, camelName, out value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()?.Trim() ?? ""
+            : "";
     }
 
     public static List<DevWorkflowPasteSection> ReadPasteSections(string? json)
@@ -2222,6 +2390,9 @@ public class DevWorkflowService
                 ["title"] = item.Title
             };
             if (!string.IsNullOrWhiteSpace(item.Group)) values["group"] = item.Group;
+            if (!string.IsNullOrWhiteSpace(item.SourceKey)) values["_source_key"] = item.SourceKey;
+            if (!string.IsNullOrWhiteSpace(item.ScopeKey)) values["_scope_key"] = item.ScopeKey;
+            if (!string.IsNullOrWhiteSpace(item.ItemKey)) values["_item_key"] = item.ItemKey;
             foreach (var field in item.Fields)
                 values[field.Key] = field.Value.Items ?? (object?)field.Value.Text ?? "";
             return values;
@@ -3345,6 +3516,9 @@ public class DevWorkflowService
             foreach (var memory in db.Table<DevWorkflowProjectMemory>()
                          .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
                 db.Delete(memory);
+            foreach (var binding in db.Table<DevWorkflowProjectItemSourceBinding>()
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
+                db.Delete(binding);
             db.Delete(project);
         });
         if (await GetLastUsedProjectIdAsync() == project.Id)
@@ -3359,6 +3533,47 @@ public class DevWorkflowService
             .Where(x => x.ProjectId == projectId && x.MachineName == machineName)
             .FirstOrDefaultAsync();
         return row?.FolderPath ?? "";
+    }
+
+    public async Task<DevWorkflowProjectItemSourceBinding?> GetProjectItemSourceBindingAsync(
+        string username, int projectId)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevWorkflowProjectItemSourceBinding>()
+            .Where(binding => binding.Username == username && binding.ProjectId == projectId)
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task SetProjectItemSourceBindingAsync(
+        string username, int projectId, string sourceKey, string scopeKey)
+    {
+        await InitAsync();
+        sourceKey = (sourceKey ?? "").ReplaceLineEndings("\n").Trim();
+        scopeKey = (scopeKey ?? "").ReplaceLineEndings("\n").Trim();
+        var conn = await _db.GetConnectionAsync();
+        var row = await conn.Table<DevWorkflowProjectItemSourceBinding>()
+            .Where(binding => binding.Username == username && binding.ProjectId == projectId)
+            .FirstOrDefaultAsync();
+        if (sourceKey.Length == 0 || scopeKey.Length == 0)
+        {
+            if (row != null) await conn.DeleteAsync(row);
+            return;
+        }
+        if (!ItemSources.ContainsKey(sourceKey))
+            throw new InvalidOperationException("The selected item source is unavailable.");
+        if (row == null)
+            await conn.InsertAsync(new DevWorkflowProjectItemSourceBinding
+            {
+                Username = username, ProjectId = projectId,
+                SourceKey = sourceKey, ScopeKey = scopeKey
+            });
+        else
+        {
+            row.SourceKey = sourceKey;
+            row.ScopeKey = scopeKey;
+            await conn.UpdateAsync(row);
+        }
     }
 
     public async Task SetProjectFolderAsync(int projectId, string folder)
@@ -3545,9 +3760,20 @@ public class DevWorkflowService
             action.WorkflowId = workflow.Id;
             action.SortOrder = i;
             action.Operation = action.Operation.Trim().ToLowerInvariant();
-            action.StateKey = NormalizeMemoryKey(action.StateKey);
-            action.StateKind = NormalizeMemoryKind(action.StateKind);
+            if (IsItemOperation(action.Operation))
+            {
+                action.StateKey = "";
+                action.StateKind = "text";
+            }
+            else
+            {
+                action.StateKey = NormalizeMemoryKey(action.StateKey);
+                action.StateKind = NormalizeMemoryKind(action.StateKind);
+            }
             action.ValueTemplate = (action.ValueTemplate ?? "").ReplaceLineEndings("\n").Trim();
+            action.ItemFieldName = (action.ItemFieldName ?? "").ReplaceLineEndings("\n").Trim();
+            action.ItemActionName = (action.ItemActionName ?? "").ReplaceLineEndings("\n").Trim();
+            action.ItemListTemplate = (action.ItemListTemplate ?? "").ReplaceLineEndings("\n").Trim();
             action.DisplayLabel = (action.DisplayLabel ?? "").ReplaceLineEndings("\n").Trim();
             action.ShowOnHeader ??= false;
             if (action.Id == 0) await conn.InsertAsync(action); else await conn.UpdateAsync(action);

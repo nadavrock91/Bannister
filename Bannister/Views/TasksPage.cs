@@ -31,6 +31,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private Frame _detailPanel;
     private Label _detailTitle;
     private Editor _detailNotes;
+    private Editor _detailBrief;
     private Label _detailMeta;
     private Button _showCompletedBtn;
     private Picker _metricPicker;
@@ -286,6 +287,24 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         _detailNotes.Unfocused += OnDetailNotesSave;
         detailStack.Children.Add(_detailNotes);
+
+        detailStack.Children.Add((new Label
+        {
+            Text = "Brief",
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        _detailBrief = (new Editor
+        {
+            Placeholder = "What it changes, area/files touched, dependencies and size...",
+            HeightRequest = 140,
+            FontSize = 12,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+          .ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
+          .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
+        _detailBrief.Unfocused += OnDetailBriefSave;
+        detailStack.Children.Add(_detailBrief);
 
         BuildMetricEstimateEditor(detailStack);
 
@@ -1199,6 +1218,8 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         bool isPublicMode = displayMode == ActivityDisplayMode.PublicOnly;
         _detailTitle.Text = isPublicMode ? task.Impact : task.Title;
         _detailNotes.Text = isPublicMode ? "" : task.Notes ?? "";
+        _detailBrief.Text = isPublicMode ? "" : task.Brief ?? "";
+        _detailBrief.IsVisible = !isPublicMode;
 
         var meta = $"📁 {task.Category}";
         if (task.IsPrivate) meta += " •  Private";
@@ -1310,6 +1331,16 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     {
         if (_selectedTask == null) return;
         _selectedTask.Notes = _detailNotes.Text;
+        await _tasks.UpdateTaskAsync(_selectedTask);
+    }
+
+    private async void OnDetailBriefSave(object? sender, FocusEventArgs e)
+    {
+        if (_selectedTask == null) return;
+        string brief = (_detailBrief.Text ?? "").ReplaceLineEndings("\n").Trim();
+        if (string.Equals(_selectedTask.Brief ?? "", brief, StringComparison.Ordinal)) return;
+        _selectedTask.Brief = brief;
+        _selectedTask.BriefUpdatedAt = DateTime.UtcNow;
         await _tasks.UpdateTaskAsync(_selectedTask);
     }
 

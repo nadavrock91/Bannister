@@ -24,6 +24,8 @@ public class TaskService
             try { await conn.ExecuteAsync("ALTER TABLE tasks ADD COLUMN IsTopCandidate INTEGER DEFAULT 0"); } catch { }
             try { await conn.ExecuteAsync("ALTER TABLE tasks ADD COLUMN Impact TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await conn.ExecuteAsync("ALTER TABLE tasks ADD COLUMN IsPrivate INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await conn.ExecuteAsync("ALTER TABLE tasks ADD COLUMN Brief TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await conn.ExecuteAsync("ALTER TABLE tasks ADD COLUMN BriefUpdatedAt TEXT"); } catch { }
         }
         _initialized = true;
     }
@@ -142,6 +144,24 @@ public class TaskService
     {
         task.IsCompleted = true;
         task.CompletedAt = DateTime.UtcNow;
+        await UpdateTaskAsync(task);
+    }
+
+    public async Task<TaskItem?> GetTaskAsync(string username, int taskId)
+    {
+        await EnsureInitializedAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<TaskItem>()
+            .Where(task => task.Username == username && task.Id == taskId)
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task SetBriefAsync(string username, int taskId, string brief)
+    {
+        var task = await GetTaskAsync(username, taskId) ??
+                   throw new InvalidOperationException("The task no longer exists.");
+        task.Brief = (brief ?? "").ReplaceLineEndings("\n").Trim();
+        task.BriefUpdatedAt = DateTime.UtcNow;
         await UpdateTaskAsync(task);
     }
 
