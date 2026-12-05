@@ -43,6 +43,7 @@ public class ClipsExperimentItem
     public int ExperimentId { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
+    public string Prompts { get; set; } = "";
     public string Mode { get; set; } = "";
     public DateTime? StartDate { get; set; }
     public DateTime? EndDate { get; set; }
@@ -71,6 +72,7 @@ public class ClipsExperimentQueueSettings
     public int Thursday { get; set; } = 3;
     public int Friday { get; set; } = 3;
     public int Saturday { get; set; } = 3;
+    public string LastExperimentMode { get; set; } = "";
 
     public int GetLimit(DayOfWeek day) => day switch
     {

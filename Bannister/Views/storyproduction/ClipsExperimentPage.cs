@@ -22,6 +22,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private List<ClipsExperimentItem> _experimentItems = new();
     private readonly HashSet<string> _expandedPostGroups = new();
     private readonly HashSet<string> _expandedExperimentSections = new();
+    private readonly HashSet<int> _expandedExperimentPrompts = new();
     private readonly HashSet<int> _selectedPostIds = new();
     private Button? _assignSelectedPostsButton;
     private VerticalStackLayout? _experimentSummaryContainer;
@@ -1239,6 +1240,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
             stack.Children.Add(CreateStepsDisplay(item.Description));
             stack.Children.Add(CreateStepsLlmButtons(item));
+            AddExperimentPrompts(stack, item);
             if (isUpNext)
                 AddDynamicExperimentControls(stack, item);
 
@@ -1460,7 +1462,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         BuildQueuedExperimentSection(
             "Up Next",
-            $"Up Next ({upNextItems.Count} of {upNextLimit} today)",
+            $"Up Next ({upNextItems.Count} of {upNextLimit} today · {DateTime.Today:dddd})",
             upNextItems,
             upNextLimit,
             isUpNext: true,
@@ -1497,6 +1499,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
             activeStack.Children.Add(CreateStepsDisplay(activeItem.Description));
             activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
+            AddExperimentPrompts(activeStack, activeItem);
             AddDynamicExperimentControls(activeStack, activeItem);
             var activeButtons = new HorizontalStackLayout { Spacing = 8 };
             var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
@@ -1540,21 +1543,24 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             VerticalOptions = LayoutOptions.Center
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
         _content.Children.Add(addExperimentHeader);
-        var (titleEntry, stepsEditor, startDatePicker, endDatePicker) =
+        var (titleEntry, stepsEditor, promptsEditor, startDatePicker, endDatePicker) =
             CreateExperimentItemFields();
         _content.Children.Add(titleEntry);
         _content.Children.Add(CreateFieldLabel("Steps in process"));
         _content.Children.Add(stepsEditor);
         _content.Children.Add(CreateStepsLlmButtons(titleEntry, stepsEditor));
+        _content.Children.Add(CreateFieldLabel("Prompts"));
+        _content.Children.Add(promptsEditor);
         var (noDatesYet, noDatesRow, dateFields) = CreateOptionalDateFields(
             startDatePicker,
             endDatePicker,
             noDatesInitially: false);
         var modePicker = CreateExperimentModePicker(
-            "",
+            queueSettings.LastExperimentMode,
             startDatePicker,
             endDatePicker,
-            noDatesYet);
+            noDatesYet,
+            applyInitialDefaults: true);
         _content.Children.Add(CreateFieldLabel("Mode"));
         _content.Children.Add(modePicker);
         _content.Children.Add(noDatesRow);
@@ -1575,6 +1581,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
                     Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                    Prompts = (promptsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
                     Mode = GetSelectedExperimentMode(modePicker),
                     StartDate = noDatesYet.IsChecked ? null : startDatePicker.Date.Date,
                     EndDate = noDatesYet.IsChecked ? null : endDatePicker.Date.Date,
@@ -1582,6 +1589,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     CreatedDate = DateTime.UtcNow
                 };
                 await _service.SaveExperimentItemAsync(item);
+                queueSettings.LastExperimentMode = item.Mode;
+                await _service.SaveQueueSettingsAsync(queueSettings);
             }
             finally { _busy = false; }
             await RefreshAsync();
@@ -1601,6 +1610,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = titleEntry.Text.Trim(),
                     Description = (stepsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                    Prompts = (promptsEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
                     Mode = GetSelectedExperimentMode(modePicker),
                     StartDate = noDatesYet.IsChecked ? null : startDatePicker.Date.Date,
                     EndDate = noDatesYet.IsChecked ? null : endDatePicker.Date.Date,
@@ -1612,6 +1622,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     upNextLimit,
                     ClipsExperimentQueuePlacement.Eventually,
                     parked: false);
+                queueSettings.LastExperimentMode = item.Mode;
+                await _service.SaveQueueSettingsAsync(queueSettings);
             }
             finally { _busy = false; }
             await RefreshAsync();
@@ -1835,6 +1847,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(promptButtons);
 
         var editPriority = MakeButton("✏️ Edit Priority Order", ThemeKey.HighlightYellow, ThemeKey.HighlightYellowText);
+        editPriority.HorizontalOptions = LayoutOptions.Fill;
         editPriority.Clicked += async (_, _) =>
         {
             if (queuedItems.Count == 0)
@@ -1855,7 +1868,18 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await ApplyPriorityRankingAsync(currentRanking, queuedItems);
             await RefreshAsync();
         };
-        _content.Children.Add(editPriority);
+        var editUpNextPerDay = MakeButton(
+            "Up Next per day",
+            ThemeKey.InfoBackground,
+            ThemeKey.InfoText);
+        editUpNextPerDay.HorizontalOptions = LayoutOptions.Fill;
+        editUpNextPerDay.Clicked += async (_, _) => await ShowUpNextPerDayPopupAsync();
+        var experimentActions = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children = { editPriority, editUpNextPerDay }
+        };
+        _content.Children.Add(experimentActions);
 
         BuildExperimentItemsSection("Not Yet Run", unrunItems, true, upNextLimit);
         BuildExperimentItemsSection(
@@ -1918,6 +1942,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
             stack.Children.Add(CreateStepsDisplay(item.Description));
             stack.Children.Add(CreateStepsLlmButtons(item));
+            AddExperimentPrompts(stack, item);
             stack.Children.Add((new Label
             {
                 Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
@@ -2050,13 +2075,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private static (Entry title, Editor steps, DatePicker start, DatePicker end)
+    private static (Entry title, Editor steps, Editor prompts, DatePicker start, DatePicker end)
         CreateExperimentItemFields(ClipsExperimentItem? item = null)
     {
         var title = MakeEntry("Experiment title");
         title.Text = item?.Title ?? "";
         var steps = MakeEditor("1. …  2. …  (the steps of this experiment's process)");
         steps.Text = item?.Description ?? "";
+        var prompts = MakeEditor("Exact prompts used in this experiment");
+        prompts.Text = item?.Prompts ?? "";
         var start = new DatePicker
         {
             Date = item?.StartDate ?? DateTime.Today,
@@ -2069,7 +2096,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Format = "dd MMM yyyy",
             HorizontalOptions = LayoutOptions.Start
         };
-        return (title, steps, start, end);
+        return (title, steps, prompts, start, end);
     }
 
     private static readonly string[] ExperimentModeChoices =
@@ -2079,7 +2106,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         string? currentMode,
         DatePicker start,
         DatePicker end,
-        CheckBox noDates)
+        CheckBox noDates,
+        bool applyInitialDefaults = false)
     {
         var normalizedMode = NormalizeExperimentMode(currentMode);
         var picker = (new Picker
@@ -2094,6 +2122,14 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
         if (picker.SelectedIndex < 0)
             picker.SelectedIndex = 0;
+
+        if (applyInitialDefaults && normalizedMode != "No mode")
+        {
+            var (defaultStart, defaultEnd) = GetDefaultExperimentDates(normalizedMode);
+            noDates.IsChecked = false;
+            start.Date = defaultStart;
+            end.Date = defaultEnd;
+        }
 
         var selectedIndex = picker.SelectedIndex;
         var datesChangedManually = false;
@@ -2387,6 +2423,48 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
         };
 
+    private void AddExperimentPrompts(
+        VerticalStackLayout stack,
+        ClipsExperimentItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Prompts)) return;
+
+        var isExpanded = _expandedExperimentPrompts.Contains(item.Id);
+        var toggle = MakeButton(
+            $"{(isExpanded ? "▼" : "▶")} Prompts",
+            ThemeKey.NeutralButtonBackground,
+            ThemeKey.CardText1);
+        toggle.HorizontalOptions = LayoutOptions.Start;
+        toggle.Clicked += (_, _) =>
+        {
+            if (isExpanded)
+                _expandedExperimentPrompts.Remove(item.Id);
+            else
+                _expandedExperimentPrompts.Add(item.Id);
+            _ = RefreshAsync();
+        };
+        stack.Children.Add(toggle);
+        if (!isExpanded) return;
+
+        stack.Children.Add((new Label
+        {
+            Text = item.Prompts,
+            FontSize = 13,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        var copy = MakeButton(
+            "Copy prompts",
+            ThemeKey.InfoBackground,
+            ThemeKey.InfoText);
+        copy.HorizontalOptions = LayoutOptions.Start;
+        copy.Clicked += async (_, _) =>
+        {
+            await Clipboard.SetTextAsync(item.Prompts.ReplaceLineEndings("\n"));
+            await DisplayAlert("Copied", "The experiment prompts were copied to the clipboard.", "OK");
+        };
+        stack.Children.Add(copy);
+    }
+
     private View CreateStepsLlmButtons(
         Entry titleEntry,
         Editor stepsEditor,
@@ -2560,7 +2638,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task EditExperimentItemAsync(ClipsExperimentItem item)
     {
-        var (title, steps, start, end) =
+        var (title, steps, prompts, start, end) =
             CreateExperimentItemFields(item);
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2629,6 +2707,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 item.Title = title.Text.Trim();
                 item.Description = (steps.Text ?? "").ReplaceLineEndings("\n").Trim();
+                item.Prompts = (prompts.Text ?? "").ReplaceLineEndings("\n").Trim();
                 item.Mode = GetSelectedExperimentMode(modePicker);
                 item.StartDate = noDatesYet.IsChecked ? null : start.Date.Date;
                 item.EndDate = noDatesYet.IsChecked ? null : end.Date.Date;
@@ -2661,6 +2740,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 CreateFieldLabel("Steps in process"),
                 steps,
                 stepsLlmButtons,
+                CreateFieldLabel("Prompts"),
+                prompts,
                 CreateFieldLabel("Mode"),
                 modePicker,
                 noDatesRow,
@@ -3327,6 +3408,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             report.AppendLine($"Mode: {NormalizeExperimentMode(item.Mode)}");
             report.AppendLine("Steps in process:");
             report.AppendLine(string.IsNullOrWhiteSpace(item.Description) ? "Not defined" : item.Description.Trim());
+            report.AppendLine("Prompts:");
+            report.AppendLine(string.IsNullOrWhiteSpace(item.Prompts) ? "Not defined" : item.Prompts.Trim());
             report.AppendLine($"Date range: {FormatDateRange(item)}");
             report.AppendLine($"Status: {FormatExperimentStatus(item)}");
             report.AppendLine($"Posts: {experimentStats.PostCount}");

@@ -34,6 +34,14 @@ public class ClipsExperimentService
         }
         catch { }
         await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET Mode = '' WHERE Mode IS NULL");
+        try
+        {
+            await conn.ExecuteAsync(
+                "ALTER TABLE ClipsExperimentItem " +
+                "ADD COLUMN Prompts TEXT NOT NULL DEFAULT ''");
+        }
+        catch { }
+        await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET Prompts = '' WHERE Prompts IS NULL");
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN SortOrder INTEGER NOT NULL DEFAULT 0"); } catch { }
         try
         {
@@ -60,6 +68,16 @@ public class ClipsExperimentService
             "UPDATE ClipsExperimentItem SET QueuePlacement = '' WHERE QueuePlacement IS NULL");
         await conn.ExecuteAsync(
             "UPDATE ClipsExperimentItem SET IsQueueParked = 0 WHERE IsQueueParked IS NULL");
+        try
+        {
+            await conn.ExecuteAsync(
+                "ALTER TABLE ClipsExperimentQueueSettings " +
+                "ADD COLUMN LastExperimentMode TEXT NOT NULL DEFAULT ''");
+        }
+        catch { }
+        await conn.ExecuteAsync(
+            "UPDATE ClipsExperimentQueueSettings SET LastExperimentMode = '' " +
+            "WHERE LastExperimentMode IS NULL");
         _initialized = true;
     }
 
