@@ -296,6 +296,43 @@ public class DevWorkflowEditorView : ContentView
             SelectedIndex = Math.Max(0, Array.IndexOf(
                 pickFilterModes, current?.PickFilterMode ?? ""))
         };
+        var pickGroupField = Field("Group picker items by field (optional)", current?.PickGroupField);
+        var pickGroupLabels = new Editor
+        {
+            Placeholder = "Group heading labels JSON, e.g. {\"sequence\":\"Pending\"}",
+            Text = current?.PickGroupLabelsJson ?? "{}",
+            MinimumHeightRequest = 75,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        };
+        var pickGroupBadges = new Editor
+        {
+            Placeholder = "Item badges JSON, e.g. {\"next\":\"next\"}",
+            Text = current?.PickGroupBadgesJson ?? "{}",
+            MinimumHeightRequest = 75,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        };
+        var pickAllowSearch = new CheckBox { IsChecked = current?.PickAllowSourceSearch == true };
+        var pickAllowSearchRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                pickAllowSearch,
+                (new Label { Text = "Allow Add existing from the bound item source", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
+        };
+        var pickAllowCreate = new CheckBox { IsChecked = current?.PickAllowSourceCreate == true };
+        var pickAllowCreateRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                pickAllowCreate,
+                (new Label { Text = "Allow New from the bound item source", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
+        };
         var conditionKey = Field("Only run based on project memory key (optional)", current?.ConditionStateKey);
         string[] conditionModes = ["", "empty", "not empty"];
         var conditionMode = new Picker
@@ -348,6 +385,10 @@ public class DevWorkflowEditorView : ContentView
         var reviewTargetItemKey = Field(
             "Target source item key field (optional, e.g. id)",
             current?.ReviewTargetItemKeyField);
+        var reviewInitialItemsInput = Field(
+            "Pre-collect items from output (optional)", current?.ReviewInitialItemsInput);
+        var reviewInitialCollectOutput = Field(
+            "Pre-collect into output", current?.ReviewInitialCollectOutput);
         var reviewPromptNegateRow = new HorizontalStackLayout
         {
             Spacing = 6,
@@ -464,7 +505,10 @@ public class DevWorkflowEditorView : ContentView
                 : selected is "Paste list" or "Read items" ? "Output name"
                 : selected == "Pick items" ? "Result output name" : "Save output as";
             pickCount.IsVisible = includedGroups.IsVisible = pickMode.IsVisible =
-                pickFilterField.IsVisible = pickFilterMode.IsVisible = selected == "Pick items";
+                pickFilterField.IsVisible = pickFilterMode.IsVisible = pickGroupField.IsVisible =
+                pickGroupLabels.IsVisible = pickGroupBadges.IsVisible =
+                pickAllowSearchRow.IsVisible = pickAllowCreateRow.IsVisible =
+                selected == "Pick items";
             listSaveState.IsVisible = listSaveMode.IsVisible = listExcludeState.IsVisible =
                 listDisplayLabel.IsVisible = selected == "Paste list";
             pickSourceState.IsVisible = pickExcludeState.IsVisible = pickBlockState.IsVisible =
@@ -483,7 +527,8 @@ public class DevWorkflowEditorView : ContentView
             reviewRules.IsVisible = reviewButtons.IsVisible = reviewPromptLabel.IsVisible =
                 reviewPromptTemplate.IsVisible = reviewPromptField.IsVisible =
                 reviewPromptValue.IsVisible = reviewPromptNegateRow.IsVisible =
-                reviewTargetItemKey.IsVisible = selected == "Review list";
+                reviewTargetItemKey.IsVisible = reviewInitialItemsInput.IsVisible =
+                reviewInitialCollectOutput.IsVisible = selected == "Review list";
             jsonMappings.IsVisible = selected == "Paste JSON";
             itemQuery.IsVisible = readLimitField.IsVisible = readLimitValue.IsVisible =
                 readLimitCount.IsVisible = selected == "Read items";
@@ -571,7 +616,21 @@ public class DevWorkflowEditorView : ContentView
                 ((string.IsNullOrWhiteSpace(Value(input)) &&
                   string.IsNullOrWhiteSpace(Value(pickSourceState))) ||
                  string.IsNullOrWhiteSpace(Value(output)))) return;
-            if (selected == "Review list" && string.IsNullOrWhiteSpace(Value(input))) return;
+            if (selected == "Pick items")
+            {
+                try
+                {
+                    _ = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+                        (pickGroupLabels.Text ?? "{}").ReplaceLineEndings("\n"));
+                    _ = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+                        (pickGroupBadges.Text ?? "{}").ReplaceLineEndings("\n"));
+                }
+                catch (System.Text.Json.JsonException) { return; }
+            }
+            if (selected == "Review list" &&
+                (string.IsNullOrWhiteSpace(Value(input)) ||
+                 string.IsNullOrWhiteSpace(Value(reviewInitialItemsInput)) !=
+                 string.IsNullOrWhiteSpace(Value(reviewInitialCollectOutput)))) return;
             if (selected == "Paste sections")
             {
                 var normalizedSections = pasteSections.Select(section => new DevWorkflowPasteSection
@@ -636,6 +695,13 @@ public class DevWorkflowEditorView : ContentView
             item.PickFilterField = pickFilterField.IsVisible ? Value(pickFilterField) ?? "" : "";
             item.PickFilterMode = pickFilterMode.IsVisible
                 ? pickFilterModes[Math.Max(0, pickFilterMode.SelectedIndex)] : "";
+            item.PickGroupField = pickGroupField.IsVisible ? Value(pickGroupField) ?? "" : "";
+            item.PickGroupLabelsJson = pickGroupLabels.IsVisible
+                ? (pickGroupLabels.Text ?? "{}").ReplaceLineEndings("\n").Trim() : "{}";
+            item.PickGroupBadgesJson = pickGroupBadges.IsVisible
+                ? (pickGroupBadges.Text ?? "{}").ReplaceLineEndings("\n").Trim() : "{}";
+            item.PickAllowSourceSearch = pickAllowSearchRow.IsVisible && pickAllowSearch.IsChecked;
+            item.PickAllowSourceCreate = pickAllowCreateRow.IsVisible && pickAllowCreate.IsChecked;
             item.ConditionStateKey = Value(conditionKey) ?? "";
             item.ConditionMode = conditionModes[Math.Max(0, conditionMode.SelectedIndex)];
             item.ConditionReason = Value(conditionReason) ?? "";
@@ -655,6 +721,10 @@ public class DevWorkflowEditorView : ContentView
             item.ReviewPromptNegate = selected == "Review list" && reviewPromptNegate.IsChecked;
             item.ReviewTargetItemKeyField = selected == "Review list"
                 ? Value(reviewTargetItemKey) ?? "" : "";
+            item.ReviewInitialItemsInput = selected == "Review list"
+                ? Value(reviewInitialItemsInput) ?? "" : "";
+            item.ReviewInitialCollectOutput = selected == "Review list"
+                ? Value(reviewInitialCollectOutput) ?? "" : "";
             item.JsonMappingsJson = selected == "Paste JSON"
                 ? (jsonMappings.Text ?? "[]").ReplaceLineEndings("\n").Trim() : "[]";
             item.ItemQueryName = selected == "Read items" ? Value(itemQuery) ?? "" : "";
@@ -685,12 +755,14 @@ public class DevWorkflowEditorView : ContentView
                 confirmFailureLabel, confirmFailurePrompt, requireGitRow, prefix, suffix,
                 wrapTemplateOnlyRow, appendConstraintsRow,
                 input, pickCount, includedGroups, pickMode, pickFilterField, pickFilterMode,
+                pickGroupField, pickGroupLabels, pickGroupBadges,
+                pickAllowSearchRow, pickAllowCreateRow,
                 listSaveState, listSaveMode, listExcludeState,
                 listDisplayLabel, pickSourceState, pickExcludeState, pickBlockState, pickBlockLabel,
                 pickBlockRemove, conditionKey, conditionMode, conditionReason, stepActions,
                 choicePrompt, choices, reviewRules, reviewButtons, reviewPromptLabel,
                 reviewPromptTemplate, reviewPromptField, reviewPromptValue, reviewPromptNegateRow,
-                reviewTargetItemKey,
+                reviewTargetItemKey, reviewInitialItemsInput, reviewInitialCollectOutput,
                 jsonMappings, itemQuery, readLimitField, readLimitValue, readLimitCount,
                 pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
@@ -988,6 +1060,11 @@ public class DevWorkflowEditorView : ContentView
         PickMode = x.PickMode,
         PickFilterField = x.PickFilterField,
         PickFilterMode = x.PickFilterMode,
+        PickGroupField = x.PickGroupField,
+        PickGroupLabelsJson = x.PickGroupLabelsJson,
+        PickGroupBadgesJson = x.PickGroupBadgesJson,
+        PickAllowSourceSearch = x.PickAllowSourceSearch,
+        PickAllowSourceCreate = x.PickAllowSourceCreate,
         CompletionActionsJson = x.CompletionActionsJson,
         ConditionStateKey = x.ConditionStateKey,
         ConditionMode = x.ConditionMode,
@@ -1002,6 +1079,8 @@ public class DevWorkflowEditorView : ContentView
         ReviewPromptValue = x.ReviewPromptValue,
         ReviewPromptNegate = x.ReviewPromptNegate,
         ReviewTargetItemKeyField = x.ReviewTargetItemKeyField,
+        ReviewInitialItemsInput = x.ReviewInitialItemsInput,
+        ReviewInitialCollectOutput = x.ReviewInitialCollectOutput,
         JsonMappingsJson = x.JsonMappingsJson,
         ItemQueryName = x.ItemQueryName,
         ReadLimitField = x.ReadLimitField,

@@ -602,6 +602,33 @@ public static class DevWorkflowDefaults
     ```
     """;
 
+    private const string BundleTasksFitPrompt = """
+    Project context:
+    {project.context}
+
+    Decide which additional tasks can be bundled into the same single Codex run as the tasks already chosen.
+
+    These tasks are already chosen and must be in the bundle:
+    {output.chosen:json}
+
+    Consider adding tasks from the following pool (exclude the chosen ones):
+    {output.pool:json}
+
+    Rules:
+    - The already chosen tasks must all stay in the bundle.
+    - Bundle only tasks that are independent of each other. Prefer tasks that touch the same pages, services, or files.
+    - Never bundle a task whose "Depends on" names an unfinished task outside the bundle, or whose "Conflicts with" names a bundled task.
+    - Keep the total size reasonable for one run: about one L, or up to three M, or up to five S, including the chosen tasks.
+    - Be conservative with tasks that have an empty brief, and say that the missing brief is the reason for caution.
+    - Cover every non-chosen task in the available pool.
+
+    Return ONLY a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "id": "<item_key exactly as given>", "title": "<title>", "decision": "Bundle|Skip", "reason": "one sentence" } ] }
+    ```
+    """;
+
     private const string BundleNextTaskCombinedPromptPrefix = """
     Project context:
     {project.context}
@@ -646,7 +673,7 @@ public static class DevWorkflowDefaults
             ReadLimitCount = 10
         });
 
-    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleNextTaskSteps =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleNextTaskStepsV2 =
     [
         new("check-git-optional", new DevWorkflowStep
         {
@@ -730,19 +757,112 @@ public static class DevWorkflowDefaults
         })
     ];
 
+    private static readonly DevWorkflowStepSeed BundleTasksChooseStepV3 =
+        new("choose-tasks-v3", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Pick items",
+            Title = "Choose tasks",
+            InputName = "pool",
+            OutputName = "chosen",
+            PickMode = "choose",
+            PickCount = 10,
+            PickGroupField = "role",
+            PickGroupLabelsJson = """
+            {"next":"Pending","sequence":"Pending","candidate":"Top candidates","added":"Added"}
+            """,
+            PickGroupBadgesJson = """
+            {"next":"next"}
+            """,
+            PickAllowSourceSearch = true,
+            PickAllowSourceCreate = true
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksFitPromptStepV3 =
+        new("copy-fit-check-prompt-v3", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Copy",
+            Title = "Copy fit-check prompt",
+            Text = BundleTasksFitPrompt
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksPasteSuggestionsStepV3 =
+        new("paste-suggestions-v3", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Paste list",
+            Title = "Paste suggestions",
+            OutputName = "suggestions"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksReviewStepV3 =
+        new("review-suggestions-v3", new DevWorkflowStep
+        {
+            SortOrder = 5,
+            StepType = "Review list",
+            Title = "Select from recommendations",
+            InputName = "suggestions",
+            ReviewTargetItemKeyField = "id",
+            ReviewInitialItemsInput = "chosen",
+            ReviewInitialCollectOutput = "bundle",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","AlsoApplyToAll":true,"ApplyAllLabel":"Accept all suggested","ApplyAllField":"decision","ApplyAllValue":"Bundle","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Action":{"Operation":"remove from output","StateKey":"bundle"}}]
+            """
+        });
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV3 =
+    [
+        BundleNextTaskStepsV2[0],
+        BundleNextTaskReadPoolStepV2,
+        BundleTasksChooseStepV3,
+        BundleTasksFitPromptStepV3,
+        BundleTasksPasteSuggestionsStepV3,
+        BundleTasksReviewStepV3,
+        BundleNextTaskStepsV2[6],
+        BundleNextTaskStepsV2[7],
+        BundleNextTaskStepsV2[8],
+        BundleNextTaskStepsV2[9]
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
-            "bundle-next-task-flow", "Bundle next task", [], BundleNextTaskSteps,
+            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV3,
             Replacements:
             [
                 new DevWorkflowSeedReplacement(
                     "read-bundle-pool",
                     BundleNextTaskReadPoolStepV1.Step,
                     BundleNextTaskReadPoolStepV2,
-                    "Bundle next task: candidate pool is now limited to 10 items.",
-                    "Bundle next task: customized Read task pool was left unchanged.")
-            ])),
+                    "Bundle tasks: candidate pool is now limited to 10 items.",
+                    "Bundle tasks: customized Read task pool was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "pick-next-task",
+                    BundleNextTaskStepsV2[2].Step,
+                    BundleTasksChooseStepV3,
+                    "Bundle tasks: Take next task was replaced with Choose tasks.",
+                    "Bundle tasks: customized Take next task was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "copy-fit-check-prompt",
+                    BundleNextTaskStepsV2[3].Step,
+                    BundleTasksFitPromptStepV3,
+                    "Bundle tasks: fit-check prompt now uses your chosen starting tasks.",
+                    "Bundle tasks: customized fit-check prompt was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "paste-suggestions",
+                    BundleNextTaskStepsV2[4].Step,
+                    BundleTasksPasteSuggestionsStepV3,
+                    "Bundle tasks: Paste bundle suggestions was renamed Paste suggestions.",
+                    "Bundle tasks: customized Paste bundle suggestions was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "review-suggestions",
+                    BundleNextTaskStepsV2[5].Step,
+                    BundleTasksReviewStepV3,
+                    "Bundle tasks: recommendations now start with the chosen tasks already collected.",
+                    "Bundle tasks: customized recommendation review was left unchanged.")
+            ],
+            PreviousWorkflowNames: ["Bundle next task"])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "write-task-briefs-flow", "Write task briefs", [], WriteTaskBriefsSteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(

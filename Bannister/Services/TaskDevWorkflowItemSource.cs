@@ -1,5 +1,6 @@
 using System.Globalization;
 using Bannister.Models;
+using Bannister.Views;
 
 namespace Bannister.Services;
 
@@ -11,7 +12,9 @@ public static class TaskDevWorkflowItemSource
         DevWorkflowService workflows,
         SequenceTaskService sequences,
         TaskService tasks,
-        TaskCompletionService completion)
+        TaskCompletionService completion,
+        AuthService auth,
+        IdeasService ideas)
     {
         workflows.RegisterItemSource(new DevItemSourceDefinition(
             SourceKey,
@@ -43,6 +46,36 @@ public static class TaskDevWorkflowItemSource
                     throw new InvalidOperationException($"This source cannot run '{action}'.");
                 int taskId = ParseId(itemKey, "task");
                 await completion.CompleteWithCommitmentAsync(context.Username, taskId);
+            },
+            async (context, _, searchText) =>
+            {
+                string search = (searchText ?? "").ReplaceLineEndings("\n").Trim();
+                var active = await tasks.GetActiveTasksAsync(context.Username);
+                return active.Where(task => search.Length == 0 ||
+                        task.Title.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                        (task.Notes ?? "").Contains(search, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(task => task.Priority <= 0)
+                    .ThenByDescending(task => task.Priority)
+                    .ThenByDescending(task => task.CreatedAt)
+                    .Select(task => ToItem(task, task.Category, 0, "added"))
+                    .ToList();
+            },
+            async (context, scopeKey, page) =>
+            {
+                int groupId = ParseId(scopeKey, "sequence group");
+                var group = (await sequences.GetActiveGroupsAsync())
+                    .FirstOrDefault(item => item.Id == groupId) ??
+                    throw new InvalidOperationException(
+                        "The selected task sequence no longer exists.");
+                var task = await TaskCreationHelper.ShowCreateTaskAsync(
+                    page, auth, tasks, ideas);
+                if (task == null) return null;
+                if (!string.Equals(task.Username, context.Username,
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(
+                        "The created item belongs to a different user.");
+                await sequences.AddCandidateAsync(groupId, task.Id);
+                return ToItem(task, group.Name, 0, "candidate");
             }));
     }
 

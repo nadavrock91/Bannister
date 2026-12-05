@@ -1707,6 +1707,7 @@ public class DevWorkflowView : ContentView
                 BuildRunUI();
                 return;
             }
+            string runSource = source;
             if (!showAll.IsChecked && !string.IsNullOrWhiteSpace(step.PickFilterField) &&
                 !string.IsNullOrWhiteSpace(step.PickFilterMode))
                 source = DevWorkflowService.FilterListItems(
@@ -1730,11 +1731,21 @@ public class DevWorkflowView : ContentView
                 DevWorkflowPickResult result;
                 if (string.Equals(step.PickMode, "choose", StringComparison.OrdinalIgnoreCase))
                 {
-                    var eligible = DevWorkflowService.EligibleListItems(source, history, groups);
-                    var selectedIndexes = await ShowPickSelectionAsync(eligible, requested);
-                    if (selectedIndexes == null) return;
+                    var selection = await ShowPickSelectionAsync(
+                        source, history, groups, requested, step);
+                    if (selection == null) return;
+                    source = selection.SourceJson;
+                    if (!string.IsNullOrWhiteSpace(step.InputName))
+                    {
+                        string mergedSource = DevWorkflowService.MergeListItems(
+                            runSource, source);
+                        _outputs[step.InputName] = mergedSource;
+                        _outputs[step.InputName + "_count"] =
+                            (JsonSerializer.Deserialize<List<DevWorkflowListItem>>(mergedSource)?.Count ?? 0)
+                            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    }
                     result = DevWorkflowService.PickSelectedListItems(
-                        source, history, selectedIndexes);
+                        source, history, selection.SourceIndexes);
                 }
                 else if (string.Equals(step.PickMode, "first", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1789,56 +1800,317 @@ public class DevWorkflowView : ContentView
         return stack;
     }
 
-    private async Task<IReadOnlyList<int>?> ShowPickSelectionAsync(
-        IReadOnlyList<DevWorkflowListItem> eligible, int count)
+    private sealed record PickSelectionResult(
+        string SourceJson, IReadOnlyList<int> SourceIndexes);
+
+    private async Task<PickSelectionResult?> ShowPickSelectionAsync(
+        string sourceJson, string? history, IReadOnlyList<string> groups,
+        int count, DevWorkflowStep step)
     {
-        if (eligible.Count == 0) return [];
-        var page = PopupHostPage() ?? throw new InvalidOperationException("No page is available for the picker.");
-        var selected = new HashSet<int>();
-        var done = new TaskCompletionSource<IReadOnlyList<int>?>();
+        var page = PopupHostPage() ??
+                   throw new InvalidOperationException("No page is available for the picker.");
+        string currentSource = sourceJson;
+        var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var selectionOrder = new List<string>();
+        var done = new TaskCompletionSource<PickSelectionResult?>();
         var rows = new VerticalStackLayout { Spacing = 7 };
+        var status = (new Label { FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var groupLabels = ReadStringMap(step.PickGroupLabelsJson);
+        var groupBadges = ReadStringMap(step.PickGroupBadgesJson);
         Button confirm = null!;
-        foreach (var candidate in eligible)
+
+        string Identity(DevWorkflowListItem item) =>
+            !string.IsNullOrWhiteSpace(item.ItemKey)
+                ? $"{item.SourceKey}\n{item.ScopeKey}\n{item.ItemKey}"
+                : $"{item.Group}\n{item.Title}";
+        string GroupValue(DevWorkflowListItem item) =>
+            string.IsNullOrWhiteSpace(step.PickGroupField)
+                ? item.Group
+                : ReviewField(item, step.PickGroupField);
+        string Heading(DevWorkflowListItem item)
         {
-            var box = new CheckBox();
-            var label = (new Label
-            {
-                Text = string.IsNullOrWhiteSpace(candidate.Group)
-                    ? candidate.Title
-                    : $"[{candidate.Group}] {candidate.Title}",
-                VerticalOptions = LayoutOptions.Center,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-            box.CheckedChanged += (_, e) =>
-            {
-                if (e.Value)
-                {
-                    if (count == 1)
-                    {
-                        selected.Clear();
-                        foreach (var other in rows.Children.OfType<Grid>()
-                                     .SelectMany(grid => grid.Children.OfType<CheckBox>())
-                                     .Where(other => other != box))
-                            other.IsChecked = false;
-                    }
-                    selected.Add(candidate.SourceIndex);
-                    if (selected.Count > count) { selected.Remove(candidate.SourceIndex); box.IsChecked = false; }
-                }
-                else selected.Remove(candidate.SourceIndex);
-                if (confirm != null) confirm.IsEnabled = selected.Count > 0;
-            };
-            var row = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) } };
-            row.Add(box, 0, 0); row.Add(label, 1, 0); rows.Children.Add(row);
+            string value = GroupValue(item);
+            return groupLabels.TryGetValue(value, out string? heading)
+                ? heading
+                : string.IsNullOrWhiteSpace(value) ? "Other" : value;
         }
+        string ItemText(DevWorkflowListItem item)
+        {
+            string value = GroupValue(item);
+            string badge = groupBadges.TryGetValue(value, out string? configured)
+                ? configured.Trim()
+                : "";
+            string prefix = badge.Length == 0 ? "" : badge + " · ";
+            return prefix + item.Title;
+        }
+        IReadOnlyList<DevWorkflowListItem> Eligible() =>
+            DevWorkflowService.EligibleListItems(currentSource, history, groups);
+        void SelectAdded(IEnumerable<DevWorkflowListItem> items)
+        {
+            foreach (var item in items)
+            {
+                string key = Identity(item);
+                if (selected.Contains(key)) continue;
+                if (count == 1)
+                {
+                    selected.Clear();
+                    selectionOrder.Clear();
+                }
+                else if (selected.Count >= count && selectionOrder.Count > 0)
+                {
+                    selected.Remove(selectionOrder[0]);
+                    selectionOrder.RemoveAt(0);
+                }
+                selected.Add(key);
+                selectionOrder.Add(key);
+            }
+        }
+        void RebuildRows()
+        {
+            rows.Children.Clear();
+            var eligible = Eligible();
+            foreach (string heading in eligible.Select(Heading)
+                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(step.PickGroupField))
+                    rows.Children.Add((new Label
+                    {
+                        Text = heading,
+                        FontSize = 14,
+                        FontAttributes = FontAttributes.Bold
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                foreach (var candidate in eligible.Where(item =>
+                             string.Equals(Heading(item), heading,
+                                 StringComparison.OrdinalIgnoreCase)))
+                {
+                    string key = Identity(candidate);
+                    var box = new CheckBox { IsChecked = selected.Contains(key) };
+                    var label = (new Label
+                    {
+                        Text = string.IsNullOrWhiteSpace(step.PickGroupField) &&
+                               !string.IsNullOrWhiteSpace(candidate.Group)
+                            ? $"[{candidate.Group}] {candidate.Title}"
+                            : ItemText(candidate),
+                        VerticalOptions = LayoutOptions.Center,
+                        LineBreakMode = LineBreakMode.WordWrap
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+                    box.CheckedChanged += (_, e) =>
+                    {
+                        if (e.Value)
+                        {
+                            if (count == 1)
+                            {
+                                selected.Clear();
+                                selectionOrder.Clear();
+                                selected.Add(key);
+                                selectionOrder.Add(key);
+                                RebuildRows();
+                                return;
+                            }
+                            if (selected.Count >= count)
+                            {
+                                box.IsChecked = false;
+                                status.Text = $"Choose up to {count} item(s), or increase Count.";
+                                return;
+                            }
+                            if (selected.Add(key)) selectionOrder.Add(key);
+                        }
+                        else
+                        {
+                            selected.Remove(key);
+                            selectionOrder.Remove(key);
+                        }
+                        confirm.IsEnabled = selected.Count > 0;
+                    };
+                    var row = new Grid
+                    {
+                        ColumnDefinitions =
+                        {
+                            new ColumnDefinition(GridLength.Auto),
+                            new ColumnDefinition(GridLength.Star)
+                        }
+                    };
+                    row.Add(box, 0, 0);
+                    row.Add(label, 1, 0);
+                    rows.Children.Add(row);
+                }
+            }
+            if (eligible.Count == 0)
+                rows.Children.Add((new Label { Text = "No available items." })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+            confirm.IsEnabled = selected.Count > 0;
+        }
+
+        DevItemSourceDefinition? boundSource = null;
+        if (_itemSourceBinding != null)
+            _service.ItemSources.TryGetValue(_itemSourceBinding.SourceKey, out boundSource);
+        bool canSearch = step.PickAllowSourceSearch == true &&
+            _selectedProject != null && boundSource?.SearchItems != null;
+        bool canCreate = step.PickAllowSourceCreate == true &&
+            _selectedProject != null && boundSource?.CreateItem != null;
         confirm = Button(count == 1 ? "Choose" : "Use selected", ThemeKey.SuccessButtonBackground);
         confirm.IsEnabled = false;
+        var addExisting = Button("Add existing", ThemeKey.SecondaryButtonBackground);
+        addExisting.IsVisible = canSearch;
+        var create = Button("New", ThemeKey.SecondaryButtonBackground);
+        create.IsVisible = canCreate;
         var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
         ViewportPopupHandle? popup = null;
-        confirm.Clicked += (_, _) => { if (done.TrySetResult(selected.ToList())) popup?.Close(); };
-        cancel.Clicked += (_, _) => { if (done.TrySetResult(null)) popup?.Close(); };
-        popup = ViewportPopup.Show(page, rows, PopupButtons(confirm, cancel),
+        confirm.Clicked += (_, _) =>
+        {
+            var indexes = Eligible().Where(item => selected.Contains(Identity(item)))
+                .Select(item => item.SourceIndex).ToList();
+            if (done.TrySetResult(new(currentSource, indexes))) popup?.Close();
+        };
+        cancel.Clicked += (_, _) =>
+        {
+            if (done.TrySetResult(null)) popup?.Close();
+        };
+        addExisting.Clicked += async (_, _) =>
+        {
+            if (_selectedProject == null) return;
+            try
+            {
+                string? additions = await ShowItemSourceSearchAsync(_selectedProject);
+                if (string.IsNullOrWhiteSpace(additions)) return;
+                currentSource = DevWorkflowService.MergeListItems(currentSource, additions);
+                SelectAdded(JsonSerializer.Deserialize<List<DevWorkflowListItem>>(additions) ?? []);
+                status.Text = "Added existing item(s) to this run.";
+                RebuildRows();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+            {
+                status.Text = ex.Message;
+            }
+        };
+        create.Clicked += async (_, _) =>
+        {
+            if (_selectedProject == null) return;
+            try
+            {
+                string? addition = await _service.CreateBoundItemAsync(
+                    Username, _selectedProject, page);
+                if (string.IsNullOrWhiteSpace(addition)) return;
+                currentSource = DevWorkflowService.MergeListItems(currentSource, addition);
+                SelectAdded(JsonSerializer.Deserialize<List<DevWorkflowListItem>>(addition) ?? []);
+                status.Text = "Created and selected a new item.";
+                RebuildRows();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+            {
+                status.Text = ex.Message;
+            }
+        };
+        RebuildRows();
+        var body = new VerticalStackLayout { Spacing = 8, Children = { status, rows } };
+        popup = ViewportPopup.Show(page, body,
+            PopupButtons(confirm, addExisting, create, cancel),
             PopupHeader($"Choose up to {count}"), maximumWidth: 720, maximumHeight: 760);
         return await done.Task;
+    }
+
+    private async Task<string?> ShowItemSourceSearchAsync(DevWorkflowProject project)
+    {
+        var page = PopupHostPage() ??
+                   throw new InvalidOperationException("No page is available for item search.");
+        var search = ThemedEntry("Search by title or details");
+        var rows = new VerticalStackLayout { Spacing = 6 };
+        var status = (new Label { FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var selected = new Dictionary<string, DevWorkflowListItem>(StringComparer.OrdinalIgnoreCase);
+        var done = new TaskCompletionSource<string?>();
+        var find = Button("Search", ThemeKey.SecondaryButtonBackground);
+        var add = Button("Add selected", ThemeKey.SuccessButtonBackground);
+        add.IsEnabled = false;
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        find.Clicked += async (_, _) =>
+        {
+            string query = (search.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (query.Length == 0)
+            {
+                status.Text = "Enter search text.";
+                return;
+            }
+            List<DevWorkflowListItem> items;
+            try
+            {
+                string json = await _service.SearchBoundItemsAsync(Username, project, query);
+                items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(json) ?? [];
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+            {
+                status.Text = ex.Message;
+                return;
+            }
+            rows.Children.Clear();
+            selected.Clear();
+            foreach (var item in items)
+            {
+                string key = !string.IsNullOrWhiteSpace(item.ItemKey)
+                    ? item.ItemKey
+                    : item.Title;
+                var box = new CheckBox();
+                box.CheckedChanged += (_, args) =>
+                {
+                    if (args.Value) selected[key] = item;
+                    else selected.Remove(key);
+                    add.IsEnabled = selected.Count > 0;
+                };
+                var row = new Grid
+                {
+                    ColumnDefinitions =
+                    {
+                        new ColumnDefinition(GridLength.Auto),
+                        new ColumnDefinition(GridLength.Star)
+                    }
+                };
+                row.Add(box, 0, 0);
+                row.Add((new Label
+                {
+                    Text = string.IsNullOrWhiteSpace(item.Group)
+                        ? item.Title
+                        : $"[{item.Group}] {item.Title}",
+                    LineBreakMode = LineBreakMode.WordWrap,
+                    VerticalOptions = LayoutOptions.Center
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1, 0);
+                rows.Children.Add(row);
+            }
+            status.Text = items.Count == 0
+                ? "No matching items."
+                : $"Found {items.Count} item(s).";
+        };
+        add.Clicked += (_, _) =>
+        {
+            if (done.TrySetResult(JsonSerializer.Serialize(selected.Values.ToList())))
+                popup?.Close();
+        };
+        cancel.Clicked += (_, _) =>
+        {
+            if (done.TrySetResult(null)) popup?.Close();
+        };
+        var body = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children = { search, status, rows }
+        };
+        popup = ViewportPopup.Show(page, body, PopupButtons(find, add, cancel),
+            PopupHeader("Add existing"), maximumWidth: 680, maximumHeight: 720);
+        return await done.Task;
+    }
+
+    private static Dictionary<string, string> ReadStringMap(string? json)
+    {
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json ?? "{}") ?? [];
+            return new Dictionary<string, string>(parsed, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return new(StringComparer.OrdinalIgnoreCase);
+        }
     }
 
     private void SaveSinglePickedFields(string outputName, string pickedItemsJson)
@@ -1962,6 +2234,22 @@ public class DevWorkflowView : ContentView
     {
         var stack = new VerticalStackLayout { Spacing = 8 };
         var state = StateFor(step);
+        string initialItemsKey = "__picked_current_" +
+            (step.ReviewInitialItemsInput ?? "").ToLowerInvariant();
+        if (!_outputs.ContainsKey(initialItemsKey))
+            initialItemsKey = step.ReviewInitialItemsInput ?? "";
+        if (!string.IsNullOrWhiteSpace(initialItemsKey) &&
+            !string.IsNullOrWhiteSpace(step.ReviewInitialCollectOutput) &&
+            _outputs.TryGetValue(initialItemsKey, out string? initialItems) &&
+            !string.IsNullOrWhiteSpace(initialItems))
+        {
+            _outputs.TryGetValue(step.ReviewInitialCollectOutput, out string? collected);
+            string merged = DevWorkflowService.MergeListItems(collected ?? "[]", initialItems);
+            _outputs[step.ReviewInitialCollectOutput] = merged;
+            _outputs[step.ReviewInitialCollectOutput + "_count"] =
+                (JsonSerializer.Deserialize<List<DevWorkflowListItem>>(merged)?.Count ?? 0)
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         if (string.IsNullOrWhiteSpace(step.InputName) ||
             !_outputs.TryGetValue(step.InputName, out string? source) ||
             string.IsNullOrWhiteSpace(source))

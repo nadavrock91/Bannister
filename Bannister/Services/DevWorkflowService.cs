@@ -77,7 +77,8 @@ public sealed record DevWorkflowSeedDefinition(
     IReadOnlyList<DevWorkflowSeedReplacement>? Replacements = null,
     IReadOnlyList<DevWorkflowCompletionActionSeed>? CompletionActions = null,
     IReadOnlyList<DevWorkflowSeedRemoval>? Removals = null,
-    IReadOnlyList<DevWorkflowProjectMemorySeed>? ProjectMemory = null);
+    IReadOnlyList<DevWorkflowProjectMemorySeed>? ProjectMemory = null,
+    IReadOnlyList<string>? PreviousWorkflowNames = null);
 public sealed record DevExpandedCompletionAction(
     string Operation,
     string StateKey,
@@ -166,7 +167,9 @@ public sealed record DevItemSourceDefinition(
     Func<DevItemSourceContext, Task<IReadOnlyList<DevItemSourceScope>>> GetScopes,
     Func<DevItemSourceContext, string, string, Task<IReadOnlyList<DevItemSourceItem>>> ReadItems,
     Func<DevItemSourceContext, string, string, string, string, Task> SetField,
-    Func<DevItemSourceContext, string, string, string, Task> InvokeAction);
+    Func<DevItemSourceContext, string, string, string, Task> InvokeAction,
+    Func<DevItemSourceContext, string, string, Task<IReadOnlyList<DevItemSourceItem>>>? SearchItems = null,
+    Func<DevItemSourceContext, string, ContentPage, Task<DevItemSourceItem?>>? CreateItem = null);
 
 public class DevWorkflowService
 {
@@ -389,6 +392,13 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReadLimitField TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReadLimitValue TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReadLimitCount INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickGroupField TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickGroupLabelsJson TEXT NOT NULL DEFAULT '{}'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickGroupBadgesJson TEXT NOT NULL DEFAULT '{}'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickAllowSourceSearch INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickAllowSourceCreate INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewInitialItemsInput TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewInitialCollectOutput TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemActionName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemListTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -450,6 +460,13 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReadLimitField = '' WHERE ReadLimitField IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReadLimitValue = '' WHERE ReadLimitValue IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReadLimitCount = 0 WHERE ReadLimitCount IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickGroupField = '' WHERE PickGroupField IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickGroupLabelsJson = '{}' WHERE PickGroupLabelsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickGroupBadgesJson = '{}' WHERE PickGroupBadgesJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickAllowSourceSearch = 0 WHERE PickAllowSourceSearch IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickAllowSourceCreate = 0 WHERE PickAllowSourceCreate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewInitialItemsInput = '' WHERE ReviewInitialItemsInput IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewInitialCollectOutput = '' WHERE ReviewInitialCollectOutput IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldName = '' WHERE ItemFieldName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemActionName = '' WHERE ItemActionName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemListTemplate = '' WHERE ItemListTemplate IS NULL");
@@ -564,6 +581,18 @@ public class DevWorkflowService
                     workflow = db.Table<DevWorkflow>().FirstOrDefault(x =>
                         x.Username == username && x.Id == workflowId);
                     if (workflow == null) return;
+                }
+
+                if (seed.PreviousWorkflowNames?.Contains(
+                        workflow.Name, StringComparer.OrdinalIgnoreCase) == true &&
+                    !string.Equals(workflow.Name, seed.WorkflowName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    string oldName = workflow.Name;
+                    workflow.Name = seed.WorkflowName;
+                    db.Update(workflow);
+                    string renamed = $"Renamed built-in workflow '{oldName}' to '{seed.WorkflowName}'.";
+                    message = message.Length == 0 ? renamed : message + " " + renamed;
                 }
 
                 var replacementMessages = ApplySeedReplacements(
@@ -992,6 +1021,11 @@ public class DevWorkflowService
         NormalizeSeedText(left.PickMode) == NormalizeSeedText(right.PickMode) &&
         NormalizeSeedText(left.PickFilterField) == NormalizeSeedText(right.PickFilterField) &&
         NormalizeSeedText(left.PickFilterMode) == NormalizeSeedText(right.PickFilterMode) &&
+        NormalizeSeedText(left.PickGroupField) == NormalizeSeedText(right.PickGroupField) &&
+        NormalizeSeedText(left.PickGroupLabelsJson) == NormalizeSeedText(right.PickGroupLabelsJson) &&
+        NormalizeSeedText(left.PickGroupBadgesJson) == NormalizeSeedText(right.PickGroupBadgesJson) &&
+        (left.PickAllowSourceSearch ?? false) == (right.PickAllowSourceSearch ?? false) &&
+        (left.PickAllowSourceCreate ?? false) == (right.PickAllowSourceCreate ?? false) &&
         NormalizeSeedText(left.CompletionActionsJson) == NormalizeSeedText(right.CompletionActionsJson) &&
         NormalizeSeedText(left.ConditionStateKey) == NormalizeSeedText(right.ConditionStateKey) &&
         NormalizeSeedText(left.ConditionMode) == NormalizeSeedText(right.ConditionMode) &&
@@ -1006,6 +1040,8 @@ public class DevWorkflowService
         NormalizeSeedText(left.ReviewPromptValue) == NormalizeSeedText(right.ReviewPromptValue) &&
         (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false) &&
         NormalizeSeedText(left.ReviewTargetItemKeyField) == NormalizeSeedText(right.ReviewTargetItemKeyField) &&
+        NormalizeSeedText(left.ReviewInitialItemsInput) == NormalizeSeedText(right.ReviewInitialItemsInput) &&
+        NormalizeSeedText(left.ReviewInitialCollectOutput) == NormalizeSeedText(right.ReviewInitialCollectOutput) &&
         NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson) &&
         NormalizeSeedText(left.ItemQueryName) == NormalizeSeedText(right.ItemQueryName) &&
         NormalizeSeedText(left.ReadLimitField) == NormalizeSeedText(right.ReadLimitField) &&
@@ -1051,6 +1087,11 @@ public class DevWorkflowService
         target.PickMode = source.PickMode;
         target.PickFilterField = source.PickFilterField;
         target.PickFilterMode = source.PickFilterMode;
+        target.PickGroupField = source.PickGroupField;
+        target.PickGroupLabelsJson = source.PickGroupLabelsJson;
+        target.PickGroupBadgesJson = source.PickGroupBadgesJson;
+        target.PickAllowSourceSearch = source.PickAllowSourceSearch;
+        target.PickAllowSourceCreate = source.PickAllowSourceCreate;
         target.CompletionActionsJson = source.CompletionActionsJson;
         target.ConditionStateKey = source.ConditionStateKey;
         target.ConditionMode = source.ConditionMode;
@@ -1065,6 +1106,8 @@ public class DevWorkflowService
         target.ReviewPromptValue = source.ReviewPromptValue;
         target.ReviewPromptNegate = source.ReviewPromptNegate;
         target.ReviewTargetItemKeyField = source.ReviewTargetItemKeyField;
+        target.ReviewInitialItemsInput = source.ReviewInitialItemsInput;
+        target.ReviewInitialCollectOutput = source.ReviewInitialCollectOutput;
         target.JsonMappingsJson = source.JsonMappingsJson;
         target.ItemQueryName = source.ItemQueryName;
         target.ReadLimitField = source.ReadLimitField;
@@ -1132,6 +1175,11 @@ public class DevWorkflowService
         PickMode = source.PickMode,
         PickFilterField = source.PickFilterField,
         PickFilterMode = source.PickFilterMode,
+        PickGroupField = source.PickGroupField,
+        PickGroupLabelsJson = source.PickGroupLabelsJson,
+        PickGroupBadgesJson = source.PickGroupBadgesJson,
+        PickAllowSourceSearch = source.PickAllowSourceSearch,
+        PickAllowSourceCreate = source.PickAllowSourceCreate,
         CompletionActionsJson = source.CompletionActionsJson,
         ConditionStateKey = source.ConditionStateKey,
         ConditionMode = source.ConditionMode,
@@ -1146,6 +1194,8 @@ public class DevWorkflowService
         ReviewPromptValue = source.ReviewPromptValue,
         ReviewPromptNegate = source.ReviewPromptNegate,
         ReviewTargetItemKeyField = source.ReviewTargetItemKeyField,
+        ReviewInitialItemsInput = source.ReviewInitialItemsInput,
+        ReviewInitialCollectOutput = source.ReviewInitialCollectOutput,
         JsonMappingsJson = source.JsonMappingsJson,
         ItemQueryName = source.ItemQueryName,
         ReadLimitField = source.ReadLimitField,
@@ -1278,6 +1328,11 @@ public class DevWorkflowService
         PickMode = NormalizeSeedText(source.PickMode),
         PickFilterField = NormalizeSeedText(source.PickFilterField),
         PickFilterMode = NormalizeSeedText(source.PickFilterMode),
+        PickGroupField = NormalizeSeedText(source.PickGroupField),
+        PickGroupLabelsJson = NormalizeSeedText(source.PickGroupLabelsJson),
+        PickGroupBadgesJson = NormalizeSeedText(source.PickGroupBadgesJson),
+        PickAllowSourceSearch = source.PickAllowSourceSearch ?? false,
+        PickAllowSourceCreate = source.PickAllowSourceCreate ?? false,
         CompletionActionsJson = NormalizeSeedText(source.CompletionActionsJson),
         ConditionStateKey = NormalizeSeedText(source.ConditionStateKey),
         ConditionMode = NormalizeSeedText(source.ConditionMode),
@@ -1292,6 +1347,8 @@ public class DevWorkflowService
         ReviewPromptValue = NormalizeSeedText(source.ReviewPromptValue),
         ReviewPromptNegate = source.ReviewPromptNegate ?? false,
         ReviewTargetItemKeyField = NormalizeSeedText(source.ReviewTargetItemKeyField),
+        ReviewInitialItemsInput = NormalizeSeedText(source.ReviewInitialItemsInput),
+        ReviewInitialCollectOutput = NormalizeSeedText(source.ReviewInitialCollectOutput),
         JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson),
         ItemQueryName = NormalizeSeedText(source.ItemQueryName),
         ReadLimitField = NormalizeSeedText(source.ReadLimitField),
@@ -1631,6 +1688,73 @@ public class DevWorkflowService
         return JsonSerializer.Serialize(items.Select((item, index) => new DevWorkflowListItem(
             index + 1, item.Title, item.Group, item.Fields,
             source.Key, binding.ScopeKey, item.ItemKey)).ToList());
+    }
+
+    public async Task<string> SearchBoundItemsAsync(
+        string username, DevWorkflowProject project, string searchText)
+    {
+        var binding = await GetProjectItemSourceBindingAsync(username, project.Id) ??
+                      throw new InvalidOperationException(
+                          "This project has no item source. Set it in project Settings / Constraints.");
+        if (!ItemSources.TryGetValue(binding.SourceKey, out var source) ||
+            source.SearchItems == null)
+            throw new InvalidOperationException(
+                "The project's item source does not support searching for existing items.");
+        string text = (searchText ?? "").ReplaceLineEndings("\n").Trim();
+        var items = await source.SearchItems(
+            new DevItemSourceContext(username, project), binding.ScopeKey, text);
+        return SerializeSourceItems(items, source.Key, binding.ScopeKey);
+    }
+
+    public async Task<string?> CreateBoundItemAsync(
+        string username, DevWorkflowProject project, ContentPage page)
+    {
+        var binding = await GetProjectItemSourceBindingAsync(username, project.Id) ??
+                      throw new InvalidOperationException(
+                          "This project has no item source. Set it in project Settings / Constraints.");
+        if (!ItemSources.TryGetValue(binding.SourceKey, out var source) ||
+            source.CreateItem == null)
+            throw new InvalidOperationException(
+                "The project's item source does not support creating items.");
+        var item = await source.CreateItem(
+            new DevItemSourceContext(username, project), binding.ScopeKey, page);
+        return item == null
+            ? null
+            : SerializeSourceItems([item], source.Key, binding.ScopeKey);
+    }
+
+    private static string SerializeSourceItems(
+        IReadOnlyList<DevItemSourceItem> items, string sourceKey, string scopeKey) =>
+        JsonSerializer.Serialize(items.Select((item, index) => new DevWorkflowListItem(
+            index + 1, item.Title, item.Group, item.Fields,
+            sourceKey, scopeKey, item.ItemKey)).ToList());
+
+    public static string MergeListItems(string firstJson, string secondJson)
+    {
+        var first = ParseList(string.IsNullOrWhiteSpace(firstJson) ? "[]" : firstJson)
+            .Items.ToList();
+        var second = ParseList(string.IsNullOrWhiteSpace(secondJson) ? "[]" : secondJson)
+            .Items;
+        bool SameItem(DevWorkflowListItem left, DevWorkflowListItem right)
+        {
+            if (!string.IsNullOrWhiteSpace(left.ItemKey) &&
+                !string.IsNullOrWhiteSpace(right.ItemKey))
+                return string.Equals(left.SourceKey, right.SourceKey,
+                           StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(left.ScopeKey, right.ScopeKey,
+                           StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(left.ItemKey, right.ItemKey,
+                           StringComparison.OrdinalIgnoreCase);
+            return string.Equals(left.Title.Trim(), right.Title.Trim(),
+                       StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(left.Group.Trim(), right.Group.Trim(),
+                       StringComparison.OrdinalIgnoreCase);
+        }
+        foreach (var item in second)
+            if (!first.Any(existing => SameItem(existing, item)))
+                first.Add(item);
+        return JsonSerializer.Serialize(first.Select((item, index) =>
+            item with { SourceIndex = index + 1 }).ToList());
     }
 
     public static string LimitListItemsByFieldValue(

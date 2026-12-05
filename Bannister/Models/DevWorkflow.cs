@@ -55,6 +55,11 @@ public class DevWorkflowStep
     public string PickMode { get; set; } = "random";
     public string PickFilterField { get; set; } = "";
     public string PickFilterMode { get; set; } = "";
+    public string PickGroupField { get; set; } = "";
+    public string PickGroupLabelsJson { get; set; } = "{}";
+    public string PickGroupBadgesJson { get; set; } = "{}";
+    public bool? PickAllowSourceSearch { get; set; } = false;
+    public bool? PickAllowSourceCreate { get; set; } = false;
     public string CompletionActionsJson { get; set; } = "[]";
     public string ConditionStateKey { get; set; } = "";
     public string ConditionMode { get; set; } = "";
@@ -69,6 +74,8 @@ public class DevWorkflowStep
     public string ReviewPromptValue { get; set; } = "";
     public bool? ReviewPromptNegate { get; set; } = false;
     public string ReviewTargetItemKeyField { get; set; } = "";
+    public string ReviewInitialItemsInput { get; set; } = "";
+    public string ReviewInitialCollectOutput { get; set; } = "";
     public string JsonMappingsJson { get; set; } = "[]";
     public string ItemQueryName { get; set; } = "";
     public string ReadLimitField { get; set; } = "";

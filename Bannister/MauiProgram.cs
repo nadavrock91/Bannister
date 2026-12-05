@@ -107,7 +107,9 @@ public static class MauiProgram
                 service,
                 sp.GetRequiredService<SequenceTaskService>(),
                 sp.GetRequiredService<TaskService>(),
-                sp.GetRequiredService<TaskCompletionService>());
+                sp.GetRequiredService<TaskCompletionService>(),
+                sp.GetRequiredService<AuthService>(),
+                sp.GetRequiredService<IdeasService>());
             return service;
         });
         builder.Services.AddSingleton<CompanionService>();
