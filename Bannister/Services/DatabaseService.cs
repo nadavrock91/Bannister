@@ -531,7 +531,6 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<DevWorkflow>();
             await _db!.CreateTableAsync<DevWorkflowStep>();
             await _db!.CreateTableAsync<DevWorkflowRun>();
-            await _db!.CreateTableAsync<DevWorkflowProjectImportMarker>();
             await _db!.CreateTableAsync<DevProgrammingConstraint>();
             await _db!.CreateTableAsync<DevGlobalProgrammingConstraint>();
             await _db!.CreateTableAsync<DevProjectProgrammingConstraint>();
@@ -555,7 +554,6 @@ namespace Bannister.Services
             await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed ON dev_workflow_seeds(Username, SeedKey)");
             await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_workflow ON dev_workflow_seed_workflows(Username, SeedKey)");
             await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_step ON dev_workflow_seed_steps(Username, SeedKey, WorkflowId, StepKey)");
-            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_import_marker ON dev_workflow_project_import_markers(Username, SourceKey, ProjectId)");
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN AppendConstraints INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN Title TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickCount INTEGER NOT NULL DEFAULT 5"); } catch { }

@@ -2886,8 +2886,8 @@ public class HomePage : Bannister.Views.ModeThemedPage
         if (!goNow)
             return false;
 
-        var page = new WebsiteBuilderPage(_auth, _websiteProjects, _websiteIdeas, _games, _ownerMode,
-            _devWorkflowService);
+        var page = new WebsiteBuilderPage(
+            _auth, _websiteProjects, _websiteIdeas, _devWorkflowService);
         await Navigation.PushAsync(page);
         return true;
     }
@@ -3218,8 +3218,8 @@ public class HomePage : Bannister.Views.ModeThemedPage
 
     private async void OnWebsiteBuilderClicked(object? sender, EventArgs e)
     {
-        var page = new WebsiteBuilderPage(_auth, _websiteProjects, _websiteIdeas, _games, _ownerMode,
-            _devWorkflowService);
+        var page = new WebsiteBuilderPage(
+            _auth, _websiteProjects, _websiteIdeas, _devWorkflowService);
         await Navigation.PushAsync(page);
     }
 

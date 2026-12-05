@@ -88,5 +88,3 @@ public class WebsiteProject
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
-
-public sealed record WebsiteQueuedTask(string Title, string CodexPrompt);
