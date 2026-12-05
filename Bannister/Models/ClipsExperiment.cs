@@ -52,6 +52,30 @@ public class ClipsExperimentItem
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
 }
 
+public class ClipsExperimentQueueSettings
+{
+    [PrimaryKey]
+    public string Username { get; set; } = "";
+    public int Sunday { get; set; } = 3;
+    public int Monday { get; set; } = 3;
+    public int Tuesday { get; set; } = 3;
+    public int Wednesday { get; set; } = 3;
+    public int Thursday { get; set; } = 3;
+    public int Friday { get; set; } = 3;
+    public int Saturday { get; set; } = 3;
+
+    public int GetLimit(DayOfWeek day) => day switch
+    {
+        DayOfWeek.Sunday => Sunday,
+        DayOfWeek.Monday => Monday,
+        DayOfWeek.Tuesday => Tuesday,
+        DayOfWeek.Wednesday => Wednesday,
+        DayOfWeek.Thursday => Thursday,
+        DayOfWeek.Friday => Friday,
+        _ => Saturday
+    };
+}
+
 public class ClipsExperimentPlatform
 {
     [PrimaryKey, AutoIncrement]

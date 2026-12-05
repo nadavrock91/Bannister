@@ -1155,94 +1155,126 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private async Task BuildExperimentsTabAsync(ClipsExperiment experiment, List<ClipsPost> posts)
+    private void BuildQueuedExperimentSection(
+        string sectionKey,
+        string heading,
+        List<ClipsExperimentItem> items,
+        List<ClipsExperimentItem> queuedItems,
+        int upNextLimit,
+        bool isUpNext,
+        bool showSettingsButton)
     {
-        var dataPoints = await _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id);
-        var allItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
-        var unrunItems = await _service.GetUnrunExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
-        var queuedItems = await _service.GetQueuedExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
-        var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
-        unrunItems = unrunItems
-            .Where(item =>
-                item.Id != activeItem?.Id &&
-                (!item.EndDate.HasValue || item.EndDate.Value.Date >= DateTime.Today))
-            .ToList();
-
-        var upNextExpanded = _expandedExperimentSections.Contains("Up Next");
-        var upNextToggle = MakeButton(
-            $"{(upNextExpanded ? "▼" : "▶")} Up Next ({queuedItems.Count})",
+        var isExpanded = _expandedExperimentSections.Contains(sectionKey);
+        var toggle = MakeButton(
+            $"{(isExpanded ? "▼" : "▶")} {heading}",
             ThemeKey.NeutralButtonBackground,
             ThemeKey.CardText1);
-        upNextToggle.HorizontalOptions = LayoutOptions.Fill;
-        upNextToggle.Margin = new Thickness(0, 12, 0, 0);
-        upNextToggle.Clicked += (_, _) =>
+        toggle.HorizontalOptions = LayoutOptions.Fill;
+        toggle.Clicked += (_, _) =>
         {
-            if (upNextExpanded)
-                _expandedExperimentSections.Remove("Up Next");
+            if (isExpanded)
+                _expandedExperimentSections.Remove(sectionKey);
             else
-                _expandedExperimentSections.Add("Up Next");
+                _expandedExperimentSections.Add(sectionKey);
             _ = RefreshAsync();
         };
-        _content.Children.Add(upNextToggle);
 
-        if (upNextExpanded)
+        var header = new Grid
         {
-            foreach (var item in queuedItems)
+            ColumnDefinitions =
             {
-                var stack = new VerticalStackLayout { Spacing = 6 };
-                stack.Children.Add((new Label
-                {
-                    Text = item.Title,
-                    FontSize = 14,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-                AddExperimentModeBadge(stack, item);
-                stack.Children.Add((new Label
-                {
-                    Text = FormatDateRange(item),
-                    FontSize = 11
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-                stack.Children.Add(CreateStepsDisplay(item.Description));
-                stack.Children.Add(CreateStepsLlmButtons(item));
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 8,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        header.Add(toggle, 0, 0);
+        if (showSettingsButton)
+        {
+            var settings = MakeButton(
+                "Up Next per day",
+                ThemeKey.InfoBackground,
+                ThemeKey.InfoText);
+            settings.FontSize = 11;
+            settings.Clicked += async (_, _) => await ShowUpNextPerDayPopupAsync();
+            header.Add(settings, 1, 0);
+        }
+        _content.Children.Add(header);
+
+        if (!isExpanded) return;
+        if (items.Count == 0)
+        {
+            _content.Children.Add((new Label { Text = "None.", FontSize = 13 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2));
+            return;
+        }
+
+        foreach (var item in items)
+        {
+            var stack = new VerticalStackLayout { Spacing = 6 };
+            stack.Children.Add((new Label
+            {
+                Text = item.Title,
+                FontSize = 14,
+                FontAttributes = FontAttributes.Bold
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+            AddExperimentModeBadge(stack, item);
+            stack.Children.Add((new Label
+            {
+                Text = FormatDateRange(item),
+                FontSize = 11
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
+            stack.Children.Add(CreateStepsDisplay(item.Description));
+            stack.Children.Add(CreateStepsLlmButtons(item));
+            if (isUpNext)
                 AddDynamicExperimentControls(stack, item);
 
-                var idx = queuedItems.IndexOf(item);
-                var reorderRow = new HorizontalStackLayout { Spacing = 6 };
-                var upBtn = MakeButton("↑", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-                upBtn.FontSize = 12;
-                upBtn.HeightRequest = 30;
-                upBtn.WidthRequest = 40;
-                upBtn.IsEnabled = idx > 0;
-                upBtn.Clicked += async (_, _) =>
-                {
-                    var prev = queuedItems[idx - 1];
-                    (item.SortOrder, prev.SortOrder) = (prev.SortOrder == item.SortOrder)
-                        ? (item.SortOrder - 1, prev.SortOrder)
-                        : (prev.SortOrder, item.SortOrder);
-                    await _service.SaveExperimentItemAsync(item);
-                    await _service.SaveExperimentItemAsync(prev);
-                    await RefreshAsync();
-                };
+            var index = queuedItems.IndexOf(item);
+            var reorderRow = new HorizontalStackLayout { Spacing = 6 };
+            var up = MakeButton("↑", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+            up.FontSize = 12;
+            up.HeightRequest = 30;
+            up.WidthRequest = 40;
+            up.IsEnabled = index > 0;
+            up.Clicked += async (_, _) =>
+            {
+                if (index <= 0) return;
+                (queuedItems[index - 1], queuedItems[index]) =
+                    (queuedItems[index], queuedItems[index - 1]);
+                await SaveQueuedOrderAsync(queuedItems);
+            };
+            reorderRow.Children.Add(up);
 
-                var downBtn = MakeButton("↓", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-                downBtn.FontSize = 12;
-                downBtn.HeightRequest = 30;
-                downBtn.WidthRequest = 40;
-                downBtn.IsEnabled = idx < queuedItems.Count - 1;
-                downBtn.Clicked += async (_, _) =>
-                {
-                    var next = queuedItems[idx + 1];
-                    (item.SortOrder, next.SortOrder) = (item.SortOrder == next.SortOrder)
-                        ? (item.SortOrder, next.SortOrder + 1)
-                        : (next.SortOrder, item.SortOrder);
-                    await _service.SaveExperimentItemAsync(item);
-                    await _service.SaveExperimentItemAsync(next);
-                    await RefreshAsync();
-                };
+            var down = MakeButton("↓", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+            down.FontSize = 12;
+            down.HeightRequest = 30;
+            down.WidthRequest = 40;
+            down.IsEnabled = index >= 0 && index < queuedItems.Count - 1;
+            down.Clicked += async (_, _) =>
+            {
+                if (index < 0 || index >= queuedItems.Count - 1) return;
+                (queuedItems[index + 1], queuedItems[index]) =
+                    (queuedItems[index], queuedItems[index + 1]);
+                await SaveQueuedOrderAsync(queuedItems);
+            };
+            reorderRow.Children.Add(down);
+            stack.Children.Add(reorderRow);
 
-                reorderRow.Children.Add(upBtn);
-                reorderRow.Children.Add(downBtn);
-                stack.Children.Add(reorderRow);
+            var moveAcrossBoundary = MakeButton(
+                isUpNext ? "Move to Do Eventually" : "Move to Up Next",
+                ThemeKey.NeutralButtonBackground,
+                ThemeKey.CardText1);
+            moveAcrossBoundary.HorizontalOptions = LayoutOptions.Start;
+            moveAcrossBoundary.IsEnabled = isUpNext
+                ? queuedItems.Count > upNextLimit
+                : upNextLimit > 0;
+            moveAcrossBoundary.Clicked += async (_, _) =>
+                await MoveQueuedItemAcrossBoundaryAsync(item, queuedItems, upNextLimit, isUpNext);
+            stack.Children.Add(moveAcrossBoundary);
+
+            if (isUpNext)
+            {
                 var startExperiment = MakeButton(
                     "Move to Currently Running",
                     ThemeKey.SuccessButtonBackground,
@@ -1250,22 +1282,192 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 startExperiment.HorizontalOptions = LayoutOptions.Start;
                 startExperiment.Clicked += async (_, _) => await MoveToCurrentlyRunningAsync(item);
                 stack.Children.Add(startExperiment);
-                var removeFromQueue = MakeButton("Remove from Queue", ThemeKey.WarningBackground, ThemeKey.WarningText);
-                removeFromQueue.HorizontalOptions = LayoutOptions.Start;
-                removeFromQueue.Clicked += async (_, _) =>
-                {
-                    item.IsQueued = false;
-                    await _service.SaveExperimentItemAsync(item);
-                    await RefreshAsync();
-                };
-                stack.Children.Add(removeFromQueue);
-                var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
-                edit.HorizontalOptions = LayoutOptions.Start;
-                edit.Clicked += async (_, _) => await EditExperimentItemAsync(item);
-                stack.Children.Add(edit);
-                _content.Children.Add(MakeCard(stack));
             }
+
+            var removeFromQueue = MakeButton(
+                "Remove from Queue",
+                ThemeKey.WarningBackground,
+                ThemeKey.WarningText);
+            removeFromQueue.HorizontalOptions = LayoutOptions.Start;
+            removeFromQueue.Clicked += async (_, _) =>
+            {
+                item.IsQueued = false;
+                await _service.SaveExperimentItemAsync(item);
+                await RefreshAsync();
+            };
+            stack.Children.Add(removeFromQueue);
+
+            var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
+            edit.HorizontalOptions = LayoutOptions.Start;
+            edit.Clicked += async (_, _) => await EditExperimentItemAsync(item);
+            stack.Children.Add(edit);
+            _content.Children.Add(MakeCard(stack));
         }
+    }
+
+    private async Task MoveQueuedItemAcrossBoundaryAsync(
+        ClipsExperimentItem item,
+        List<ClipsExperimentItem> queuedItems,
+        int upNextLimit,
+        bool isUpNext)
+    {
+        if (!isUpNext && upNextLimit <= 0) return;
+        if (!queuedItems.Remove(item)) return;
+        if (isUpNext)
+        {
+            var firstEventuallyIndex = Math.Min(upNextLimit, queuedItems.Count);
+            queuedItems.Insert(firstEventuallyIndex, item);
+        }
+        else
+        {
+            var endOfUpNextIndex = Math.Min(upNextLimit - 1, queuedItems.Count);
+            queuedItems.Insert(endOfUpNextIndex, item);
+        }
+        await SaveQueuedOrderAsync(queuedItems);
+    }
+
+    private async Task SaveQueuedOrderAsync(List<ClipsExperimentItem> queuedItems)
+    {
+        for (var index = 0; index < queuedItems.Count; index++)
+        {
+            queuedItems[index].SortOrder = index;
+            await _service.SaveExperimentItemAsync(queuedItems[index]);
+        }
+        await RefreshAsync();
+    }
+
+    private async Task QueueExperimentAtEndAsync(ClipsExperimentItem item)
+    {
+        var queuedItems = await _service.GetQueuedExperimentItemsAsync(
+            _auth.CurrentUsername,
+            item.ExperimentId);
+        item.IsQueued = true;
+        item.SortOrder = queuedItems.Count == 0
+            ? 0
+            : queuedItems.Max(existing => existing.SortOrder) + 1;
+        await _service.SaveExperimentItemAsync(item);
+    }
+
+    private async Task ShowUpNextPerDayPopupAsync()
+    {
+        var settings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername);
+        var days = new[]
+        {
+            (DayOfWeek.Sunday, "Sunday"),
+            (DayOfWeek.Monday, "Monday"),
+            (DayOfWeek.Tuesday, "Tuesday"),
+            (DayOfWeek.Wednesday, "Wednesday"),
+            (DayOfWeek.Thursday, "Thursday"),
+            (DayOfWeek.Friday, "Friday"),
+            (DayOfWeek.Saturday, "Saturday")
+        };
+        var entries = new List<Entry>();
+        var form = new VerticalStackLayout { Spacing = 8 };
+        foreach (var (day, label) in days)
+        {
+            var entry = MakeEntry("0 or more");
+            entry.Keyboard = Keyboard.Numeric;
+            entry.Text = settings.GetLimit(day).ToString(CultureInfo.InvariantCulture);
+            entries.Add(entry);
+            form.Children.Add(CreateFieldLabel(label));
+            form.Children.Add(entry);
+        }
+
+        var completion = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        void Complete(bool saved)
+        {
+            popup?.Close();
+            completion.TrySetResult(saved);
+        }
+
+        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
+        cancel.Clicked += (_, _) => Complete(false);
+        var save = MakeButton("Save", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+        save.Clicked += async (_, _) =>
+        {
+            var values = new int[entries.Count];
+            for (var index = 0; index < entries.Count; index++)
+            {
+                var text = (entries[index].Text ?? "").ReplaceLineEndings("\n").Trim();
+                if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out values[index]) ||
+                    values[index] < 0)
+                {
+                    await DisplayAlert(
+                        "Invalid Number",
+                        $"Enter a whole number of 0 or more for {days[index].Item2}.",
+                        "OK");
+                    return;
+                }
+            }
+
+            settings.Sunday = values[0];
+            settings.Monday = values[1];
+            settings.Tuesday = values[2];
+            settings.Wednesday = values[3];
+            settings.Thursday = values[4];
+            settings.Friday = values[5];
+            settings.Saturday = values[6];
+            await _service.SaveQueueSettingsAsync(settings);
+            Complete(true);
+        };
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, save }
+        };
+        var header = (new Label
+        {
+            Text = "Up Next per day",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        popup = ViewportPopup.Show(
+            this,
+            form,
+            actions,
+            header,
+            maximumWidth: 520,
+            maximumHeight: 720);
+        if (await completion.Task)
+            await RefreshAsync();
+    }
+
+    private async Task BuildExperimentsTabAsync(ClipsExperiment experiment, List<ClipsPost> posts)
+    {
+        var dataPoints = await _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id);
+        var allItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
+        var unrunItems = await _service.GetUnrunExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
+        var queuedItems = await _service.GetQueuedExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
+        var queueSettings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername);
+        var upNextLimit = Math.Max(0, queueSettings.GetLimit(DateTime.Today.DayOfWeek));
+        var upNextItems = queuedItems.Take(upNextLimit).ToList();
+        var eventualItems = queuedItems.Skip(upNextLimit).ToList();
+        var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
+        unrunItems = unrunItems
+            .Where(item =>
+                item.Id != activeItem?.Id &&
+                (!item.EndDate.HasValue || item.EndDate.Value.Date >= DateTime.Today))
+            .ToList();
+
+        BuildQueuedExperimentSection(
+            "Up Next",
+            $"Up Next ({upNextItems.Count} of {upNextLimit} today)",
+            upNextItems,
+            queuedItems,
+            upNextLimit,
+            isUpNext: true,
+            showSettingsButton: true);
+        BuildQueuedExperimentSection(
+            "Do Eventually",
+            $"Do Eventually ({eventualItems.Count})",
+            eventualItems,
+            queuedItems,
+            upNextLimit,
+            isUpNext: false,
+            showSettingsButton: false);
 
         _content.Children.Add((new Label
         {
@@ -1401,7 +1603,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     IsQueued = true,
                     CreatedDate = DateTime.UtcNow
                 };
-                await _service.SaveExperimentItemAsync(item);
+                await QueueExperimentAtEndAsync(item);
             }
             finally { _busy = false; }
             await RefreshAsync();
@@ -1426,7 +1628,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 dataPoints,
                 allItems,
                 unrunItems,
-                queuedItems));
+                upNextItems,
+                eventualItems));
             await DisplayAlert("Copied", "The experiment ideas prompt was copied to the clipboard.", "OK");
         };
         var importIdeas = MakeButton("Import Experiment Ideas", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
@@ -1626,19 +1829,19 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var editPriority = MakeButton("✏️ Edit Priority Order", ThemeKey.HighlightYellow, ThemeKey.HighlightYellowText);
         editPriority.Clicked += async (_, _) =>
         {
-            if (unrunItems.Count == 0)
+            if (queuedItems.Count == 0)
             {
-                await DisplayAlert("Edit Priority Order", "There are no Not Yet Run experiments to reorder.", "OK");
+                await DisplayAlert("Edit Priority Order", "There are no queued experiments to reorder.", "OK");
                 return;
             }
-            var currentRanking = unrunItems.Select((item, index) => new ParsedPriorityItem
+            var currentRanking = queuedItems.Select((item, index) => new ParsedPriorityItem
             {
                 Index = index + 1,
                 Title = item.Title,
                 Reason = string.IsNullOrWhiteSpace(item.Description) ? "No steps in process." : item.Description
             }).ToList();
-            if (!await ShowPriorityApprovalAsync(currentRanking)) return;
-            await ApplyPriorityRankingAsync(currentRanking, unrunItems);
+            if (!await ShowPriorityApprovalAsync(currentRanking, upNextLimit)) return;
+            await ApplyPriorityRankingAsync(currentRanking, queuedItems);
             await RefreshAsync();
         };
         _content.Children.Add(editPriority);
@@ -1727,8 +1930,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     item.IsQueued ? ThemeKey.WarningText : ThemeKey.SuccessText);
                 queueBtn.Clicked += async (_, _) =>
                 {
-                    item.IsQueued = !item.IsQueued;
-                    await _service.SaveExperimentItemAsync(item);
+                    await QueueExperimentAtEndAsync(item);
                     await RefreshAsync();
                 };
                 buttons.Children.Add(queueBtn);
@@ -2688,7 +2890,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         await completion.Task;
     }
 
-    private async Task<bool> ShowPriorityApprovalAsync(List<ParsedPriorityItem> ranking)
+    private async Task<bool> ShowPriorityApprovalAsync(
+        List<ParsedPriorityItem> ranking,
+        int? upNextCutoff = null)
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
@@ -2696,6 +2900,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         void RenderRanking()
         {
             list.Children.Clear();
+            if (upNextCutoff.HasValue && upNextCutoff.Value <= 0)
+            {
+                list.Children.Add((new Label
+                {
+                    Text = "Up Next cut-off: no items today",
+                    FontSize = 12,
+                    FontAttributes = FontAttributes.Bold
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText2));
+            }
             for (var index = 0; index < ranking.Count; index++)
             {
                 var currentIndex = index;
@@ -2743,6 +2956,28 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 row.Add(up, 1, 0);
                 row.Add(down, 2, 0);
                 list.Children.Add(MakeCard(row));
+                if (upNextCutoff.HasValue &&
+                    upNextCutoff.Value > 0 &&
+                    index + 1 == upNextCutoff.Value &&
+                    index + 1 < ranking.Count)
+                {
+                    list.Children.Add((new Label
+                    {
+                        Text = "Up Next ends here today · Do Eventually starts below",
+                        FontSize = 12,
+                        FontAttributes = FontAttributes.Bold,
+                        HorizontalTextAlignment = TextAlignment.Center
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText2));
+                }
+            }
+            if (upNextCutoff.HasValue && upNextCutoff.Value >= ranking.Count && ranking.Count > 0)
+            {
+                list.Children.Add((new Label
+                {
+                    Text = $"All queued items are Up Next today (daily limit {upNextCutoff.Value}).",
+                    FontSize = 12,
+                    HorizontalTextAlignment = TextAlignment.Center
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
             }
         }
         RenderRanking();
@@ -2881,7 +3116,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         List<ClipsDataPoint> dataPoints,
         List<ClipsExperimentItem> experimentItems,
         List<ClipsExperimentItem> unrunItems,
-        List<ClipsExperimentItem> queuedItems)
+        List<ClipsExperimentItem> upNextItems,
+        List<ClipsExperimentItem> eventualItems)
     {
         var prompt = new StringBuilder();
         prompt.AppendLine("Here are my AI clip experiment results. Suggest 10 new experiments I haven't tried yet, ordered by expected impact. Build on what performed best and avoid repeating what underperformed.");
@@ -2908,10 +3144,17 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 prompt.AppendLine($"- {item.Title}");
         prompt.AppendLine();
         prompt.AppendLine("Up Next experiments (do not repeat these):");
-        if (queuedItems.Count == 0)
+        if (upNextItems.Count == 0)
             prompt.AppendLine("None.");
         else
-            foreach (var item in queuedItems)
+            foreach (var item in upNextItems)
+                prompt.AppendLine($"- {item.Title}");
+        prompt.AppendLine();
+        prompt.AppendLine("Do Eventually experiments (do not repeat these):");
+        if (eventualItems.Count == 0)
+            prompt.AppendLine("None.");
+        else
+            foreach (var item in eventualItems)
                 prompt.AppendLine($"- {item.Title}");
         prompt.AppendLine();
         prompt.AppendLine("Return each suggestion as:");

@@ -21,6 +21,7 @@ public class ClipsExperimentService
         try { await conn.ExecuteAsync("ALTER TABLE ClipsPost ADD COLUMN ExperimentItemId INTEGER"); } catch { }
         await conn.CreateTableAsync<ClipsDataPoint>();
         await conn.CreateTableAsync<ClipsExperimentItem>();
+        await conn.CreateTableAsync<ClipsExperimentQueueSettings>();
         await conn.CreateTableAsync<ClipsExperimentPlatform>();
         await conn.CreateTableAsync<ClipsPostPlatformData>();
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN StartDate TEXT"); } catch { }
@@ -151,6 +152,30 @@ public class ClipsExperimentService
         return OrderExperimentItems(items);
     }
 
+    public async Task<ClipsExperimentQueueSettings> GetQueueSettingsAsync(string username)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<ClipsExperimentQueueSettings>()
+                   .Where(item => item.Username == username)
+                   .FirstOrDefaultAsync()
+               ?? new ClipsExperimentQueueSettings { Username = username };
+    }
+
+    public async Task SaveQueueSettingsAsync(ClipsExperimentQueueSettings settings)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var username = settings.Username;
+        var existing = await conn.Table<ClipsExperimentQueueSettings>()
+            .Where(item => item.Username == username)
+            .FirstOrDefaultAsync();
+        if (existing == null)
+            await conn.InsertAsync(settings);
+        else
+            await conn.UpdateAsync(settings);
+    }
+
     public async Task<ClipsExperimentItem?> GetActiveExperimentItemAsync(string username, int experimentId)
     {
         var items = await GetExperimentItemsAsync(username, experimentId);
@@ -189,7 +214,11 @@ public class ClipsExperimentService
                 !item.IsRun &&
                 item.IsQueued)
             .ToListAsync();
-        return OrderExperimentItems(items);
+        return items
+            .OrderBy(item => item.SortOrder)
+            .ThenByDescending(item => item.StartDate ?? item.EndDate)
+            .ThenByDescending(item => item.CreatedDate)
+            .ToList();
     }
 
     private static List<ClipsExperimentItem> OrderExperimentItems(
