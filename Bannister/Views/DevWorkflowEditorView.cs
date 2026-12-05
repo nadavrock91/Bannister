@@ -236,6 +236,21 @@ public class DevWorkflowEditorView : ContentView
         }.ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
          .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3)
          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var listSaveState = Field("Also save to project list (state key)", current?.ListSaveStateKey);
+        string[] saveModes = ["replace", "append"];
+        var listSaveMode = new Picker
+        {
+            Title = "Project list save mode",
+            ItemsSource = saveModes,
+            SelectedIndex = Math.Max(0, Array.IndexOf(saveModes, current?.ListSaveMode ?? "replace"))
+        }.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1);
+        var listExcludeState = Field("Leave out titles in project list (state key)", current?.ListExcludeStateKey);
+        var listDisplayLabel = Field("Saved project list display label", current?.ListStateDisplayLabel);
+        var pickSourceState = Field("Source project list (empty uses run output)", current?.PickSourceStateKey);
+        var pickExcludeState = Field("Exclude titles in project list", current?.PickExcludeStateKey);
+        var pickBlockState = Field("Allow blocking into project list", current?.PickBlockStateKey);
+        var pickBlockLabel = Field("Blocked-list display label", current?.PickBlockDisplayLabel);
+        var pickBlockRemove = Field("Blocked-list remove button label", current?.PickBlockRemoveLabel);
         var pasteSections = DevWorkflowService.ReadPasteSections(current?.SectionsJson);
         var pasteSectionRows = new VerticalStackLayout { Spacing = 6 };
         var addPasteSection = Small("Add section", ThemeKey.SecondaryButtonBackground);
@@ -328,6 +343,10 @@ public class DevWorkflowEditorView : ContentView
                 ? "Output name"
                 : selected == "Pick items" ? "Result output name" : "Save output as";
             pickCount.IsVisible = includedGroups.IsVisible = selected == "Pick items";
+            listSaveState.IsVisible = listSaveMode.IsVisible = listExcludeState.IsVisible =
+                listDisplayLabel.IsVisible = selected == "Paste list";
+            pickSourceState.IsVisible = pickExcludeState.IsVisible = pickBlockState.IsVisible =
+                pickBlockLabel.IsVisible = pickBlockRemove.IsVisible = selected == "Pick items";
             pasteSectionSettings.IsVisible = selected == "Paste sections";
             allRow.IsVisible = selected == "Copy";
             checkPicker.IsVisible = selected == "Check";
@@ -368,7 +387,9 @@ public class DevWorkflowEditorView : ContentView
                 (begin.IsVisible && string.IsNullOrWhiteSpace(Value(begin))))) return;
             if (selected == "Paste list" && string.IsNullOrWhiteSpace(Value(output))) return;
             if (selected == "Pick items" &&
-                (string.IsNullOrWhiteSpace(Value(input)) || string.IsNullOrWhiteSpace(Value(output)))) return;
+                ((string.IsNullOrWhiteSpace(Value(input)) &&
+                  string.IsNullOrWhiteSpace(Value(pickSourceState))) ||
+                 string.IsNullOrWhiteSpace(Value(output)))) return;
             if (selected == "Paste sections")
             {
                 var normalizedSections = pasteSections.Select(section => new DevWorkflowPasteSection
@@ -417,6 +438,16 @@ public class DevWorkflowEditorView : ContentView
             item.IncludedGroups = includedGroups.IsVisible
                 ? (includedGroups.Text ?? "").ReplaceLineEndings("\n").Trim()
                 : "";
+            item.ListSaveStateKey = listSaveState.IsVisible ? Value(listSaveState) ?? "" : "";
+            item.ListSaveMode = listSaveState.IsVisible
+                ? saveModes[Math.Max(0, listSaveMode.SelectedIndex)] : "replace";
+            item.ListExcludeStateKey = listExcludeState.IsVisible ? Value(listExcludeState) ?? "" : "";
+            item.ListStateDisplayLabel = listDisplayLabel.IsVisible ? Value(listDisplayLabel) ?? "" : "";
+            item.PickSourceStateKey = pickSourceState.IsVisible ? Value(pickSourceState) ?? "" : "";
+            item.PickExcludeStateKey = pickExcludeState.IsVisible ? Value(pickExcludeState) ?? "" : "";
+            item.PickBlockStateKey = pickBlockState.IsVisible ? Value(pickBlockState) ?? "" : "";
+            item.PickBlockDisplayLabel = pickBlockLabel.IsVisible ? Value(pickBlockLabel) ?? "" : "";
+            item.PickBlockRemoveLabel = pickBlockRemove.IsVisible ? Value(pickBlockRemove) ?? "" : "";
             item.SectionsJson = selected == "Paste sections"
                 ? DevWorkflowService.WritePasteSections(pasteSections)
                 : "[]";
@@ -439,7 +470,9 @@ public class DevWorkflowEditorView : ContentView
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
                 type, title, text, allRow, checkPicker, confirmUrl, confirmSuccessLabel,
                 confirmFailureLabel, confirmFailurePrompt, requireGitRow, prefix, suffix, appendConstraintsRow,
-                input, pickCount, includedGroups, pasteSectionSettings, parser, begin, end, output, yes, no, apply
+                input, pickCount, includedGroups, listSaveState, listSaveMode, listExcludeState,
+                listDisplayLabel, pickSourceState, pickExcludeState, pickBlockState, pickBlockLabel,
+                pickBlockRemove, pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
@@ -684,7 +717,15 @@ public class DevWorkflowEditorView : ContentView
         ConfirmUrlTemplate = x.ConfirmUrlTemplate, ConfirmSuccessLabel = x.ConfirmSuccessLabel,
         ConfirmFailureLabel = x.ConfirmFailureLabel,
         ConfirmFailurePromptTemplate = x.ConfirmFailurePromptTemplate,
-        RequireGitUpToDate = x.RequireGitUpToDate
+        RequireGitUpToDate = x.RequireGitUpToDate,
+        ListSaveStateKey = x.ListSaveStateKey, ListSaveMode = x.ListSaveMode,
+        ListExcludeStateKey = x.ListExcludeStateKey,
+        ListStateDisplayLabel = x.ListStateDisplayLabel,
+        PickSourceStateKey = x.PickSourceStateKey,
+        PickExcludeStateKey = x.PickExcludeStateKey,
+        PickBlockStateKey = x.PickBlockStateKey,
+        PickBlockDisplayLabel = x.PickBlockDisplayLabel,
+        PickBlockRemoveLabel = x.PickBlockRemoveLabel
     };
 
     private static DevWorkflowCompletionAction Clone(DevWorkflowCompletionAction x) => new()

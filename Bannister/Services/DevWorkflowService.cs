@@ -53,6 +53,12 @@ public sealed record DevWorkflowSeedReplacement(
     DevWorkflowStepSeed Replacement,
     string ReplacedMessage,
     string ChangedMessage);
+public sealed record DevWorkflowSeedRemoval(
+    string Key,
+    string StepKey,
+    DevWorkflowStep ExpectedStep,
+    string RemovedMessage,
+    string ChangedMessage);
 public sealed record DevWorkflowSeedDefinition(
     string Key,
     string WorkflowName,
@@ -60,7 +66,8 @@ public sealed record DevWorkflowSeedDefinition(
     IReadOnlyList<DevWorkflowStepSeed> Steps,
     DevWorkflowSeedRecovery? Recovery = null,
     IReadOnlyList<DevWorkflowSeedReplacement>? Replacements = null,
-    IReadOnlyList<DevWorkflowCompletionActionSeed>? CompletionActions = null);
+    IReadOnlyList<DevWorkflowCompletionActionSeed>? CompletionActions = null,
+    IReadOnlyList<DevWorkflowSeedRemoval>? Removals = null);
 public sealed record DevExpandedCompletionAction(
     string Operation,
     string StateKey,
@@ -105,15 +112,20 @@ public sealed record DevWorkflowListItem(
     IReadOnlyDictionary<string, DevWorkflowListValue> Fields);
 public sealed record DevWorkflowListParseResult(
     string Json,
+    string ListJson,
+    string? CapturedAt,
     IReadOnlyList<DevWorkflowListItem> Items,
     IReadOnlyDictionary<string, int> GroupCounts);
 public sealed record DevWorkflowPickResult(
     string Text,
+    string PickedItemsJson,
     string PickedIndexesJson,
     int RequestedCount,
     int PickedCount,
     int RemainingBeforePick,
     IReadOnlyDictionary<string, int> GroupCounts);
+public sealed record DevListMemorySaveResult(
+    string RunOutputJson, int SavedCount, int ExcludedCount, string CapturedAt);
 
 public class DevWorkflowService
 {
@@ -241,6 +253,7 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowSeedWorkflow>();
         await conn.CreateTableAsync<DevWorkflowSeedStep>();
         await conn.CreateTableAsync<DevWorkflowSeedAction>();
+        await conn.CreateTableAsync<DevWorkflowSeedRemovalMarker>();
         await conn.CreateTableAsync<DevWorkflowCompletionAction>();
         await conn.CreateTableAsync<DevWorkflowProjectMemory>();
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_variable_name ON dev_workflow_variable_definitions(Username, Name COLLATE NOCASE)");
@@ -249,6 +262,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_workflow ON dev_workflow_seed_workflows(Username, SeedKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_step ON dev_workflow_seed_steps(Username, SeedKey, WorkflowId, StepKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_action ON dev_workflow_seed_actions(Username, SeedKey, WorkflowId, ActionKey)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_removal ON dev_workflow_seed_removals(Username, SeedKey, WorkflowId, RemovalKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_memory_key ON dev_workflow_project_memory(Username, ProjectId, Key COLLATE NOCASE)");
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsAppliedAt TEXT"); } catch { }
@@ -268,6 +282,16 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmFailureLabel TEXT NOT NULL DEFAULT 'Failed'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConfirmFailurePromptTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN RequireGitUpToDate INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ListSaveStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ListSaveMode TEXT NOT NULL DEFAULT 'replace'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ListExcludeStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ListStateDisplayLabel TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickSourceStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickExcludeStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickBlockStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickBlockDisplayLabel TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickBlockRemoveLabel TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN RemoveButtonLabel TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -287,6 +311,15 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailureLabel = 'Failed' WHERE ConfirmFailureLabel IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConfirmFailurePromptTemplate = '' WHERE ConfirmFailurePromptTemplate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET RequireGitUpToDate = 0 WHERE RequireGitUpToDate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ListSaveStateKey = '' WHERE ListSaveStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ListSaveMode = 'replace' WHERE ListSaveMode IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ListExcludeStateKey = '' WHERE ListExcludeStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ListStateDisplayLabel = '' WHERE ListStateDisplayLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickSourceStateKey = '' WHERE PickSourceStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickExcludeStateKey = '' WHERE PickExcludeStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickBlockStateKey = '' WHERE PickBlockStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickBlockDisplayLabel = '' WHERE PickBlockDisplayLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickBlockRemoveLabel = '' WHERE PickBlockRemoveLabel IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
@@ -294,6 +327,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_runs SET CompletionActionsJson = '[]' WHERE CompletionActionsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ShowOnHeader = 0 WHERE ShowOnHeader IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET ShowOnHeader = 0 WHERE ShowOnHeader IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET RemoveButtonLabel = '' WHERE RemoveButtonLabel IS NULL");
         _initialized = true;
     }
 
@@ -398,6 +432,12 @@ public class DevWorkflowService
                 {
                     string replacements = string.Join(" ", replacementMessages);
                     message = message.Length == 0 ? replacements : message + " " + replacements;
+                }
+                var removalMessages = ApplySeedRemovals(db, username, seed, workflow);
+                if (removalMessages.Count > 0)
+                {
+                    string removals = string.Join(" ", removalMessages);
+                    message = message.Length == 0 ? removals : message + " " + removals;
                 }
                 var addedTitles = AddMissingSeedSteps(db, username, seed, workflow);
                 if (addedTitles.Count > 0)
@@ -643,6 +683,49 @@ public class DevWorkflowService
         return messages;
     }
 
+    private static List<string> ApplySeedRemovals(
+        SQLiteConnection db, string username, DevWorkflowSeedDefinition seed, DevWorkflow workflow)
+    {
+        var removals = seed.Removals ?? [];
+        if (removals.Count == 0) return [];
+        int workflowId = workflow.Id;
+        string seedKey = seed.Key;
+        var appliedSteps = db.Table<DevWorkflowSeedStep>()
+            .Where(x => x.Username == username && x.SeedKey == seedKey && x.WorkflowId == workflowId)
+            .ToList().ToDictionary(x => x.StepKey, StringComparer.Ordinal);
+        var appliedRemovals = db.Table<DevWorkflowSeedRemovalMarker>()
+            .Where(x => x.Username == username && x.SeedKey == seedKey && x.WorkflowId == workflowId)
+            .ToList().Select(x => x.RemovalKey).ToHashSet(StringComparer.Ordinal);
+        var messages = new List<string>();
+        foreach (var removal in removals)
+        {
+            if (appliedRemovals.Contains(removal.Key)) continue;
+            bool removed = false;
+            if (appliedSteps.TryGetValue(removal.StepKey, out var applied))
+            {
+                int stepId = applied.StepId;
+                var stored = db.Table<DevWorkflowStep>().FirstOrDefault(x =>
+                    x.Username == username && x.WorkflowId == workflowId && x.Id == stepId);
+                if (stored != null && SeedStepsEquivalent(stored, removal.ExpectedStep))
+                {
+                    db.Delete(stored);
+                    removed = true;
+                }
+            }
+            db.Insert(new DevWorkflowSeedRemovalMarker
+            {
+                Username = username,
+                SeedKey = seedKey,
+                WorkflowId = workflowId,
+                RemovalKey = removal.Key,
+                AppliedAt = DateTime.UtcNow
+            });
+            AddReplacementMessage(messages,
+                removed ? removal.RemovedMessage : removal.ChangedMessage);
+        }
+        return messages;
+    }
+
     private static void AddReplacementMessage(List<string> messages, string message)
     {
         if (!string.IsNullOrWhiteSpace(message) && !messages.Contains(message, StringComparer.Ordinal))
@@ -673,7 +756,16 @@ public class DevWorkflowService
         NormalizeSeedText(left.ConfirmSuccessLabel) == NormalizeSeedText(right.ConfirmSuccessLabel) &&
         NormalizeSeedText(left.ConfirmFailureLabel) == NormalizeSeedText(right.ConfirmFailureLabel) &&
         NormalizeSeedText(left.ConfirmFailurePromptTemplate) == NormalizeSeedText(right.ConfirmFailurePromptTemplate) &&
-        (left.RequireGitUpToDate ?? false) == (right.RequireGitUpToDate ?? false);
+        (left.RequireGitUpToDate ?? false) == (right.RequireGitUpToDate ?? false) &&
+        NormalizeSeedText(left.ListSaveStateKey) == NormalizeSeedText(right.ListSaveStateKey) &&
+        NormalizeSeedText(left.ListSaveMode) == NormalizeSeedText(right.ListSaveMode) &&
+        NormalizeSeedText(left.ListExcludeStateKey) == NormalizeSeedText(right.ListExcludeStateKey) &&
+        NormalizeSeedText(left.ListStateDisplayLabel) == NormalizeSeedText(right.ListStateDisplayLabel) &&
+        NormalizeSeedText(left.PickSourceStateKey) == NormalizeSeedText(right.PickSourceStateKey) &&
+        NormalizeSeedText(left.PickExcludeStateKey) == NormalizeSeedText(right.PickExcludeStateKey) &&
+        NormalizeSeedText(left.PickBlockStateKey) == NormalizeSeedText(right.PickBlockStateKey) &&
+        NormalizeSeedText(left.PickBlockDisplayLabel) == NormalizeSeedText(right.PickBlockDisplayLabel) &&
+        NormalizeSeedText(left.PickBlockRemoveLabel) == NormalizeSeedText(right.PickBlockRemoveLabel);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -701,6 +793,15 @@ public class DevWorkflowService
         target.ConfirmFailureLabel = source.ConfirmFailureLabel;
         target.ConfirmFailurePromptTemplate = source.ConfirmFailurePromptTemplate;
         target.RequireGitUpToDate = source.RequireGitUpToDate;
+        target.ListSaveStateKey = source.ListSaveStateKey;
+        target.ListSaveMode = source.ListSaveMode;
+        target.ListExcludeStateKey = source.ListExcludeStateKey;
+        target.ListStateDisplayLabel = source.ListStateDisplayLabel;
+        target.PickSourceStateKey = source.PickSourceStateKey;
+        target.PickExcludeStateKey = source.PickExcludeStateKey;
+        target.PickBlockStateKey = source.PickBlockStateKey;
+        target.PickBlockDisplayLabel = source.PickBlockDisplayLabel;
+        target.PickBlockRemoveLabel = source.PickBlockRemoveLabel;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -749,7 +850,16 @@ public class DevWorkflowService
         ConfirmSuccessLabel = source.ConfirmSuccessLabel,
         ConfirmFailureLabel = source.ConfirmFailureLabel,
         ConfirmFailurePromptTemplate = source.ConfirmFailurePromptTemplate,
-        RequireGitUpToDate = source.RequireGitUpToDate
+        RequireGitUpToDate = source.RequireGitUpToDate,
+        ListSaveStateKey = source.ListSaveStateKey,
+        ListSaveMode = source.ListSaveMode,
+        ListExcludeStateKey = source.ListExcludeStateKey,
+        ListStateDisplayLabel = source.ListStateDisplayLabel,
+        PickSourceStateKey = source.PickSourceStateKey,
+        PickExcludeStateKey = source.PickExcludeStateKey,
+        PickBlockStateKey = source.PickBlockStateKey,
+        PickBlockDisplayLabel = source.PickBlockDisplayLabel,
+        PickBlockRemoveLabel = source.PickBlockRemoveLabel
     };
 
     private static DevWorkflowCompletionAction CloneCompletionAction(
@@ -791,7 +901,12 @@ public class DevWorkflowService
                 {
                     Action = NormalizeCompletionAction(seeded.Action)
                 })
-                .ToList()
+                .ToList(),
+            Removals = seed.Removals?
+                .Select(removal => removal with
+                {
+                    ExpectedStep = NormalizeSeedStep(removal.ExpectedStep)
+                }).ToList()
         };
 
     private static DevWorkflowCompletionAction NormalizeCompletionAction(
@@ -835,7 +950,16 @@ public class DevWorkflowService
         ConfirmSuccessLabel = NormalizeSeedText(source.ConfirmSuccessLabel),
         ConfirmFailureLabel = NormalizeSeedText(source.ConfirmFailureLabel),
         ConfirmFailurePromptTemplate = NormalizeSeedText(source.ConfirmFailurePromptTemplate),
-        RequireGitUpToDate = source.RequireGitUpToDate ?? false
+        RequireGitUpToDate = source.RequireGitUpToDate ?? false,
+        ListSaveStateKey = NormalizeSeedText(source.ListSaveStateKey),
+        ListSaveMode = NormalizeSeedText(source.ListSaveMode),
+        ListExcludeStateKey = NormalizeSeedText(source.ListExcludeStateKey),
+        ListStateDisplayLabel = NormalizeSeedText(source.ListStateDisplayLabel),
+        PickSourceStateKey = NormalizeSeedText(source.PickSourceStateKey),
+        PickExcludeStateKey = NormalizeSeedText(source.PickExcludeStateKey),
+        PickBlockStateKey = NormalizeSeedText(source.PickBlockStateKey),
+        PickBlockDisplayLabel = NormalizeSeedText(source.PickBlockDisplayLabel),
+        PickBlockRemoveLabel = NormalizeSeedText(source.PickBlockRemoveLabel)
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -1061,12 +1185,141 @@ public class DevWorkflowService
     public async Task ClearProjectMemoryAsync(string username, int projectId, string key) =>
         await MutateProjectMemoryAsync(username, projectId, key, "text", "clear", "", "", false);
 
+    public async Task<DevListMemorySaveResult> SavePastedListToMemoryAsync(
+        string username, int projectId, string stateKey, string mode,
+        string excludeStateKey, string input, string displayLabel)
+    {
+        await InitAsync();
+        var parsed = ParseList(input);
+        string normalizedKey = NormalizeMemoryKey(stateKey);
+        string normalizedMode = string.Equals(mode, "append", StringComparison.OrdinalIgnoreCase)
+            ? "append"
+            : "replace";
+        string capturedAt = string.IsNullOrWhiteSpace(parsed.CapturedAt)
+            ? DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
+            : parsed.CapturedAt!;
+        string filteredJson = parsed.ListJson;
+        int excludedCount = 0;
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var rows = db.Table<DevWorkflowProjectMemory>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
+            if (!string.IsNullOrWhiteSpace(excludeStateKey))
+            {
+                string excludeKey = NormalizeMemoryKey(excludeStateKey);
+                var excluded = rows.FirstOrDefault(x => string.Equals(
+                    x.Key, excludeKey, StringComparison.OrdinalIgnoreCase));
+                (filteredJson, excludedCount) = FilterExternalListByTitles(
+                    parsed.ListJson, excluded?.Value ?? "[]");
+            }
+            string value = filteredJson;
+            if (normalizedMode == "append")
+            {
+                var existing = rows.FirstOrDefault(x => string.Equals(
+                    x.Key, normalizedKey, StringComparison.OrdinalIgnoreCase));
+                value = AppendListJson(existing?.Value ?? "[]", filteredJson);
+            }
+            ApplyMemoryOperation(db, username, projectId, normalizedKey, "list", "set",
+                value, displayLabel, false);
+            ApplyMemoryOperation(db, username, projectId, normalizedKey + "_captured_at",
+                "text", "set", capturedAt, displayLabel + " captured at", false);
+        });
+        var filtered = ParseList(filteredJson);
+        return new(filtered.Json, filtered.Items.Count, excludedCount, capturedAt);
+    }
+
+    public async Task<bool> AppendUniqueProjectListItemAsync(
+        string username, int projectId, string key, string itemJson,
+        string displayLabel, string removeButtonLabel)
+    {
+        await InitAsync();
+        string normalizedKey = NormalizeMemoryKey(key);
+        bool added = false;
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var rows = db.Table<DevWorkflowProjectMemory>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
+            var row = rows.FirstOrDefault(x => string.Equals(
+                x.Key, normalizedKey, StringComparison.OrdinalIgnoreCase));
+            var incoming = ParseList("[" + itemJson + "]");
+            string title = incoming.Items[0].Title.Trim();
+            var titles = ReadExternalListTitles(row?.Value ?? "[]");
+            if (titles.Contains(title)) return;
+            ApplyMemoryOperation(db, username, projectId, normalizedKey, "list", "append list",
+                "[" + itemJson + "]", displayLabel, false);
+            row = db.Table<DevWorkflowProjectMemory>().FirstOrDefault(x =>
+                x.Username == username && x.ProjectId == projectId && x.Key == normalizedKey);
+            if (row != null)
+            {
+                row.RemoveButtonLabel = removeButtonLabel;
+                db.Update(row);
+            }
+            added = true;
+        });
+        return added;
+    }
+
+    public async Task<(string SourceJson, int ExcludedCount)> PrepareProjectListForPickingAsync(
+        string username, int projectId, string sourceKey, string excludeKey)
+    {
+        var rows = await GetProjectMemoryAsync(username, projectId);
+        var source = rows.FirstOrDefault(x => string.Equals(
+            x.Key, NormalizeMemoryKey(sourceKey), StringComparison.OrdinalIgnoreCase));
+        if (source == null || source.Kind != "list")
+            throw new InvalidOperationException($"Project list '{sourceKey}' is empty or missing.");
+        string json = source.Value;
+        int excluded = 0;
+        if (!string.IsNullOrWhiteSpace(excludeKey))
+        {
+            var exclude = rows.FirstOrDefault(x => string.Equals(
+                x.Key, NormalizeMemoryKey(excludeKey), StringComparison.OrdinalIgnoreCase));
+            (json, excluded) = FilterExternalListByTitles(json, exclude?.Value ?? "[]");
+        }
+        return (ParseList(json).Json, excluded);
+    }
+
+    public async Task<(string SourceJson, int ExcludedCount)> ExcludeProjectListFromPickSourceAsync(
+        string username, int projectId, string sourceJson, string excludeKey)
+    {
+        if (string.IsNullOrWhiteSpace(excludeKey)) return (sourceJson, 0);
+        var excluded = await GetProjectMemoryAsync(username, projectId, excludeKey);
+        var titles = ReadExternalListTitles(excluded?.Value ?? "[]");
+        var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(sourceJson) ?? [];
+        var kept = items.Where(x => !titles.Contains(x.Title.Trim())).ToList();
+        return (JsonSerializer.Serialize(kept), items.Count - kept.Count);
+    }
+
+    private static HashSet<string> ReadExternalListTitles(string json)
+    {
+        var parsed = ParseList(string.IsNullOrWhiteSpace(json) ? "[]" : json);
+        return parsed.Items.Select(x => x.Title.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static (string Json, int ExcludedCount) FilterExternalListByTitles(
+        string sourceJson, string excludedJson)
+    {
+        var excluded = ReadExternalListTitles(excludedJson);
+        using var source = JsonDocument.Parse(sourceJson);
+        var kept = source.RootElement.EnumerateArray().Where(item =>
+        {
+            if (!TryGetJsonProperty(item, "title", out var title) ||
+                title.ValueKind != JsonValueKind.String) return true;
+            return !excluded.Contains((title.GetString() ?? "").Trim());
+        }).Select(x => x.Clone()).ToList();
+        return (JsonSerializer.Serialize(kept), source.RootElement.GetArrayLength() - kept.Count);
+    }
+
     public async Task UpdateProjectMemoryMetadataAsync(
-        DevWorkflowProjectMemory memory, string displayLabel, bool showOnHeader)
+        DevWorkflowProjectMemory memory, string displayLabel, bool showOnHeader,
+        string removeButtonLabel = "")
     {
         await InitAsync();
         memory.DisplayLabel = (displayLabel ?? "").ReplaceLineEndings("\n").Trim();
         memory.ShowOnHeader = showOnHeader;
+        memory.RemoveButtonLabel = (removeButtonLabel ?? "").ReplaceLineEndings("\n").Trim();
         memory.UpdatedAt = DateTime.UtcNow;
         await (await _db.GetConnectionAsync()).UpdateAsync(memory);
     }
@@ -1365,6 +1618,7 @@ public class DevWorkflowService
 
         using var document = JsonDocument.Parse(json);
         JsonElement array;
+        string? capturedAt = null;
         if (document.RootElement.ValueKind == JsonValueKind.Array)
             array = document.RootElement;
         else if (document.RootElement.ValueKind == JsonValueKind.Object &&
@@ -1373,6 +1627,11 @@ public class DevWorkflowService
             array = itemsProperty;
         else
             throw new InvalidOperationException("Expected a bare JSON array or an object containing an items array.");
+        if (document.RootElement.ValueKind == JsonValueKind.Object &&
+            TryGetJsonProperty(document.RootElement, "capturedAt", out var capturedProperty) &&
+            capturedProperty.ValueKind == JsonValueKind.String)
+            capturedAt = capturedProperty.GetString()?.Trim();
+        string listJson = array.GetRawText();
 
         var items = new List<DevWorkflowListItem>();
         int sourceIndex = 0;
@@ -1421,7 +1680,7 @@ public class DevWorkflowService
         var counts = items.GroupBy(x => string.IsNullOrWhiteSpace(x.Group) ? "(no group)" : x.Group,
                 StringComparer.OrdinalIgnoreCase)
             .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
-        return new(JsonSerializer.Serialize(items), items, counts);
+        return new(JsonSerializer.Serialize(items), listJson, capturedAt, items, counts);
     }
 
     public static List<DevWorkflowPasteSection> ReadPasteSections(string? json)
@@ -1552,8 +1811,47 @@ public class DevWorkflowService
         var counts = picks.GroupBy(x => string.IsNullOrWhiteSpace(x.Group) ? "(no group)" : x.Group,
                 StringComparer.OrdinalIgnoreCase)
             .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
-        return new(text, JsonSerializer.Serialize(alreadyPicked.OrderBy(x => x)),
+        return new(text, WriteExternalListJson(picks), JsonSerializer.Serialize(alreadyPicked.OrderBy(x => x)),
             requestedCount, picks.Count, candidates.Count, counts);
+    }
+
+    private static string WriteExternalListJson(IEnumerable<DevWorkflowListItem> items) =>
+        JsonSerializer.Serialize(items.Select(item =>
+        {
+            var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["title"] = item.Title
+            };
+            if (!string.IsNullOrWhiteSpace(item.Group)) values["group"] = item.Group;
+            foreach (var field in item.Fields)
+                values[field.Key] = field.Value.Items ?? (object?)field.Value.Text ?? "";
+            return values;
+        }).ToList());
+
+    public static string FormatExternalList(string json)
+    {
+        var parsed = ParseList(string.IsNullOrWhiteSpace(json) ? "[]" : json);
+        return string.Join("\n\n", parsed.Items.Select(FormatPickedItem));
+    }
+
+    public static string RemoveExternalListTitle(string json, string title) =>
+        RemoveListTitle(json, title);
+
+    public static string CombineExternalLists(string firstJson, string secondJson)
+    {
+        using var first = JsonDocument.Parse(string.IsNullOrWhiteSpace(firstJson) ? "[]" : firstJson);
+        using var second = JsonDocument.Parse(string.IsNullOrWhiteSpace(secondJson) ? "[]" : secondJson);
+        var items = first.RootElement.EnumerateArray().Select(x => x.Clone())
+            .Concat(second.RootElement.EnumerateArray().Select(x => x.Clone())).ToList();
+        return JsonSerializer.Serialize(items);
+    }
+
+    public static string ExcludeExternalTitlesFromPickSource(
+        string sourceJson, string externalItemsJson)
+    {
+        var titles = ReadExternalListTitles(externalItemsJson);
+        var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(sourceJson) ?? [];
+        return JsonSerializer.Serialize(items.Where(x => !titles.Contains(x.Title.Trim())).ToList());
     }
 
     private static string FormatPickedItem(DevWorkflowListItem item)

@@ -42,6 +42,15 @@ public class DevWorkflowStep
     public string ConfirmFailureLabel { get; set; } = "Failed";
     public string ConfirmFailurePromptTemplate { get; set; } = "";
     public bool? RequireGitUpToDate { get; set; } = false;
+    public string ListSaveStateKey { get; set; } = "";
+    public string ListSaveMode { get; set; } = "replace";
+    public string ListExcludeStateKey { get; set; } = "";
+    public string ListStateDisplayLabel { get; set; } = "";
+    public string PickSourceStateKey { get; set; } = "";
+    public string PickExcludeStateKey { get; set; } = "";
+    public string PickBlockStateKey { get; set; } = "";
+    public string PickBlockDisplayLabel { get; set; } = "";
+    public string PickBlockRemoveLabel { get; set; } = "";
 }
 
 public sealed class DevWorkflowPasteSection
@@ -230,6 +239,17 @@ public class DevWorkflowSeedAction
     public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
 }
 
+[Table("dev_workflow_seed_removals")]
+public class DevWorkflowSeedRemovalMarker
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public string SeedKey { get; set; } = "";
+    [Indexed] public int WorkflowId { get; set; }
+    [Indexed] public string RemovalKey { get; set; } = "";
+    public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
+}
+
 [Table("dev_workflow_completion_actions")]
 public class DevWorkflowCompletionAction
 {
@@ -255,6 +275,7 @@ public class DevWorkflowProjectMemory
     public string Kind { get; set; } = "text";
     public string Value { get; set; } = "";
     public string DisplayLabel { get; set; } = "";
+    public string RemoveButtonLabel { get; set; } = "";
     public bool? ShowOnHeader { get; set; } = false;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

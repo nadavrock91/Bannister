@@ -195,6 +195,50 @@ public static class DevWorkflowDefaults
         .. WebsiteCompletionTail
     ];
 
+    private static readonly DevWorkflowStepSeed WebsiteMemoryPasteQaStep = new(
+        "paste-qa-report-memory-v2", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Paste list",
+            Title = "Paste QA report",
+            OutputName = "qa_items",
+            ListSaveStateKey = "qa_backlog",
+            ListSaveMode = "replace",
+            ListExcludeStateKey = "blocked_items",
+            ListStateDisplayLabel = "QA report"
+        });
+
+    private static readonly DevWorkflowStepSeed WebsiteMemoryBatchPickStep = new(
+        "pick-random-qa-batch-memory-v2", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Pick items",
+            Title = "Pick random batch from QA",
+            OutputName = "picked",
+            PickCount = 5,
+            IncludedGroups = "Missing\nBroken\nRough",
+            PickSourceStateKey = "qa_backlog",
+            PickExcludeStateKey = "blocked_items",
+            PickBlockStateKey = "blocked_items",
+            PickBlockDisplayLabel = "Blocked items",
+            PickBlockRemoveLabel = "Unblock"
+        });
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteStepsV8 =
+    [
+        WebsiteStepsV2[0],
+        WebsiteStepsV2[1],
+        WebsiteMemoryPasteQaStep,
+        WebsiteMemoryBatchPickStep,
+        new("copy-batch-prompt", new DevWorkflowStep
+        {
+            SortOrder = 4, StepType = "Copy", Title = "Copy Batch Prompt", Text = WebsiteArcPrompt
+        }),
+        CreatePasteTaskPlanStep(5),
+        CreateCopyCodexPromptStep(6),
+        .. CreateWebsiteCompletionTail(7)
+    ];
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteManualTaskSteps =
     [
         CheckGitStep,
@@ -212,7 +256,7 @@ public static class DevWorkflowDefaults
         .. CreateWebsiteCompletionTail(4)
     ];
 
-    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteAddMissingFeatureSteps =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteAddMissingFeatureStepsV1 =
     [
         CheckGitStep,
         new("paste-qa-report", new DevWorkflowStep
@@ -253,6 +297,37 @@ public static class DevWorkflowDefaults
         .. CreateWebsiteCompletionTail(7)
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteAddMissingFeatureSteps =
+    [
+        WebsiteAddMissingFeatureStepsV1[0],
+        new("paste-qa-report-memory-v2", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Paste list",
+            Title = "Paste QA report",
+            OutputName = "qa_items",
+            ListSaveStateKey = "qa_backlog",
+            ListSaveMode = "replace",
+            ListExcludeStateKey = "blocked_items",
+            ListStateDisplayLabel = "QA report"
+        }),
+        new("pick-missing-feature-memory-v2", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Pick items",
+            Title = "Pick a missing feature",
+            OutputName = "missing_feature",
+            PickCount = 1,
+            IncludedGroups = "Missing",
+            PickSourceStateKey = "qa_backlog",
+            PickExcludeStateKey = "blocked_items",
+            PickBlockStateKey = "blocked_items",
+            PickBlockDisplayLabel = "Blocked items",
+            PickBlockRemoveLabel = "Unblock"
+        }),
+        .. WebsiteAddMissingFeatureStepsV1.Skip(3)
+    ];
+
     private static readonly IReadOnlyList<DevWorkflowVariableSeed> WebsiteWorkflowVariables =
     [
         new("site_url", "The website address to test"),
@@ -275,7 +350,7 @@ public static class DevWorkflowDefaults
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-builder-flow", "Website builder flow",
             WebsiteWorkflowVariables,
-            WebsiteStepsV7,
+            WebsiteStepsV8,
             new DevWorkflowSeedRecovery(
                 "website-builder-flow-recovery-v4",
                 ["website-builder-flow-v1", "website-builder-flow-v2", "website-builder-flow-v3"],
@@ -285,7 +360,8 @@ public static class DevWorkflowDefaults
                     new DevWorkflowSeedVersion(WebsiteStepsV3),
                     new DevWorkflowSeedVersion(WebsiteStepsV4),
                     new DevWorkflowSeedVersion(WebsiteStepsV5),
-                    new DevWorkflowSeedVersion(WebsiteStepsV6)
+                    new DevWorkflowSeedVersion(WebsiteStepsV6),
+                    new DevWorkflowSeedVersion(WebsiteStepsV7)
                 ]),
             Replacements:
             [
@@ -312,9 +388,30 @@ public static class DevWorkflowDefaults
                     DeploymentConfirmationStep.Step,
                     ExplainedDeploymentConfirmationStep,
                     "Website builder flow: Check deployment now explains that it confirms the latest deploy.",
-                    "Website builder flow: Check deployment was changed or deleted, so it was left alone.")
+                    "Website builder flow: Check deployment was changed or deleted, so it was left alone."),
+                new DevWorkflowSeedReplacement(
+                    "paste-qa-report",
+                    WebsiteStepsV2[2].Step,
+                    WebsiteMemoryPasteQaStep,
+                    "Website builder flow: Paste QA report now saves the filtered project backlog.",
+                    "Website builder flow: customized Paste QA report was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "pick-random-qa-batch",
+                    WebsiteStepsV2[5].Step,
+                    WebsiteMemoryBatchPickStep,
+                    "Website builder flow: random batch now uses the project backlog and blocked list.",
+                    "Website builder flow: customized random batch pick was left unchanged.")
             ],
-            CompletionActions: WebsiteBuilderCompletionActions)),
+            CompletionActions: WebsiteBuilderCompletionActions,
+            Removals:
+            [
+                new("remove-first-batch-pick-v2", "pick-first-qa-batch", WebsiteStepsV2[3].Step,
+                    "Website builder flow: removed duplicate Pick 5 from QA report.",
+                    "Website builder flow: customized Pick 5 from QA report was left unchanged."),
+                new("remove-first-batch-prompt-v2", "copy-picked-qa-prompt", WebsiteStepsV2[4].Step,
+                    "Website builder flow: removed duplicate Copy picked QA prompt.",
+                    "Website builder flow: customized Copy picked QA prompt was left unchanged.")
+            ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-manual-task-flow", "Website manual task",
             WebsiteWorkflowVariables,
@@ -324,6 +421,17 @@ public static class DevWorkflowDefaults
             "website-add-missing-feature-flow", "Website add missing feature",
             WebsiteWorkflowVariables,
             WebsiteAddMissingFeatureSteps,
+            Replacements:
+            [
+                new("paste-qa-report", WebsiteAddMissingFeatureStepsV1[1].Step,
+                    WebsiteAddMissingFeatureSteps[1],
+                    "Website add missing feature: Paste QA report now saves the filtered project backlog.",
+                    "Website add missing feature: customized Paste QA report was left unchanged."),
+                new("pick-missing-feature", WebsiteAddMissingFeatureStepsV1[2].Step,
+                    WebsiteAddMissingFeatureSteps[2],
+                    "Website add missing feature: Missing pick now uses the project backlog and blocked list.",
+                    "Website add missing feature: customized Missing pick was left unchanged.")
+            ],
             CompletionActions: WebsiteSingleTaskCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",

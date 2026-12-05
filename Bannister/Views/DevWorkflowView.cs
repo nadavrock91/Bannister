@@ -539,7 +539,7 @@ public class DevWorkflowView : ContentView
                 await GuardRunAsync(() => RunPasteSectionsAsync(step));
             actions.Children.Add(pasteSections);
         }
-        if (step.StepType == "Pick items" && !state.Done && !state.Skipped)
+        if (step.StepType == "Pick items" && !state.Skipped)
             stack.Children.Add(BuildPickItemsControls(step));
         if (step.StepType == "Check" && !state.Done && !state.Skipped &&
             _checkResultsByStep.TryGetValue(step.Id, out var checkResult))
@@ -716,13 +716,33 @@ public class DevWorkflowView : ContentView
         try
         {
             var parsed = DevWorkflowService.ParseList(input);
-            _outputs[step.OutputName] = parsed.Json;
+            int savedCount = parsed.Items.Count;
+            int excludedCount = 0;
+            if (!string.IsNullOrWhiteSpace(step.ListSaveStateKey))
+            {
+                if (_selectedProject == null)
+                    throw new InvalidOperationException("Select a project before saving a project list.");
+                var saved = await _service.SavePastedListToMemoryAsync(
+                    Username, _selectedProject.Id, step.ListSaveStateKey, step.ListSaveMode,
+                    step.ListExcludeStateKey, input, step.ListStateDisplayLabel);
+                _outputs[step.OutputName] = saved.RunOutputJson;
+                savedCount = saved.SavedCount;
+                excludedCount = saved.ExcludedCount;
+                _projectMemory = await _service.GetProjectMemoryAsync(
+                    Username, _selectedProject.Id);
+            }
+            else
+                _outputs[step.OutputName] = parsed.Json;
             state.Done = true;
             state.Skipped = false;
             string counts = parsed.GroupCounts.Count == 0
                 ? "no groups"
                 : string.Join(", ", parsed.GroupCounts.Select(x => $"{x.Key}: {x.Value}"));
-            state.Message = $"Saved {parsed.Items.Count} item(s) to {step.OutputName} ({counts}).";
+            state.Message = $"Saved {savedCount} item(s)" +
+                (string.IsNullOrWhiteSpace(step.ListSaveStateKey)
+                    ? $" to {step.OutputName}"
+                    : $" to {step.ListSaveStateKey}") +
+                $"; left out {excludedCount} blocked item(s) ({counts}).";
             await AdvanceAsync(step);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
@@ -1365,23 +1385,83 @@ public class DevWorkflowView : ContentView
     private View BuildPickItemsControls(DevWorkflowStep step)
     {
         var stack = new VerticalStackLayout { Spacing = 6 };
+        var state = StateFor(step);
+        string currentKey = "__picked_current_" + (step.OutputName ?? "").ToLowerInvariant();
+        if (state.Done)
+        {
+            if (_outputs.TryGetValue(currentKey, out string? currentJson) &&
+                !string.IsNullOrWhiteSpace(currentJson))
+            {
+                var parsed = DevWorkflowService.ParseList(currentJson);
+                foreach (var item in parsed.Items)
+                {
+                    var row = new Grid
+                    {
+                        ColumnDefinitions =
+                        {
+                            new ColumnDefinition(GridLength.Star),
+                            new ColumnDefinition(GridLength.Auto)
+                        },
+                        ColumnSpacing = 6
+                    };
+                    row.Add((new Label
+                    {
+                        Text = $"[{item.Group}] {item.Title}",
+                        LineBreakMode = LineBreakMode.WordWrap,
+                        FontSize = 11
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
+                    if (!string.IsNullOrWhiteSpace(step.PickBlockStateKey))
+                    {
+                        var block = Small("Block", ThemeKey.ErrorButtonBackground);
+                        string title = item.Title;
+                        block.Clicked += async (_, _) => await GuardRunAsync(() =>
+                            BlockPickedItemAsync(step, title));
+                        row.Add(block, 1, 0);
+                    }
+                    stack.Children.Add(row);
+                }
+            }
+            return stack;
+        }
         var count = ThemedEntry("Count");
         count.Text = Math.Max(1, step.PickCount ?? 5).ToString();
         count.Keyboard = Keyboard.Numeric;
         var pick = Small("Pick", ThemeKey.ButtonPrimaryBackground);
         pick.Clicked += async (_, _) => await GuardRunAsync(async () =>
         {
-            if (string.IsNullOrWhiteSpace(step.InputName))
+            if (string.IsNullOrWhiteSpace(step.InputName) &&
+                string.IsNullOrWhiteSpace(step.PickSourceStateKey))
             {
                 StateFor(step).Message = "This step needs a source output name.";
                 BuildRunUI();
                 return;
             }
-            if (!_outputs.TryGetValue(step.InputName, out string? source) ||
-                string.IsNullOrWhiteSpace(source))
+            string? source;
+            int excludedCount = 0;
+            if (!string.IsNullOrWhiteSpace(step.PickSourceStateKey))
             {
-                HandleMissingReferences(step, Array.Empty<string>(), [step.InputName]);
+                if (_selectedProject == null)
+                    throw new InvalidOperationException("Select a project before picking from a project list.");
+                var prepared = await _service.PrepareProjectListForPickingAsync(
+                    Username, _selectedProject.Id, step.PickSourceStateKey,
+                    step.PickExcludeStateKey);
+                source = prepared.SourceJson;
+                excludedCount = prepared.ExcludedCount;
+            }
+            else if (!_outputs.TryGetValue(step.InputName!, out source) ||
+                     string.IsNullOrWhiteSpace(source))
+            {
+                HandleMissingReferences(step, Array.Empty<string>(), [step.InputName!]);
                 return;
+            }
+            else if (!string.IsNullOrWhiteSpace(step.PickExcludeStateKey))
+            {
+                if (_selectedProject == null)
+                    throw new InvalidOperationException("Select a project before excluding a project list.");
+                var filtered = await _service.ExcludeProjectListFromPickSourceAsync(
+                    Username, _selectedProject.Id, source, step.PickExcludeStateKey);
+                source = filtered.SourceJson;
+                excludedCount = filtered.ExcludedCount;
             }
             if (string.IsNullOrWhiteSpace(step.OutputName))
             {
@@ -1396,7 +1476,10 @@ public class DevWorkflowView : ContentView
                 BuildRunUI();
                 return;
             }
-            string historyKey = "__picked_list_" + step.InputName.ToLowerInvariant();
+            string sourceIdentity = !string.IsNullOrWhiteSpace(step.PickSourceStateKey)
+                ? "state_" + step.PickSourceStateKey
+                : "output_" + step.InputName;
+            string historyKey = "__picked_list_" + sourceIdentity.ToLowerInvariant();
             _outputs.TryGetValue(historyKey, out string? history);
             var groups = (step.IncludedGroups ?? "").ReplaceLineEndings("\n")
                 .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -1411,6 +1494,9 @@ public class DevWorkflowView : ContentView
                 }
                 _outputs[historyKey] = result.PickedIndexesJson;
                 _outputs[step.OutputName] = result.Text;
+                _outputs[currentKey] = result.PickedItemsJson;
+                _outputs["__picked_history_items_" + sourceIdentity.ToLowerInvariant()] =
+                    result.PickedItemsJson;
                 _outputs[step.OutputName + "_count"] = result.PickedCount.ToString(
                     System.Globalization.CultureInfo.InvariantCulture);
                 _missingOutputsByStep.Remove(step.Id);
@@ -1422,7 +1508,9 @@ public class DevWorkflowView : ContentView
                     : "";
                 string breakdown = string.Join(", ", result.GroupCounts.Select(x => $"{x.Key}: {x.Value}"));
                 state.Message = $"Picked {result.PickedCount} item(s).{shortage}" +
-                    (breakdown.Length > 0 ? $" ({breakdown})" : "") + "\n\n" + result.Text;
+                    (breakdown.Length > 0 ? $" ({breakdown})" : "") +
+                    (excludedCount > 0 ? $" Excluded {excludedCount} blocked item(s)." : "") +
+                    "\n\n" + result.Text;
                 await AdvanceAsync(step);
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException)
@@ -1439,6 +1527,72 @@ public class DevWorkflowView : ContentView
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { count, pick } });
         return stack;
+    }
+
+    private async Task BlockPickedItemAsync(DevWorkflowStep step, string title)
+    {
+        if (_selectedProject == null || string.IsNullOrWhiteSpace(step.OutputName) ||
+            string.IsNullOrWhiteSpace(step.PickBlockStateKey)) return;
+        string currentKey = "__picked_current_" + step.OutputName.ToLowerInvariant();
+        if (!_outputs.TryGetValue(currentKey, out string? currentJson)) return;
+        using var currentDocument = JsonDocument.Parse(currentJson);
+        var item = currentDocument.RootElement.EnumerateArray().FirstOrDefault(element =>
+            element.TryGetProperty("title", out var property) &&
+            string.Equals(property.GetString()?.Trim(), title.Trim(),
+                StringComparison.OrdinalIgnoreCase));
+        if (item.ValueKind == JsonValueKind.Undefined) return;
+        await _service.AppendUniqueProjectListItemAsync(
+            Username, _selectedProject.Id, step.PickBlockStateKey, item.GetRawText(),
+            step.PickBlockDisplayLabel, step.PickBlockRemoveLabel);
+        string retained = DevWorkflowService.RemoveExternalListTitle(currentJson, title);
+        string? source;
+        if (!string.IsNullOrWhiteSpace(step.PickSourceStateKey))
+        {
+            var prepared = await _service.PrepareProjectListForPickingAsync(
+                Username, _selectedProject.Id, step.PickSourceStateKey,
+                step.PickExcludeStateKey);
+            source = prepared.SourceJson;
+        }
+        else
+        {
+            source = _outputs.TryGetValue(step.InputName ?? "", out var outputSource)
+                ? outputSource
+                : null;
+            if (source != null && !string.IsNullOrWhiteSpace(step.PickExcludeStateKey))
+                source = (await _service.ExcludeProjectListFromPickSourceAsync(
+                    Username, _selectedProject.Id, source, step.PickExcludeStateKey)).SourceJson;
+        }
+        string sourceIdentity = !string.IsNullOrWhiteSpace(step.PickSourceStateKey)
+            ? "state_" + step.PickSourceStateKey
+            : "output_" + step.InputName;
+        string historyItemsKey = "__picked_history_items_" + sourceIdentity.ToLowerInvariant();
+        _outputs.TryGetValue(historyItemsKey, out string? historyItems);
+        if (!string.IsNullOrWhiteSpace(source))
+        {
+            source = DevWorkflowService.ExcludeExternalTitlesFromPickSource(
+                source, historyItems ?? "[]");
+            var replacement = DevWorkflowService.PickListItems(
+                source, null, 1,
+                (step.IncludedGroups ?? "").ReplaceLineEndings("\n")
+                    .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries |
+                                           StringSplitOptions.TrimEntries));
+            if (replacement.PickedCount > 0)
+            {
+                retained = DevWorkflowService.CombineExternalLists(
+                    retained, replacement.PickedItemsJson);
+                _outputs[historyItemsKey] = DevWorkflowService.CombineExternalLists(
+                    historyItems ?? "[]", replacement.PickedItemsJson);
+            }
+        }
+        var remaining = DevWorkflowService.ParseList(retained);
+        _outputs[currentKey] = retained;
+        _outputs[step.OutputName] = DevWorkflowService.FormatExternalList(retained);
+        _outputs[step.OutputName + "_count"] = remaining.Items.Count.ToString(
+            System.Globalization.CultureInfo.InvariantCulture);
+        StateFor(step).Message = $"Blocked {title}. Current pick has {remaining.Items.Count} item(s).";
+        _projectMemory = await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
+        BeginRun();
+        await PersistAsync();
     }
 
     private void BuildSettingsArea()
@@ -1580,7 +1734,47 @@ public class DevWorkflowView : ContentView
         var page = PopupHostPage();
         if (page == null) return;
         string value = DevWorkflowService.FormatProjectMemory(memory);
-        var editor = (new Editor
+        ViewportPopupHandle? popup = null;
+        View body;
+        if (memory.Kind == "list")
+        {
+            var rows = new VerticalStackLayout { Spacing = 7 };
+            foreach (var item in DevWorkflowService.ParseList(memory.Value).Items)
+            {
+                var row = new Grid
+                {
+                    ColumnDefinitions =
+                    {
+                        new ColumnDefinition(GridLength.Star),
+                        new ColumnDefinition(GridLength.Auto)
+                    },
+                    ColumnSpacing = 6
+                };
+                row.Add((new Label
+                {
+                    Text = (string.IsNullOrWhiteSpace(item.Group) ? "" : $"[{item.Group}] ") + item.Title,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+                var remove = Button(
+                    string.IsNullOrWhiteSpace(memory.RemoveButtonLabel)
+                        ? "Remove"
+                        : memory.RemoveButtonLabel,
+                    ThemeKey.ErrorButtonBackground);
+                string title = item.Title;
+                remove.Clicked += async (_, _) =>
+                {
+                    await _service.RemoveProjectMemoryListTitleAsync(
+                        Username, memory.ProjectId, memory.Key, title);
+                    popup?.Close();
+                    await RefreshAsync();
+                };
+                row.Add(remove, 1, 0);
+                rows.Children.Add(row);
+            }
+            body = rows;
+        }
+        else
+            body = (new Editor
         {
             Text = value,
             IsReadOnly = true,
@@ -1591,10 +1785,9 @@ public class DevWorkflowView : ContentView
           .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText);
         var copy = Button("Copy all", ThemeKey.ButtonPrimaryBackground);
         var close = Button("Close", ThemeKey.NeutralDarkButton);
-        ViewportPopupHandle? popup = null;
         copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(value);
         close.Clicked += (_, _) => popup?.Close();
-        popup = ViewportPopup.Show(page, editor, PopupButtons(copy, close),
+        popup = ViewportPopup.Show(page, body, PopupButtons(copy, close),
             PopupHeader(string.IsNullOrWhiteSpace(memory.DisplayLabel)
                 ? memory.Key
                 : memory.DisplayLabel), maximumWidth: 760, maximumHeight: 720);
@@ -1618,13 +1811,16 @@ public class DevWorkflowView : ContentView
         var label = ThemedEntry("Display label");
         label.Text = memory.DisplayLabel;
         var show = new CheckBox { IsChecked = memory.ShowOnHeader == true };
+        var removeLabel = ThemedEntry("List remove button label (default: Remove)");
+        removeLabel.Text = memory.RemoveButtonLabel;
         var save = Button("Save", ThemeKey.ButtonPrimaryBackground);
         var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
         ViewportPopupHandle? popup = null;
         save.Clicked += async (_, _) =>
         {
             await _service.UpdateProjectMemoryMetadataAsync(
-                memory, (label.Text ?? "").ReplaceLineEndings("\n"), show.IsChecked);
+                memory, (label.Text ?? "").ReplaceLineEndings("\n"), show.IsChecked,
+                (removeLabel.Text ?? "").ReplaceLineEndings("\n"));
             popup?.Close();
             await RefreshAsync();
         };
@@ -1635,6 +1831,7 @@ public class DevWorkflowView : ContentView
             Children =
             {
                 label,
+                removeLabel,
                 new HorizontalStackLayout
                 {
                     Spacing = 6,
