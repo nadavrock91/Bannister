@@ -12,6 +12,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private readonly AuthService _auth;
     private Grid _root = null!;
     private VerticalStackLayout _content = null!;
+    private ScrollView _contentScroll = null!;
     private HorizontalStackLayout _tabs = null!;
     private Entry _nameEntry = null!;
     private Entry _totalPostsEntry = null!;
@@ -29,6 +30,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private bool _postSelectionMode;
     private string _activeTab = "Posts";
     private bool _busy;
+    private int? _scrollToExperimentItemId;
 
     public ClipsExperimentPage(ClipsExperimentService service, AuthService auth)
     {
@@ -75,10 +77,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         BuildTabs();
         _root.Add(_tabs, 0, 2);
         _content = new VerticalStackLayout { Spacing = 12 };
-        _root.Add(new ScrollView
+        _contentScroll = new ScrollView
         {
             Content = _content
-        }, 0, 3);
+        };
+        _root.Add(_contentScroll, 0, 3);
         Content = _root;
     }
 
@@ -1333,6 +1336,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             edit.HorizontalOptions = LayoutOptions.Start;
             edit.Clicked += async (_, _) => await EditExperimentItemAsync(item);
             stack.Children.Add(edit);
+            stack.Children.Add(CreateDuplicateExperimentButton(item));
             _content.Children.Add(MakeCard(stack));
         }
     }
@@ -1457,7 +1461,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         unrunItems = unrunItems
             .Where(item =>
                 item.Id != activeItem?.Id &&
-                (!item.EndDate.HasValue || item.EndDate.Value.Date >= DateTime.Today))
+                (item.IsExplicitlyNotYetRun ||
+                 !item.EndDate.HasValue ||
+                 item.EndDate.Value.Date >= DateTime.Today))
             .ToList();
 
         BuildQueuedExperimentSection(
@@ -1501,7 +1507,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
             AddExperimentPrompts(activeStack, activeItem);
             AddDynamicExperimentControls(activeStack, activeItem);
-            var activeButtons = new HorizontalStackLayout { Spacing = 8 };
+            var activeButtons = new FlexLayout
+            {
+                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                Direction = Microsoft.Maui.Layouts.FlexDirection.Row
+            };
             var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
             moveToNotRun.Clicked += async (_, _) =>
             {
@@ -1523,6 +1533,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
             edit.Clicked += async (_, _) => await EditExperimentItemAsync(activeItem);
             activeButtons.Children.Add(edit);
+            activeButtons.Children.Add(CreateDuplicateExperimentButton(activeItem));
             activeStack.Children.Add(activeButtons);
         }
         _content.Children.Add(MakeCard(activeStack));
@@ -1886,8 +1897,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             "Completed",
             allItems
                 .Where(item =>
-                    item.IsRun ||
-                    (!item.IsQueued && item.EndDate.HasValue && item.EndDate.Value.Date < DateTime.Today))
+                    !item.IsExplicitlyNotYetRun &&
+                    (item.IsRun ||
+                     (!item.IsQueued && item.EndDate.HasValue && item.EndDate.Value.Date < DateTime.Today)))
                 .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
                 .ThenByDescending(item => item.EndDate ?? item.StartDate)
                 .ThenByDescending(item => item.CreatedDate)
@@ -2020,6 +2032,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
             edit.Clicked += async (_, _) => await EditExperimentItemAsync(item);
             buttons.Children.Add(edit);
+            buttons.Children.Add(CreateDuplicateExperimentButton(item));
             var delete = MakeButton("Delete", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
             delete.Clicked += async (_, _) =>
             {
@@ -2071,7 +2084,17 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
             stack.Children.Add(buttons);
 
-            _content.Children.Add(MakeCard(stack));
+            var card = MakeCard(stack);
+            _content.Children.Add(card);
+            if (_scrollToExperimentItemId == item.Id)
+            {
+                _scrollToExperimentItemId = null;
+                Dispatcher.Dispatch(async () =>
+                {
+                    await Task.Yield();
+                    await _contentScroll.ScrollToAsync(card, ScrollToPosition.Center, true);
+                });
+            }
         }
     }
 
@@ -2721,6 +2744,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         cancel.Clicked += (_, _) => Complete(false);
+        var duplicate = CreateDuplicateExperimentButton(item, () => Complete(false));
         var stepsLlmButtons = CreateStepsLlmButtons(
             title,
             steps,
@@ -2759,7 +2783,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
-            Children = { cancel, save }
+            Children = { duplicate, cancel, save }
         };
         popup = ViewportPopup.Show(
             this,
@@ -2770,6 +2794,99 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             maximumHeight: 760);
         bool saved = await completion.Task;
         if (saved) await RefreshAsync();
+    }
+
+    private Button CreateDuplicateExperimentButton(
+        ClipsExperimentItem item,
+        Action? beforeDuplicate = null)
+    {
+        var duplicate = MakeButton(
+            "Duplicate",
+            ThemeKey.NeutralButtonBackground,
+            ThemeKey.CardText1);
+        duplicate.HorizontalOptions = LayoutOptions.Start;
+        duplicate.Clicked += async (_, _) =>
+        {
+            beforeDuplicate?.Invoke();
+            await DuplicateExperimentItemAsync(item);
+        };
+        return duplicate;
+    }
+
+    private async Task DuplicateExperimentItemAsync(ClipsExperimentItem item)
+    {
+        var nameEntry = MakeEntry("New experiment name");
+        nameEntry.Text = $"{item.Title} (copy)";
+        var completion = new TaskCompletionSource<string?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+
+        void Complete(string? title)
+        {
+            popup?.Close();
+            completion.TrySetResult(title);
+        }
+
+        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
+        cancel.Clicked += (_, _) => Complete(null);
+        var create = MakeButton("Duplicate", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+        create.Clicked += async (_, _) =>
+        {
+            var title = (nameEntry.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                await DisplayAlert("Name Required", "Enter a name for the duplicated experiment.", "OK");
+                return;
+            }
+            Complete(title);
+        };
+        var form = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                CreateFieldLabel("New name"),
+                nameEntry
+            }
+        };
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, create }
+        };
+        var header = (new Label
+        {
+            Text = "Duplicate Experiment",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        popup = ViewportPopup.Show(
+            this,
+            form,
+            actions,
+            header,
+            maximumWidth: 560,
+            maximumHeight: 480);
+
+        var newTitle = await completion.Task;
+        if (newTitle == null) return;
+
+        _busy = true;
+        ClipsExperimentItem duplicated;
+        try
+        {
+            duplicated = await _service.DuplicateExperimentItemAsync(item, newTitle);
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        _expandedExperimentSections.Add("Not Yet Run");
+        _scrollToExperimentItemId = duplicated.Id;
+        await RefreshAsync();
     }
 
     private async Task EditExperimentDatesAsync(ClipsExperimentItem item)
@@ -2879,6 +2996,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         item.EndDate = endDate.Value.Date;
         item.IsQueued = false;
         item.IsRun = false;
+        item.IsExplicitlyNotYetRun = false;
         await _service.SaveExperimentItemAsync(item);
         await RefreshAsync();
     }
