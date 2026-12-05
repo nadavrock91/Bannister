@@ -383,6 +383,11 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptField TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptValue TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptNegate INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewCompactLayout INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewGroupField TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewGroupsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewDisplayFields TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewHiddenFields TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN JsonMappingsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ItemQueryName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickFilterField TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -451,6 +456,11 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptField = '' WHERE ReviewPromptField IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptValue = '' WHERE ReviewPromptValue IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptNegate = 0 WHERE ReviewPromptNegate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewCompactLayout = 0 WHERE ReviewCompactLayout IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewGroupField = '' WHERE ReviewGroupField IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewGroupsJson = '[]' WHERE ReviewGroupsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewDisplayFields = '' WHERE ReviewDisplayFields IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewHiddenFields = '' WHERE ReviewHiddenFields IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET JsonMappingsJson = '[]' WHERE JsonMappingsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ItemQueryName = '' WHERE ItemQueryName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterField = '' WHERE PickFilterField IS NULL");
@@ -1042,6 +1052,11 @@ public class DevWorkflowService
         NormalizeSeedText(left.ReviewTargetItemKeyField) == NormalizeSeedText(right.ReviewTargetItemKeyField) &&
         NormalizeSeedText(left.ReviewInitialItemsInput) == NormalizeSeedText(right.ReviewInitialItemsInput) &&
         NormalizeSeedText(left.ReviewInitialCollectOutput) == NormalizeSeedText(right.ReviewInitialCollectOutput) &&
+        (left.ReviewCompactLayout ?? false) == (right.ReviewCompactLayout ?? false) &&
+        NormalizeSeedText(left.ReviewGroupField) == NormalizeSeedText(right.ReviewGroupField) &&
+        NormalizeSeedText(left.ReviewGroupsJson) == NormalizeSeedText(right.ReviewGroupsJson) &&
+        NormalizeSeedText(left.ReviewDisplayFields) == NormalizeSeedText(right.ReviewDisplayFields) &&
+        NormalizeSeedText(left.ReviewHiddenFields) == NormalizeSeedText(right.ReviewHiddenFields) &&
         NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson) &&
         NormalizeSeedText(left.ItemQueryName) == NormalizeSeedText(right.ItemQueryName) &&
         NormalizeSeedText(left.ReadLimitField) == NormalizeSeedText(right.ReadLimitField) &&
@@ -1108,6 +1123,11 @@ public class DevWorkflowService
         target.ReviewTargetItemKeyField = source.ReviewTargetItemKeyField;
         target.ReviewInitialItemsInput = source.ReviewInitialItemsInput;
         target.ReviewInitialCollectOutput = source.ReviewInitialCollectOutput;
+        target.ReviewCompactLayout = source.ReviewCompactLayout;
+        target.ReviewGroupField = source.ReviewGroupField;
+        target.ReviewGroupsJson = source.ReviewGroupsJson;
+        target.ReviewDisplayFields = source.ReviewDisplayFields;
+        target.ReviewHiddenFields = source.ReviewHiddenFields;
         target.JsonMappingsJson = source.JsonMappingsJson;
         target.ItemQueryName = source.ItemQueryName;
         target.ReadLimitField = source.ReadLimitField;
@@ -1196,6 +1216,11 @@ public class DevWorkflowService
         ReviewTargetItemKeyField = source.ReviewTargetItemKeyField,
         ReviewInitialItemsInput = source.ReviewInitialItemsInput,
         ReviewInitialCollectOutput = source.ReviewInitialCollectOutput,
+        ReviewCompactLayout = source.ReviewCompactLayout,
+        ReviewGroupField = source.ReviewGroupField,
+        ReviewGroupsJson = source.ReviewGroupsJson,
+        ReviewDisplayFields = source.ReviewDisplayFields,
+        ReviewHiddenFields = source.ReviewHiddenFields,
         JsonMappingsJson = source.JsonMappingsJson,
         ItemQueryName = source.ItemQueryName,
         ReadLimitField = source.ReadLimitField,
@@ -1349,6 +1374,11 @@ public class DevWorkflowService
         ReviewTargetItemKeyField = NormalizeSeedText(source.ReviewTargetItemKeyField),
         ReviewInitialItemsInput = NormalizeSeedText(source.ReviewInitialItemsInput),
         ReviewInitialCollectOutput = NormalizeSeedText(source.ReviewInitialCollectOutput),
+        ReviewCompactLayout = source.ReviewCompactLayout ?? false,
+        ReviewGroupField = NormalizeSeedText(source.ReviewGroupField),
+        ReviewGroupsJson = NormalizeSeedText(source.ReviewGroupsJson),
+        ReviewDisplayFields = NormalizeSeedText(source.ReviewDisplayFields),
+        ReviewHiddenFields = NormalizeSeedText(source.ReviewHiddenFields),
         JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson),
         ItemQueryName = NormalizeSeedText(source.ItemQueryName),
         ReadLimitField = NormalizeSeedText(source.ReadLimitField),

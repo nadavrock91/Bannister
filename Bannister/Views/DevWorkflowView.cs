@@ -66,6 +66,7 @@ public class DevWorkflowView : ContentView
         public bool Reopened { get; set; }
         public string Choice { get; set; } = "";
         public HashSet<string> UsedReviewButtons { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<int, string> ReviewSelections { get; set; } = new();
     }
 
     private enum ConstraintAddMode
@@ -262,6 +263,13 @@ public class DevWorkflowView : ContentView
             {
                 state.AppliedMemoryActionKeys ??= new(StringComparer.Ordinal);
                 state.UsedReviewButtons ??= new(StringComparer.Ordinal);
+                state.ReviewSelections ??= new();
+                foreach (string used in state.UsedReviewButtons)
+                {
+                    int separator = used.IndexOf(':');
+                    if (separator > 0 && int.TryParse(used[..separator], out int sourceIndex))
+                        state.ReviewSelections.TryAdd(sourceIndex, used[(separator + 1)..]);
+                }
             }
             _outputs = JsonSerializer.Deserialize<Dictionary<string,string>>(_run.OutputsJson)!;
             _completionActions = JsonSerializer.Deserialize<List<DevWorkflowCompletionAction>>(
@@ -2270,6 +2278,8 @@ public class DevWorkflowView : ContentView
             return stack;
         }
         var buttons = ReadReviewButtons(step.ReviewButtonsJson);
+        if (step.ReviewCompactLayout == true)
+            return BuildCompactReviewListControls(step, state, items, buttons);
         foreach (var item in items)
         {
             var itemStack = new VerticalStackLayout { Spacing = 4 };
@@ -2356,16 +2366,276 @@ public class DevWorkflowView : ContentView
         return stack;
     }
 
+    private View BuildCompactReviewListControls(
+        DevWorkflowStep step,
+        StepChecklistState state,
+        IReadOnlyList<DevWorkflowListItem> items,
+        IReadOnlyList<DevWorkflowReviewButton> buttons)
+    {
+        var root = new VerticalStackLayout { Spacing = 8 };
+        var groups = BuildReviewGroups(step, items);
+        var summaryParts = new List<string>();
+        foreach (var group in groups)
+        {
+            var selections = group.Items
+                .Select(item => ReviewSelection(state, item.SourceIndex))
+                .Where(value => value.Length > 0)
+                .GroupBy(value => value, StringComparer.OrdinalIgnoreCase)
+                .Select(values => $"{values.Count()} {values.Key.ToLowerInvariant()}")
+                .ToList();
+            summaryParts.Add(selections.Count == 0
+                ? $"{group.Label}: {group.Items.Count}"
+                : $"{group.Label}: {group.Items.Count} ({string.Join(", ", selections)})");
+        }
+        root.Children.Add((new Label
+        {
+            Text = string.Join(" · ", summaryParts),
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+
+        if (!state.Done)
+        {
+            var topActions = new FlexLayout
+            {
+                Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                JustifyContent = Microsoft.Maui.Layouts.FlexJustify.Start,
+                AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center
+            };
+            foreach (var definition in buttons.Where(button => button.AlsoApplyToAll))
+            {
+                string field = string.IsNullOrWhiteSpace(definition.ApplyAllField)
+                    ? definition.Field : definition.ApplyAllField;
+                string value = string.IsNullOrWhiteSpace(definition.ApplyAllField)
+                    ? definition.Value : definition.ApplyAllValue;
+                bool negate = string.IsNullOrWhiteSpace(definition.ApplyAllField)
+                    ? definition.Negate : definition.ApplyAllNegate;
+                var remaining = items.Where(item =>
+                    ReviewMatches(item, field, value, negate) &&
+                    !string.Equals(ReviewSelection(state, item.SourceIndex), definition.Label,
+                        StringComparison.Ordinal)).ToList();
+                if (remaining.Count == 0) continue;
+                var applyAll = Small(
+                    string.IsNullOrWhiteSpace(definition.ApplyAllLabel)
+                        ? definition.Label + " all" : definition.ApplyAllLabel,
+                    ThemeKey.SecondaryButtonBackground);
+                applyAll.Clicked += async (_, _) => await GuardRunAsync(() =>
+                    ApplyReviewButtonToAllAsync(step, remaining, definition));
+                topActions.Children.Add(applyAll);
+            }
+            if (!string.IsNullOrWhiteSpace(step.ReviewPromptTemplate))
+            {
+                var matching = items.Where(item => ReviewMatches(item,
+                    step.ReviewPromptField, step.ReviewPromptValue,
+                    step.ReviewPromptNegate == true)).ToList();
+                if (matching.Count > 0)
+                {
+                    var copyPrompt = Small(
+                        string.IsNullOrWhiteSpace(step.ReviewPromptLabel)
+                            ? "Copy prompt for these items" : step.ReviewPromptLabel,
+                        ThemeKey.SecondaryButtonBackground);
+                    copyPrompt.Clicked += async (_, _) => await GuardRunAsync(() =>
+                        CopyReviewPromptAsync(step, matching));
+                    topActions.Children.Add(copyPrompt);
+                }
+            }
+            var finish = Small("Finish review", ThemeKey.SuccessButtonBackground);
+            finish.Clicked += async (_, _) => await GuardRunAsync(() => FinishReviewAsync(step, items));
+            topActions.Children.Add(finish);
+            root.Children.Add(topActions);
+        }
+
+        var groupStack = new VerticalStackLayout { Spacing = 8 };
+        for (int groupIndex = 0; groupIndex < groups.Count; groupIndex++)
+        {
+            var group = groups[groupIndex];
+            var rows = new VerticalStackLayout { Spacing = 2 };
+            foreach (var item in group.Items)
+                rows.Children.Add(BuildCompactReviewRow(step, state, item, buttons));
+            bool collapsed = group.StartCollapsed && groupIndex > 0;
+            rows.IsVisible = !collapsed;
+            var toggle = Small(
+                collapsed ? $"Show {group.Label} ({group.Items.Count})" : $"Hide {group.Label} ({group.Items.Count})",
+                ThemeKey.SecondaryButtonBackground);
+            toggle.Clicked += (_, _) =>
+            {
+                rows.IsVisible = !rows.IsVisible;
+                toggle.Text = rows.IsVisible
+                    ? $"Hide {group.Label} ({group.Items.Count})"
+                    : $"Show {group.Label} ({group.Items.Count})";
+            };
+            groupStack.Children.Add(toggle);
+            groupStack.Children.Add(rows);
+        }
+        root.Children.Add(new ScrollView
+        {
+            Content = groupStack,
+            MaximumHeightRequest = 620,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Always
+        });
+        return root;
+    }
+
+    private View BuildCompactReviewRow(
+        DevWorkflowStep step,
+        StepChecklistState state,
+        DevWorkflowListItem item,
+        IReadOnlyList<DevWorkflowReviewButton> buttons)
+    {
+        var title = (new Label
+        {
+            Text = item.Title,
+            FontAttributes = FontAttributes.Bold,
+            FontSize = 12,
+            MaxLines = 1,
+            LineBreakMode = LineBreakMode.TailTruncation
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
+        ToolTipProperties.SetText(title, item.Title);
+        var expandTitle = new TapGestureRecognizer();
+        expandTitle.Tapped += (_, _) =>
+        {
+            bool expanded = title.MaxLines == 0;
+            title.MaxLines = expanded ? 1 : 0;
+            title.LineBreakMode = expanded ? LineBreakMode.TailTruncation : LineBreakMode.WordWrap;
+        };
+        title.GestureRecognizers.Add(expandTitle);
+
+        var hidden = ParseReviewFieldList(step.ReviewHiddenFields);
+        var display = ParseReviewFieldList(step.ReviewDisplayFields);
+        IEnumerable<KeyValuePair<string, DevWorkflowListValue>> fields = item.Fields;
+        if (display.Count > 0)
+            fields = display.Select(name => item.Fields.FirstOrDefault(field =>
+                    string.Equals(field.Key, name, StringComparison.OrdinalIgnoreCase)))
+                .Where(field => !string.IsNullOrWhiteSpace(field.Key));
+        var detailValues = fields
+            .Where(field => !hidden.Contains(field.Key))
+            .Select(field => field.Value.Items == null
+                ? field.Value.Text ?? "" : string.Join(", ", field.Value.Items))
+            .Where(value => value.Length > 0)
+            .ToList();
+        var left = new VerticalStackLayout { Spacing = 1 };
+        left.Children.Add(title);
+        if (detailValues.Count > 0)
+            left.Children.Add((new Label
+            {
+                Text = string.Join(" · ", detailValues),
+                FontSize = 10,
+                MaxLines = 1,
+                LineBreakMode = LineBreakMode.TailTruncation
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+        string selected = ReviewSelection(state, item.SourceIndex);
+        if (selected.Length > 0)
+        {
+            bool negative = selected.Contains("reject", StringComparison.OrdinalIgnoreCase) ||
+                            selected.Contains("skip", StringComparison.OrdinalIgnoreCase) ||
+                            selected.Contains("not ", StringComparison.OrdinalIgnoreCase);
+            left.Children.Add((new Label
+            {
+                Text = (negative ? "✗ " : "✓ ") + selected,
+                FontSize = 10
+            }).ThemeColor(Label.TextColorProperty,
+                negative ? ThemeKey.WarningText : ThemeKey.SuccessText,
+                ThemeKey.CardText2));
+        }
+
+        var actions = new HorizontalStackLayout { Spacing = 3, VerticalOptions = LayoutOptions.Center };
+        if (!state.Done)
+            foreach (var definition in buttons.Where(button => ReviewMatches(
+                         item, button.Field, button.Value, button.Negate)))
+            {
+                var action = Small(definition.Label, ThemeKey.SecondaryButtonBackground);
+                action.IsEnabled = !string.Equals(selected, definition.Label, StringComparison.Ordinal);
+                string useKey = item.SourceIndex + ":" + definition.Label;
+                action.Clicked += async (_, _) => await GuardRunAsync(() =>
+                    ApplyReviewButtonAsync(step, item, definition, useKey));
+                actions.Children.Add(action);
+            }
+        var row = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 6,
+            Padding = new Thickness(4, 3)
+        };
+        row.Add(left, 0, 0);
+        row.Add(actions, 1, 0);
+        return row;
+    }
+
+    private static HashSet<string> ParseReviewFieldList(string? value) =>
+        (value ?? "").ReplaceLineEndings("\n")
+        .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static List<(string Label, bool StartCollapsed, List<DevWorkflowListItem> Items)>
+        BuildReviewGroups(DevWorkflowStep step, IReadOnlyList<DevWorkflowListItem> items)
+    {
+        if (string.IsNullOrWhiteSpace(step.ReviewGroupField))
+            return [("Items", false, items.ToList())];
+        List<DevWorkflowReviewGroup> configured;
+        try
+        {
+            configured = JsonSerializer.Deserialize<List<DevWorkflowReviewGroup>>(
+                step.ReviewGroupsJson ?? "[]") ?? [];
+        }
+        catch (JsonException) { configured = []; }
+        string Value(DevWorkflowListItem item) => ReviewField(item, step.ReviewGroupField);
+        var result = new List<(string, bool, List<DevWorkflowListItem>)>();
+        var included = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in configured)
+        {
+            var matching = items.Where(item => string.Equals(
+                Value(item), definition.Value, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matching.Count == 0) continue;
+            included.Add(definition.Value);
+            result.Add((string.IsNullOrWhiteSpace(definition.Label) ? definition.Value : definition.Label,
+                definition.StartCollapsed, matching));
+        }
+        foreach (var value in items.Select(Value).Where(value => !included.Contains(value))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            included.Add(value);
+            result.Add((string.IsNullOrWhiteSpace(value) ? "Other" : value, false,
+                items.Where(item => string.Equals(Value(item), value,
+                    StringComparison.OrdinalIgnoreCase)).ToList()));
+        }
+        return result;
+    }
+
     private static bool ReviewItemHandled(StepChecklistState state, int sourceIndex) =>
+        state.ReviewSelections.ContainsKey(sourceIndex) ||
         state.UsedReviewButtons.Any(key => key.StartsWith(
             sourceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":",
             StringComparison.Ordinal));
+
+    private static string ReviewSelection(StepChecklistState state, int sourceIndex)
+    {
+        if (state.ReviewSelections.TryGetValue(sourceIndex, out string? selection)) return selection;
+        string prefix = sourceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
+        string? legacy = state.UsedReviewButtons.FirstOrDefault(key => key.StartsWith(prefix, StringComparison.Ordinal));
+        return legacy == null ? "" : legacy[prefix.Length..];
+    }
+
+    private static bool SetReviewSelection(StepChecklistState state, int sourceIndex, string label)
+    {
+        if (string.Equals(ReviewSelection(state, sourceIndex), label, StringComparison.Ordinal)) return false;
+        string prefix = sourceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
+        state.UsedReviewButtons.RemoveWhere(key => key.StartsWith(prefix, StringComparison.Ordinal));
+        state.UsedReviewButtons.Add(prefix + label);
+        state.ReviewSelections[sourceIndex] = label;
+        return true;
+    }
 
     private async Task ApplyReviewButtonAsync(DevWorkflowStep step, DevWorkflowListItem item,
         DevWorkflowReviewButton button, string useKey)
     {
         var state = StateFor(step);
-        if (!state.UsedReviewButtons.Add(useKey)) return;
+        if (!SetReviewSelection(state, item.SourceIndex, button.Label)) return;
         bool runOutputAction = ApplyReviewRunOutputAction(step, item, button.Action);
         var expanded = IsNoOpAction(button.Action) || runOutputAction
             ? []
@@ -2467,7 +2737,7 @@ public class DevWorkflowView : ContentView
         foreach (var item in items)
         {
             string useKey = item.SourceIndex + ":" + button.Label;
-            if (!state.UsedReviewButtons.Add(useKey)) continue;
+            if (!SetReviewSelection(state, item.SourceIndex, button.Label)) continue;
             bool runOutputAction = ApplyReviewRunOutputAction(step, item, button.Action);
             if (!IsNoOpAction(button.Action) && !runOutputAction)
                 expanded.AddRange(await ExpandMemoryActionsAsync(
@@ -3222,6 +3492,7 @@ public class DevWorkflowView : ContentView
         state.Output = "";
         state.Choice = "";
         state.UsedReviewButtons.Clear();
+        state.ReviewSelections.Clear();
         _checkResultsByStep.Remove(target.Id);
         _confirmRunsByStep.Remove(target.Id);
         _missingVariablesByStep.Remove(target.Id);

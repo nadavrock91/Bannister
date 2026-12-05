@@ -76,11 +76,23 @@ public class DevWorkflowStep
     public string ReviewTargetItemKeyField { get; set; } = "";
     public string ReviewInitialItemsInput { get; set; } = "";
     public string ReviewInitialCollectOutput { get; set; } = "";
+    public bool? ReviewCompactLayout { get; set; } = false;
+    public string ReviewGroupField { get; set; } = "";
+    public string ReviewGroupsJson { get; set; } = "[]";
+    public string ReviewDisplayFields { get; set; } = "";
+    public string ReviewHiddenFields { get; set; } = "";
     public string JsonMappingsJson { get; set; } = "[]";
     public string ItemQueryName { get; set; } = "";
     public string ReadLimitField { get; set; } = "";
     public string ReadLimitValue { get; set; } = "";
     public int? ReadLimitCount { get; set; } = 0;
+}
+
+public sealed class DevWorkflowReviewGroup
+{
+    public string Value { get; set; } = "";
+    public string Label { get; set; } = "";
+    public bool StartCollapsed { get; set; }
 }
 
 public sealed class DevWorkflowPasteSection

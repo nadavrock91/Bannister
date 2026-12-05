@@ -389,6 +389,29 @@ public class DevWorkflowEditorView : ContentView
             "Pre-collect items from output (optional)", current?.ReviewInitialItemsInput);
         var reviewInitialCollectOutput = Field(
             "Pre-collect into output", current?.ReviewInitialCollectOutput);
+        var reviewCompactLayout = new CheckBox { IsChecked = current?.ReviewCompactLayout == true };
+        var reviewCompactLayoutRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                reviewCompactLayout,
+                (new Label { Text = "Use compact review rows", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
+        };
+        var reviewGroupField = Field("Sort/group by field (optional)", current?.ReviewGroupField);
+        var reviewGroups = new Editor
+        {
+            Placeholder = "Ordered groups JSON (value, label, startCollapsed)",
+            Text = current?.ReviewGroupsJson ?? "[]",
+            MinimumHeightRequest = 80,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        };
+        var reviewDisplayFields = Field(
+            "Compact display fields (comma or line separated)", current?.ReviewDisplayFields);
+        var reviewHiddenFields = Field(
+            "Hidden fields (comma or line separated)", current?.ReviewHiddenFields);
         var reviewPromptNegateRow = new HorizontalStackLayout
         {
             Spacing = 6,
@@ -528,7 +551,10 @@ public class DevWorkflowEditorView : ContentView
                 reviewPromptTemplate.IsVisible = reviewPromptField.IsVisible =
                 reviewPromptValue.IsVisible = reviewPromptNegateRow.IsVisible =
                 reviewTargetItemKey.IsVisible = reviewInitialItemsInput.IsVisible =
-                reviewInitialCollectOutput.IsVisible = selected == "Review list";
+                reviewInitialCollectOutput.IsVisible = reviewCompactLayoutRow.IsVisible =
+                reviewGroupField.IsVisible = reviewGroups.IsVisible =
+                reviewDisplayFields.IsVisible = reviewHiddenFields.IsVisible =
+                selected == "Review list";
             jsonMappings.IsVisible = selected == "Paste JSON";
             itemQuery.IsVisible = readLimitField.IsVisible = readLimitValue.IsVisible =
                 readLimitCount.IsVisible = selected == "Read items";
@@ -576,6 +602,8 @@ public class DevWorkflowEditorView : ContentView
                         (reviewRules.Text ?? "[]").ReplaceLineEndings("\n")) ?? [];
                     _ = System.Text.Json.JsonSerializer.Deserialize<List<DevWorkflowReviewButton>>(
                         (reviewButtons.Text ?? "[]").ReplaceLineEndings("\n")) ?? [];
+                    _ = System.Text.Json.JsonSerializer.Deserialize<List<DevWorkflowReviewGroup>>(
+                        (reviewGroups.Text ?? "[]").ReplaceLineEndings("\n")) ?? [];
                 }
                 catch (System.Text.Json.JsonException) { return; }
             }
@@ -725,6 +753,14 @@ public class DevWorkflowEditorView : ContentView
                 ? Value(reviewInitialItemsInput) ?? "" : "";
             item.ReviewInitialCollectOutput = selected == "Review list"
                 ? Value(reviewInitialCollectOutput) ?? "" : "";
+            item.ReviewCompactLayout = selected == "Review list" && reviewCompactLayout.IsChecked;
+            item.ReviewGroupField = selected == "Review list" ? Value(reviewGroupField) ?? "" : "";
+            item.ReviewGroupsJson = selected == "Review list"
+                ? (reviewGroups.Text ?? "[]").ReplaceLineEndings("\n").Trim() : "[]";
+            item.ReviewDisplayFields = selected == "Review list"
+                ? Value(reviewDisplayFields) ?? "" : "";
+            item.ReviewHiddenFields = selected == "Review list"
+                ? Value(reviewHiddenFields) ?? "" : "";
             item.JsonMappingsJson = selected == "Paste JSON"
                 ? (jsonMappings.Text ?? "[]").ReplaceLineEndings("\n").Trim() : "[]";
             item.ItemQueryName = selected == "Read items" ? Value(itemQuery) ?? "" : "";
@@ -763,6 +799,8 @@ public class DevWorkflowEditorView : ContentView
                 choicePrompt, choices, reviewRules, reviewButtons, reviewPromptLabel,
                 reviewPromptTemplate, reviewPromptField, reviewPromptValue, reviewPromptNegateRow,
                 reviewTargetItemKey, reviewInitialItemsInput, reviewInitialCollectOutput,
+                reviewCompactLayoutRow, reviewGroupField, reviewGroups,
+                reviewDisplayFields, reviewHiddenFields,
                 jsonMappings, itemQuery, readLimitField, readLimitValue, readLimitCount,
                 pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
@@ -1081,6 +1119,11 @@ public class DevWorkflowEditorView : ContentView
         ReviewTargetItemKeyField = x.ReviewTargetItemKeyField,
         ReviewInitialItemsInput = x.ReviewInitialItemsInput,
         ReviewInitialCollectOutput = x.ReviewInitialCollectOutput,
+        ReviewCompactLayout = x.ReviewCompactLayout,
+        ReviewGroupField = x.ReviewGroupField,
+        ReviewGroupsJson = x.ReviewGroupsJson,
+        ReviewDisplayFields = x.ReviewDisplayFields,
+        ReviewHiddenFields = x.ReviewHiddenFields,
         JsonMappingsJson = x.JsonMappingsJson,
         ItemQueryName = x.ItemQueryName,
         ReadLimitField = x.ReadLimitField,

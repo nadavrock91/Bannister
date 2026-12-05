@@ -526,6 +526,35 @@ public static class DevWorkflowDefaults
     {project.constraints}
     """;
 
+    private static readonly DevWorkflowStepSeed WriteTaskBriefsReviewStepV1 =
+        new("review-briefs", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Review list",
+            Title = "Review briefs",
+            InputName = "briefs",
+            ReviewTargetItemKeyField = "id",
+            ReviewButtonsJson = """
+            [{"Label":"Save","AlsoApplyToAll":true,"ApplyAllLabel":"Save all","Action":{"Operation":"set item field","ItemFieldName":"brief","ValueTemplate":"{item.brief}"}},{"Label":"Skip","Action":{"Operation":"none"}}]
+            """
+        });
+
+    private static readonly DevWorkflowStepSeed WriteTaskBriefsReviewStepV2 =
+        new("review-briefs-compact-v2", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Review list",
+            Title = "Review briefs",
+            InputName = "briefs",
+            ReviewTargetItemKeyField = "id",
+            ReviewButtonsJson = """
+            [{"Label":"Save","AlsoApplyToAll":true,"ApplyAllLabel":"Save all","Action":{"Operation":"set item field","ItemFieldName":"brief","ValueTemplate":"{item.brief}"}},{"Label":"Skip","Action":{"Operation":"none"}}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewDisplayFields = "brief",
+            ReviewHiddenFields = "id"
+        });
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> WriteTaskBriefsSteps =
     [
         new("read-bundle-pool", new DevWorkflowStep
@@ -562,17 +591,7 @@ public static class DevWorkflowDefaults
             Title = "Paste briefs",
             OutputName = "briefs"
         }),
-        new("review-briefs", new DevWorkflowStep
-        {
-            SortOrder = 4,
-            StepType = "Review list",
-            Title = "Review briefs",
-            InputName = "briefs",
-            ReviewTargetItemKeyField = "id",
-            ReviewButtonsJson = """
-            [{"Label":"Save","AlsoApplyToAll":true,"ApplyAllLabel":"Save all","Action":{"Operation":"set item field","ItemFieldName":"brief","ValueTemplate":"{item.brief}"}},{"Label":"Skip","Action":{"Operation":"none"}}]
-            """
-        })
+        WriteTaskBriefsReviewStepV2
     ];
 
     private const string BundleNextTaskFitPrompt = """
@@ -857,6 +876,28 @@ public static class DevWorkflowDefaults
             """
         });
 
+    private static readonly DevWorkflowStepSeed BundleTasksReviewStepV4 =
+        new("review-suggestions-compact-v4", new DevWorkflowStep
+        {
+            SortOrder = 5,
+            StepType = "Review list",
+            Title = "Select from recommendations",
+            InputName = "suggestions",
+            ReviewTargetItemKeyField = "id",
+            ReviewInitialItemsInput = "chosen",
+            ReviewInitialCollectOutput = "bundle",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","AlsoApplyToAll":true,"ApplyAllLabel":"Accept all suggested","ApplyAllField":"decision","ApplyAllValue":"Bundle","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Action":{"Operation":"remove from output","StateKey":"bundle"}}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewGroupField = "decision",
+            ReviewGroupsJson = """
+            [{"Value":"Bundle","Label":"Bundle","StartCollapsed":false},{"Value":"Skip","Label":"Skip","StartCollapsed":true}]
+            """,
+            ReviewDisplayFields = "decision\nreason",
+            ReviewHiddenFields = "id"
+        });
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV4 =
     [
         BundleNextTaskStepsV2[0],
@@ -864,7 +905,7 @@ public static class DevWorkflowDefaults
         BundleTasksChooseStepV3,
         BundleTasksFitPromptStepV4,
         BundleTasksPasteSuggestionsStepV3,
-        BundleTasksReviewStepV3,
+        BundleTasksReviewStepV4,
         BundleNextTaskStepsV2[6],
         BundleNextTaskStepsV2[7],
         BundleNextTaskStepsV2[8],
@@ -918,11 +959,26 @@ public static class DevWorkflowDefaults
                     BundleNextTaskStepsV2[5].Step,
                     BundleTasksReviewStepV3,
                     "Bundle tasks: recommendations now start with the chosen tasks already collected.",
+                    "Bundle tasks: customized recommendation review was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "review-suggestions-v3",
+                    BundleTasksReviewStepV3.Step,
+                    BundleTasksReviewStepV4,
+                    "Bundle tasks: recommendation review now uses compact grouped rows.",
                     "Bundle tasks: customized recommendation review was left unchanged.")
             ],
             PreviousWorkflowNames: ["Bundle next task"])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
-            "write-task-briefs-flow", "Write task briefs", [], WriteTaskBriefsSteps)),
+            "write-task-briefs-flow", "Write task briefs", [], WriteTaskBriefsSteps,
+            Replacements:
+            [
+                new DevWorkflowSeedReplacement(
+                    "review-briefs",
+                    WriteTaskBriefsReviewStepV1.Step,
+                    WriteTaskBriefsReviewStepV2,
+                    "Write task briefs: review now uses compact rows.",
+                    "Write task briefs: customized review was left unchanged.")
+            ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-builder-flow", "Website builder flow",
             WebsiteWorkflowVariables,
@@ -977,7 +1033,8 @@ public static class DevWorkflowDefaults
                     WebsiteMemoryBatchPickStep,
                     "Website builder flow: random batch now uses the project backlog and blocked list.",
                     "Website builder flow: customized random batch pick was left unchanged."),
-                CommitHistoryReplacement("Website builder flow")
+                CommitHistoryReplacement("Website builder flow"),
+                WebsiteVerificationReviewReplacement("Website builder flow", 13)
             ],
             CompletionActions: WebsiteBuilderCompletionActions,
             Removals:
@@ -1026,7 +1083,8 @@ public static class DevWorkflowDefaults
                     WebsiteAddMissingFeatureStepsV3[4],
                     "Website add missing feature: progress QA is now remembered between runs.",
                     "Website add missing feature: customized progress QA step was left unchanged."),
-                CommitHistoryReplacement("Website add missing feature")
+                CommitHistoryReplacement("Website add missing feature"),
+                WebsiteVerificationReviewReplacement("Website add missing feature", 14)
             ],
             CompletionActions: WebsiteMissingFeatureCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
@@ -1035,6 +1093,7 @@ public static class DevWorkflowDefaults
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-next-task-flow", "Website next task",
             WebsiteWorkflowVariables, WebsiteNextTaskSteps,
+            Replacements: [WebsiteVerificationReviewReplacement("Website next task", 10)],
             CompletionActions: WebsiteSingleTaskCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-stuck-analysis-flow", "Website stuck analysis",
@@ -1147,6 +1206,66 @@ public static class DevWorkflowDefaults
         CreateExplainedDeploymentConfirmationStep(firstSortOrder + 3)
     ];
 
+    private static DevWorkflowStepSeed CreateWebsiteVerificationReviewStepV1(int sortOrder) =>
+        new("review-verification-v1", new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Review list",
+            Title = "Review verification",
+            InputName = "verification",
+            ReviewRulesJson = """
+            [{"Field":"status","Value":"Done","Negate":false,"Action":{"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{item.title}","DisplayLabel":"QA report"}}]
+            """,
+            ReviewButtonsJson = """
+            [{"Label":"Block","Field":"status","Value":"Done","Negate":true,"Action":{"Operation":"append list","StateKey":"blocked_items","StateKind":"list","ValueTemplate":"{item}","DisplayLabel":"Blocked items"}}]
+            """,
+            ReviewPromptLabel = "Copy block-or-keep prompt",
+            ReviewPromptField = "status",
+            ReviewPromptValue = "Done",
+            ReviewPromptNegate = true,
+            ReviewPromptTemplate = WebsiteBlockOrKeepPrompt,
+            CompletionActionsJson = """
+            [{"Operation":"append log","StateKey":"batch_history","StateKind":"log","ValueTemplate":"{output.arc_title}: {count.Done} done / {count.Partial} partial / {count.Not done} not done\n\n{items}","DisplayLabel":"Batch history"}]
+            """
+        });
+
+    private static DevWorkflowStepSeed CreateWebsiteVerificationReviewStepV2(int sortOrder) =>
+        new("review-verification-compact-v2", new DevWorkflowStep
+        {
+            SortOrder = sortOrder,
+            StepType = "Review list",
+            Title = "Review verification",
+            InputName = "verification",
+            ReviewRulesJson = """
+            [{"Field":"status","Value":"Done","Negate":false,"Action":{"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{item.title}","DisplayLabel":"QA report"}}]
+            """,
+            ReviewButtonsJson = """
+            [{"Label":"Block","Field":"status","Value":"Done","Negate":true,"Action":{"Operation":"append list","StateKey":"blocked_items","StateKind":"list","ValueTemplate":"{item}","DisplayLabel":"Blocked items"}}]
+            """,
+            ReviewPromptLabel = "Copy block-or-keep prompt",
+            ReviewPromptField = "status",
+            ReviewPromptValue = "Done",
+            ReviewPromptNegate = true,
+            ReviewPromptTemplate = WebsiteBlockOrKeepPrompt,
+            CompletionActionsJson = """
+            [{"Operation":"append log","StateKey":"batch_history","StateKind":"log","ValueTemplate":"{output.arc_title}: {count.Done} done / {count.Partial} partial / {count.Not done} not done\n\n{items}","DisplayLabel":"Batch history"}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewGroupField = "status",
+            ReviewGroupsJson = """
+            [{"Value":"Done","Label":"Done","StartCollapsed":false},{"Value":"Partial","Label":"Partial","StartCollapsed":true},{"Value":"Not done","Label":"Not done","StartCollapsed":true}]
+            """,
+            ReviewHiddenFields = "id"
+        });
+
+    private static DevWorkflowSeedReplacement WebsiteVerificationReviewReplacement(
+        string workflowName, int sortOrder) => new(
+        "review-verification-v1",
+        CreateWebsiteVerificationReviewStepV1(sortOrder).Step,
+        CreateWebsiteVerificationReviewStepV2(sortOrder),
+        $"{workflowName}: verification review now uses compact grouped rows.",
+        $"{workflowName}: customized verification review was left unchanged.");
+
     private static IReadOnlyList<DevWorkflowStepSeed> CreateWebsiteVerificationSteps(
         int firstSortOrder, string pickedItemsTemplate) =>
     [
@@ -1167,27 +1286,7 @@ public static class DevWorkflowDefaults
             Title = "Paste verification",
             OutputName = "verification"
         }),
-        new("review-verification-v1", new DevWorkflowStep
-        {
-            SortOrder = firstSortOrder + 2,
-            StepType = "Review list",
-            Title = "Review verification",
-            InputName = "verification",
-            ReviewRulesJson = """
-            [{"Field":"status","Value":"Done","Negate":false,"Action":{"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{item.title}","DisplayLabel":"QA report"}}]
-            """,
-            ReviewButtonsJson = """
-            [{"Label":"Block","Field":"status","Value":"Done","Negate":true,"Action":{"Operation":"append list","StateKey":"blocked_items","StateKind":"list","ValueTemplate":"{item}","DisplayLabel":"Blocked items"}}]
-            """,
-            ReviewPromptLabel = "Copy block-or-keep prompt",
-            ReviewPromptField = "status",
-            ReviewPromptValue = "Done",
-            ReviewPromptNegate = true,
-            ReviewPromptTemplate = WebsiteBlockOrKeepPrompt,
-            CompletionActionsJson = """
-            [{"Operation":"append log","StateKey":"batch_history","StateKind":"log","ValueTemplate":"{output.arc_title}: {count.Done} done / {count.Partial} partial / {count.Not done} not done\n\n{items}","DisplayLabel":"Batch history"}]
-            """
-        })
+        CreateWebsiteVerificationReviewStepV2(firstSortOrder + 2)
     ];
 
     private static IReadOnlyList<DevWorkflowCompletionActionSeed>
