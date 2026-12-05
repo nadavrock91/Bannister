@@ -623,6 +623,29 @@ public static class DevWorkflowDefaults
     {project.constraints}
     """;
 
+    private static readonly DevWorkflowStepSeed BundleNextTaskReadPoolStepV1 =
+        new("read-bundle-pool", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Read items",
+            Title = "Read task pool",
+            ItemQueryName = "bundle-pool",
+            OutputName = "pool"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleNextTaskReadPoolStepV2 =
+        new("read-bundle-pool-limit-candidates-v2", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Read items",
+            Title = "Read task pool",
+            ItemQueryName = "bundle-pool",
+            OutputName = "pool",
+            ReadLimitField = "role",
+            ReadLimitValue = "candidate",
+            ReadLimitCount = 10
+        });
+
     private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleNextTaskSteps =
     [
         new("check-git-optional", new DevWorkflowStep
@@ -633,14 +656,7 @@ public static class DevWorkflowDefaults
             CheckKind = "GitUpToDate",
             Text = "Check that the project folder is up to date before planning the bundled run."
         }),
-        new("read-bundle-pool", new DevWorkflowStep
-        {
-            SortOrder = 1,
-            StepType = "Read items",
-            Title = "Read task pool",
-            ItemQueryName = "bundle-pool",
-            OutputName = "pool"
-        }),
+        BundleNextTaskReadPoolStepV2,
         new("pick-next-task", new DevWorkflowStep
         {
             SortOrder = 2,
@@ -717,7 +733,16 @@ public static class DevWorkflowDefaults
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
-            "bundle-next-task-flow", "Bundle next task", [], BundleNextTaskSteps)),
+            "bundle-next-task-flow", "Bundle next task", [], BundleNextTaskSteps,
+            Replacements:
+            [
+                new DevWorkflowSeedReplacement(
+                    "read-bundle-pool",
+                    BundleNextTaskReadPoolStepV1.Step,
+                    BundleNextTaskReadPoolStepV2,
+                    "Bundle next task: candidate pool is now limited to 10 items.",
+                    "Bundle next task: customized Read task pool was left unchanged.")
+            ])),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "write-task-briefs-flow", "Write task briefs", [], WriteTaskBriefsSteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(

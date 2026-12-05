@@ -386,6 +386,9 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickFilterMode TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewTargetItemKeyField TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN WrapTemplateOnly INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReadLimitField TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReadLimitValue TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReadLimitCount INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemActionName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemListTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -444,6 +447,9 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterMode = '' WHERE PickFilterMode IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewTargetItemKeyField = '' WHERE ReviewTargetItemKeyField IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET WrapTemplateOnly = 0 WHERE WrapTemplateOnly IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReadLimitField = '' WHERE ReadLimitField IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReadLimitValue = '' WHERE ReadLimitValue IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReadLimitCount = 0 WHERE ReadLimitCount IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldName = '' WHERE ItemFieldName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemActionName = '' WHERE ItemActionName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemListTemplate = '' WHERE ItemListTemplate IS NULL");
@@ -1001,7 +1007,10 @@ public class DevWorkflowService
         (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false) &&
         NormalizeSeedText(left.ReviewTargetItemKeyField) == NormalizeSeedText(right.ReviewTargetItemKeyField) &&
         NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson) &&
-        NormalizeSeedText(left.ItemQueryName) == NormalizeSeedText(right.ItemQueryName);
+        NormalizeSeedText(left.ItemQueryName) == NormalizeSeedText(right.ItemQueryName) &&
+        NormalizeSeedText(left.ReadLimitField) == NormalizeSeedText(right.ReadLimitField) &&
+        NormalizeSeedText(left.ReadLimitValue) == NormalizeSeedText(right.ReadLimitValue) &&
+        (left.ReadLimitCount ?? 0) == (right.ReadLimitCount ?? 0);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -1058,6 +1067,9 @@ public class DevWorkflowService
         target.ReviewTargetItemKeyField = source.ReviewTargetItemKeyField;
         target.JsonMappingsJson = source.JsonMappingsJson;
         target.ItemQueryName = source.ItemQueryName;
+        target.ReadLimitField = source.ReadLimitField;
+        target.ReadLimitValue = source.ReadLimitValue;
+        target.ReadLimitCount = source.ReadLimitCount;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -1135,7 +1147,10 @@ public class DevWorkflowService
         ReviewPromptNegate = source.ReviewPromptNegate,
         ReviewTargetItemKeyField = source.ReviewTargetItemKeyField,
         JsonMappingsJson = source.JsonMappingsJson,
-        ItemQueryName = source.ItemQueryName
+        ItemQueryName = source.ItemQueryName,
+        ReadLimitField = source.ReadLimitField,
+        ReadLimitValue = source.ReadLimitValue,
+        ReadLimitCount = source.ReadLimitCount
     };
 
     private static DevWorkflowCompletionAction CloneCompletionAction(
@@ -1278,7 +1293,10 @@ public class DevWorkflowService
         ReviewPromptNegate = source.ReviewPromptNegate ?? false,
         ReviewTargetItemKeyField = NormalizeSeedText(source.ReviewTargetItemKeyField),
         JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson),
-        ItemQueryName = NormalizeSeedText(source.ItemQueryName)
+        ItemQueryName = NormalizeSeedText(source.ItemQueryName),
+        ReadLimitField = NormalizeSeedText(source.ReadLimitField),
+        ReadLimitValue = NormalizeSeedText(source.ReadLimitValue),
+        ReadLimitCount = Math.Max(0, source.ReadLimitCount ?? 0)
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -1613,6 +1631,45 @@ public class DevWorkflowService
         return JsonSerializer.Serialize(items.Select((item, index) => new DevWorkflowListItem(
             index + 1, item.Title, item.Group, item.Fields,
             source.Key, binding.ScopeKey, item.ItemKey)).ToList());
+    }
+
+    public static string LimitListItemsByFieldValue(
+        string sourceJson, string fieldName, string fieldValue, int maxCount)
+    {
+        fieldName = (fieldName ?? "").ReplaceLineEndings("\n").Trim();
+        fieldValue = (fieldValue ?? "").ReplaceLineEndings("\n").Trim();
+        if (fieldName.Length == 0 && fieldValue.Length == 0 && maxCount <= 0)
+            return sourceJson;
+        if (fieldName.Length == 0 || fieldValue.Length == 0 || maxCount <= 0)
+            throw new InvalidOperationException(
+                "The item limit needs a field name, field value, and maximum greater than zero.");
+
+        bool Matches(DevWorkflowListItem item)
+        {
+            if (string.Equals(fieldName, "title", StringComparison.OrdinalIgnoreCase))
+                return string.Equals(item.Title.Trim(), fieldValue, StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(fieldName, "group", StringComparison.OrdinalIgnoreCase))
+                return string.Equals(item.Group.Trim(), fieldValue, StringComparison.OrdinalIgnoreCase);
+            var field = item.Fields.FirstOrDefault(pair =>
+                string.Equals(pair.Key, fieldName, StringComparison.OrdinalIgnoreCase));
+            if (field.Key == null) return false;
+            return field.Value.Items != null
+                ? field.Value.Items.Any(value => string.Equals(
+                    value.Trim(), fieldValue, StringComparison.OrdinalIgnoreCase))
+                : string.Equals((field.Value.Text ?? "").Trim(), fieldValue,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        int keptMatches = 0;
+        var kept = new List<DevWorkflowListItem>();
+        foreach (var item in ParseList(sourceJson).Items)
+        {
+            bool matches = Matches(item);
+            if (!matches || keptMatches < maxCount)
+                kept.Add(item);
+            if (matches) keptMatches++;
+        }
+        return JsonSerializer.Serialize(kept);
     }
 
     public async Task<(string SourceJson, int ExcludedCount)> ExcludeProjectListFromPickSourceAsync(

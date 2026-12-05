@@ -427,7 +427,17 @@ public class DevWorkflowView : ContentView
     {
         var stack = new VerticalStackLayout { Spacing = 7 };
         stack.Children.Add((new Label { Text = _selected?.Name ?? "Select a workflow", FontSize = 20, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
-        var picker = new Picker { Title = "Workflow", ItemsSource = _workflows, ItemDisplayBinding = new Binding(nameof(DevWorkflow.Name)), SelectedItem = _selected };
+        var pickerWorkflows = _workflows
+            .OrderBy(workflow => workflow.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(workflow => workflow.Id)
+            .ToList();
+        var picker = new Picker
+        {
+            Title = "Workflow",
+            ItemsSource = pickerWorkflows,
+            ItemDisplayBinding = new Binding(nameof(DevWorkflow.Name)),
+            SelectedItem = _selected
+        };
         picker.SelectedIndexChanged += async (_, _) =>
         {
             if (picker.SelectedItem is not DevWorkflow workflow || workflow.Id == _selected?.Id) return;
@@ -915,6 +925,8 @@ public class DevWorkflowView : ContentView
         {
             string json = await _service.ReadBoundItemsAsync(
                 Username, _selectedProject, step.ItemQueryName);
+            json = DevWorkflowService.LimitListItemsByFieldValue(
+                json, step.ReadLimitField, step.ReadLimitValue, step.ReadLimitCount ?? 0);
             var parsed = DevWorkflowService.ParseList(json);
             _outputs[step.OutputName] = json;
             state.Done = true;

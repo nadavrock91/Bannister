@@ -246,6 +246,14 @@ public class DevWorkflowEditorView : ContentView
         var input = Field("Saved input name (optional)", current?.InputName);
         var output = Field("Save output as", current?.OutputName);
         var itemQuery = Field("Registered item-source query name", current?.ItemQueryName);
+        var readLimitField = Field(
+            "Limit field name (optional, e.g. role)", current?.ReadLimitField);
+        var readLimitValue = Field(
+            "Limit field value (e.g. candidate)", current?.ReadLimitValue);
+        var readLimitCount = Field(
+            "Max items with that field value",
+            (current?.ReadLimitCount ?? 0) > 0 ? current!.ReadLimitCount!.Value.ToString() : "");
+        readLimitCount.Keyboard = Keyboard.Numeric;
         var pickCount = Field("Default count", Math.Max(1, current?.PickCount ?? 5).ToString());
         pickCount.Keyboard = Keyboard.Numeric;
         var includedGroups = new Editor
@@ -477,7 +485,8 @@ public class DevWorkflowEditorView : ContentView
                 reviewPromptValue.IsVisible = reviewPromptNegateRow.IsVisible =
                 reviewTargetItemKey.IsVisible = selected == "Review list";
             jsonMappings.IsVisible = selected == "Paste JSON";
-            itemQuery.IsVisible = selected == "Read items";
+            itemQuery.IsVisible = readLimitField.IsVisible = readLimitValue.IsVisible =
+                readLimitCount.IsVisible = selected == "Read items";
         }
         parser.SelectedIndexChanged += (_, _) => UpdateFields();
         string previousSelectedType = current?.StepType ?? "Manual";
@@ -546,6 +555,18 @@ public class DevWorkflowEditorView : ContentView
             if (selected == "Paste JSON" && string.IsNullOrWhiteSpace(Value(output))) return;
             if (selected == "Read items" &&
                 (string.IsNullOrWhiteSpace(Value(itemQuery)) || string.IsNullOrWhiteSpace(Value(output)))) return;
+            int parsedReadLimit = 0;
+            if (selected == "Read items")
+            {
+                bool hasReadLimit = !string.IsNullOrWhiteSpace(Value(readLimitField)) ||
+                                    !string.IsNullOrWhiteSpace(Value(readLimitValue)) ||
+                                    !string.IsNullOrWhiteSpace(Value(readLimitCount));
+                if (hasReadLimit &&
+                    (string.IsNullOrWhiteSpace(Value(readLimitField)) ||
+                     string.IsNullOrWhiteSpace(Value(readLimitValue)) ||
+                     !int.TryParse(Value(readLimitCount), out parsedReadLimit) ||
+                     parsedReadLimit <= 0)) return;
+            }
             if (selected == "Pick items" &&
                 ((string.IsNullOrWhiteSpace(Value(input)) &&
                   string.IsNullOrWhiteSpace(Value(pickSourceState))) ||
@@ -637,6 +658,9 @@ public class DevWorkflowEditorView : ContentView
             item.JsonMappingsJson = selected == "Paste JSON"
                 ? (jsonMappings.Text ?? "[]").ReplaceLineEndings("\n").Trim() : "[]";
             item.ItemQueryName = selected == "Read items" ? Value(itemQuery) ?? "" : "";
+            item.ReadLimitField = selected == "Read items" ? Value(readLimitField) ?? "" : "";
+            item.ReadLimitValue = selected == "Read items" ? Value(readLimitValue) ?? "" : "";
+            item.ReadLimitCount = selected == "Read items" ? parsedReadLimit : 0;
             item.SectionsJson = selected == "Paste sections"
                 ? DevWorkflowService.WritePasteSections(pasteSections)
                 : "[]";
@@ -667,7 +691,8 @@ public class DevWorkflowEditorView : ContentView
                 choicePrompt, choices, reviewRules, reviewButtons, reviewPromptLabel,
                 reviewPromptTemplate, reviewPromptField, reviewPromptValue, reviewPromptNegateRow,
                 reviewTargetItemKey,
-                jsonMappings, itemQuery, pasteSectionSettings, parser, begin, end, output, yes, no, apply
+                jsonMappings, itemQuery, readLimitField, readLimitValue, readLimitCount,
+                pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
@@ -978,7 +1003,10 @@ public class DevWorkflowEditorView : ContentView
         ReviewPromptNegate = x.ReviewPromptNegate,
         ReviewTargetItemKeyField = x.ReviewTargetItemKeyField,
         JsonMappingsJson = x.JsonMappingsJson,
-        ItemQueryName = x.ItemQueryName
+        ItemQueryName = x.ItemQueryName,
+        ReadLimitField = x.ReadLimitField,
+        ReadLimitValue = x.ReadLimitValue,
+        ReadLimitCount = x.ReadLimitCount
     };
 
     private static DevWorkflowCompletionAction Clone(DevWorkflowCompletionAction x) => new()

@@ -71,6 +71,9 @@ public class DevWorkflowStep
     public string ReviewTargetItemKeyField { get; set; } = "";
     public string JsonMappingsJson { get; set; } = "[]";
     public string ItemQueryName { get; set; } = "";
+    public string ReadLimitField { get; set; } = "";
+    public string ReadLimitValue { get; set; } = "";
+    public int? ReadLimitCount { get; set; } = 0;
 }
 
 public sealed class DevWorkflowPasteSection
