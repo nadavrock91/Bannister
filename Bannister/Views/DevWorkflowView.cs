@@ -33,6 +33,8 @@ public class DevWorkflowView : ContentView
     private readonly Dictionary<int, string> _projectFolders = new();
     private readonly Dictionary<int, DevWorkflowProjectItemSourceBinding> _projectItemSourceBindings = new();
     private readonly Dictionary<int, string> _projectItemSourceLabels = new();
+    private bool _projectItemSourceLabelsLoaded;
+    private string _projectItemSourceLabelsUsername = "";
     private DevWorkflow? _selected;
     private DevWorkflowProject? _selectedProject;
     private DevWorkflowProjectItemSourceBinding? _itemSourceBinding;
@@ -49,6 +51,11 @@ public class DevWorkflowView : ContentView
 
     private sealed record ConfirmStepRun(string Url);
     private sealed record PublishChoice(DevPublishMethodDefinition Method, string Command);
+
+    private sealed class PickItemGroup(string name) : List<DevWorkflowListItem>
+    {
+        public string Name { get; } = name;
+    }
 
     private sealed class StepChecklistState
     {
@@ -219,20 +226,7 @@ public class DevWorkflowView : ContentView
         _archivedVariableDefinitions = await _service.GetArchivedVariableDefinitionsAsync(Username);
         _projects = await _service.GetProjectsAsync(Username);
         _projectConstraintCounts = await _service.GetProjectConstraintCountsAsync(Username);
-        _projectItemSourceBindings.Clear();
-        _projectItemSourceLabels.Clear();
-        foreach (var binding in await _service.GetProjectItemSourceBindingsAsync(Username))
-            _projectItemSourceBindings[binding.ProjectId] = binding;
-        foreach (var project in _projects)
-        {
-            if (!_projectItemSourceBindings.TryGetValue(project.Id, out var binding) ||
-                !_service.ItemSources.TryGetValue(binding.SourceKey, out var source))
-                continue;
-            var scopes = await source.GetScopes(new DevItemSourceContext(Username, project));
-            string scopeName = scopes.FirstOrDefault(scope => string.Equals(
-                scope.Key, binding.ScopeKey, StringComparison.Ordinal))?.Name ?? binding.ScopeKey;
-            _projectItemSourceLabels[project.Id] = $"{source.DisplayName} → {scopeName}";
-        }
+        await RefreshProjectItemSourceLabelsAsync();
         if (_selectedProject != null)
             _selectedProject = _projects.FirstOrDefault(x => x.Id == _selectedProject.Id);
         _selectedProjectConstraints = _selectedProject == null
@@ -290,6 +284,46 @@ public class DevWorkflowView : ContentView
         BuildRunUI();
     }
 
+    private async Task RefreshProjectItemSourceLabelsAsync()
+    {
+        if (!string.Equals(_projectItemSourceLabelsUsername, Username, StringComparison.Ordinal))
+        {
+            _projectItemSourceBindings.Clear();
+            _projectItemSourceLabels.Clear();
+            _projectItemSourceLabelsLoaded = false;
+            _projectItemSourceLabelsUsername = Username;
+        }
+        var savedBindings = await _service.GetProjectItemSourceBindingsAsync(Username);
+        var previousBindings = _projectItemSourceBindings.ToDictionary(pair => pair.Key, pair => pair.Value);
+        _projectItemSourceBindings.Clear();
+        foreach (var binding in savedBindings)
+            _projectItemSourceBindings[binding.ProjectId] = binding;
+
+        var activeProjectIds = _projects.Select(project => project.Id).ToHashSet();
+        foreach (int projectId in _projectItemSourceLabels.Keys
+                     .Where(projectId => !activeProjectIds.Contains(projectId) ||
+                                         !_projectItemSourceBindings.ContainsKey(projectId)).ToList())
+            _projectItemSourceLabels.Remove(projectId);
+
+        foreach (var project in _projects)
+        {
+            if (!_projectItemSourceBindings.TryGetValue(project.Id, out var binding) ||
+                !_service.ItemSources.TryGetValue(binding.SourceKey, out var source))
+                continue;
+            bool bindingUnchanged = previousBindings.TryGetValue(project.Id, out var previous) &&
+                                    string.Equals(previous.SourceKey, binding.SourceKey, StringComparison.Ordinal) &&
+                                    string.Equals(previous.ScopeKey, binding.ScopeKey, StringComparison.Ordinal);
+            if (_projectItemSourceLabelsLoaded && bindingUnchanged &&
+                _projectItemSourceLabels.ContainsKey(project.Id))
+                continue;
+            var scopes = await source.GetScopes(new DevItemSourceContext(Username, project));
+            string scopeName = scopes.FirstOrDefault(scope => string.Equals(
+                scope.Key, binding.ScopeKey, StringComparison.Ordinal))?.Name ?? binding.ScopeKey;
+            _projectItemSourceLabels[project.Id] = $"{source.DisplayName} → {scopeName}";
+        }
+        _projectItemSourceLabelsLoaded = true;
+    }
+
     private void BuildRunUI()
     {
         _content.Children.Clear(); _content.Padding = _compact ? 8 : 16;
@@ -312,7 +346,11 @@ public class DevWorkflowView : ContentView
                 _content.Children.Add((new Label { Text = $"Active run · started {_run.Started.ToLocalTime():g} · " +
                     (CurrentStep() is { } next ? $"step {next.SortOrder + 1}" : "complete") }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
             if (_steps.Count == 0) _content.Children.Add((new Label { Text = "This workflow has no steps. Use Edit to add some." }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
-            foreach (var step in _steps) _content.Children.Add(BuildRunStep(step));
+            int currentStepId = CurrentStep()?.Id ?? 0;
+            foreach (var step in _steps)
+                _content.Children.Add(step.Id == currentStepId
+                    ? BuildRunStep(step)
+                    : BuildRunStepSummary(step));
             if (_steps.Count > 0 && CurrentStep() == null)
             {
                 var completeRow = new HorizontalStackLayout { Spacing = 8 };
@@ -336,6 +374,80 @@ public class DevWorkflowView : ContentView
         BuildSettingsArea();
     }
 
+    private View BuildRunStepSummary(DevWorkflowStep step)
+    {
+        var state = StateFor(step);
+        string title = !string.IsNullOrWhiteSpace(step.Title)
+            ? step.Title
+            : step.StepType == "Check" ? "Git up to date"
+            : step.UseAllConstraints ? "All programming constraints"
+            : step.Text;
+        string status = state.Done ? "Done" : state.Skipped ? "Skipped" : "Not started";
+        string message = BuildStepSummaryMessage(step, state);
+        var text = new VerticalStackLayout { Spacing = 1 };
+        text.Children.Add((new Label
+        {
+            Text = $"{step.SortOrder + 1}. [{step.StepType}] {title}",
+            FontSize = 12,
+            FontAttributes = FontAttributes.Bold,
+            MaxLines = 1,
+            LineBreakMode = LineBreakMode.TailTruncation
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        text.Children.Add((new Label
+        {
+            Text = message.Length == 0 ? status : $"{status} · {message}",
+            FontSize = 10,
+            MaxLines = 1,
+            LineBreakMode = LineBreakMode.TailTruncation
+        }).ThemeColor(Label.TextColorProperty,
+            state.Done ? ThemeKey.SuccessText : ThemeKey.CardText2,
+            ThemeKey.PageText2));
+        return (new Border
+        {
+            Content = text,
+            Padding = new Thickness(8, 5),
+            StrokeThickness = 1
+        }).ThemeColor(Border.StrokeProperty, ThemeKey.Separator)
+          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+    }
+
+    private string BuildStepSummaryMessage(DevWorkflowStep step, StepChecklistState state)
+    {
+        if (step.StepType == "Review list" &&
+            !string.IsNullOrWhiteSpace(step.InputName) &&
+            _outputs.TryGetValue(step.InputName, out string? reviewJson))
+        {
+            try
+            {
+                var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(reviewJson) ?? [];
+                var selections = items.Select(item => ReviewSelection(state, item.SourceIndex))
+                    .Where(value => value.Length > 0)
+                    .GroupBy(value => value, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => $"{group.Key} {group.Count()} of {items.Count}")
+                    .ToList();
+                return selections.Count == 0
+                    ? $"0 of {items.Count} handled"
+                    : string.Join(" · ", selections);
+            }
+            catch (JsonException) { return "Review list unavailable"; }
+        }
+        if (step.StepType == "Pick items")
+        {
+            string currentKey = "__picked_current_" + (step.OutputName ?? "").ToLowerInvariant();
+            if (_outputs.TryGetValue(currentKey, out string? pickedJson))
+            {
+                try
+                {
+                    int count = (JsonSerializer.Deserialize<List<DevWorkflowListItem>>(pickedJson) ?? []).Count;
+                    return $"Picked {count} item(s)";
+                }
+                catch (JsonException) { return "Picked items unavailable"; }
+            }
+        }
+        string message = (state.Message ?? "").ReplaceLineEndings(" ").Trim();
+        return message.Length <= 160 ? message : message[..157] + "...";
+    }
+
     private View BuildRunControls()
     {
         var row = new Grid
@@ -351,7 +463,7 @@ public class DevWorkflowView : ContentView
         reset.Clicked += async (_, _) => await GuardRunAsync(async () =>
         {
             if (_run == null) { BeginRun(); ApplyAutomaticConditions(); await PersistAsync(); }
-            else { _run.Ended = DateTime.UtcNow; await _service.SaveRunAsync(_run); await RefreshAsync(); }
+            else await EndRunAndReloadWorkflowAsync();
         });
         row.Add(reset, 0, 0);
         if (_projects.Count == 0)
@@ -1821,7 +1933,17 @@ public class DevWorkflowView : ContentView
         var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var selectionOrder = new List<string>();
         var done = new TaskCompletionSource<PickSelectionResult?>();
-        var rows = new VerticalStackLayout { Spacing = 7 };
+        var rows = new CollectionView
+        {
+            IsGrouped = true,
+            MaximumHeightRequest = 560,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Always,
+            ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Vertical)
+            {
+                ItemSpacing = 3
+            },
+            ItemSizingStrategy = ItemSizingStrategy.MeasureFirstItem
+        };
         var status = (new Label { FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
         var groupLabels = ReadStringMap(step.PickGroupLabelsJson);
@@ -1876,77 +1998,18 @@ public class DevWorkflowView : ContentView
         }
         void RebuildRows()
         {
-            rows.Children.Clear();
             var eligible = Eligible();
-            foreach (string heading in eligible.Select(Heading)
-                         .Distinct(StringComparer.OrdinalIgnoreCase))
+            var grouped = new List<PickItemGroup>();
+            foreach (string heading in eligible.Select(Heading).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                if (!string.IsNullOrWhiteSpace(step.PickGroupField))
-                    rows.Children.Add((new Label
-                    {
-                        Text = heading,
-                        FontSize = 14,
-                        FontAttributes = FontAttributes.Bold
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
-                foreach (var candidate in eligible.Where(item =>
-                             string.Equals(Heading(item), heading,
-                                 StringComparison.OrdinalIgnoreCase)))
-                {
-                    string key = Identity(candidate);
-                    var box = new CheckBox { IsChecked = selected.Contains(key) };
-                    var label = (new Label
-                    {
-                        Text = string.IsNullOrWhiteSpace(step.PickGroupField) &&
-                               !string.IsNullOrWhiteSpace(candidate.Group)
-                            ? $"[{candidate.Group}] {candidate.Title}"
-                            : ItemText(candidate),
-                        VerticalOptions = LayoutOptions.Center,
-                        LineBreakMode = LineBreakMode.WordWrap
-                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-                    box.CheckedChanged += (_, e) =>
-                    {
-                        if (e.Value)
-                        {
-                            if (count == 1)
-                            {
-                                selected.Clear();
-                                selectionOrder.Clear();
-                                selected.Add(key);
-                                selectionOrder.Add(key);
-                                RebuildRows();
-                                return;
-                            }
-                            if (selected.Count >= count)
-                            {
-                                box.IsChecked = false;
-                                status.Text = $"Choose up to {count} item(s), or increase Count.";
-                                return;
-                            }
-                            if (selected.Add(key)) selectionOrder.Add(key);
-                        }
-                        else
-                        {
-                            selected.Remove(key);
-                            selectionOrder.Remove(key);
-                        }
-                        confirm.IsEnabled = selected.Count > 0;
-                    };
-                    var row = new Grid
-                    {
-                        ColumnDefinitions =
-                        {
-                            new ColumnDefinition(GridLength.Auto),
-                            new ColumnDefinition(GridLength.Star)
-                        }
-                    };
-                    row.Add(box, 0, 0);
-                    row.Add(label, 1, 0);
-                    rows.Children.Add(row);
-                }
+                var group = new PickItemGroup(heading);
+                group.AddRange(eligible.Where(item => string.Equals(
+                    Heading(item), heading, StringComparison.OrdinalIgnoreCase)));
+                grouped.Add(group);
             }
-            if (eligible.Count == 0)
-                rows.Children.Add((new Label { Text = "No available items." })
-                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+            rows.ItemsSource = grouped;
+            rows.HeightRequest = Math.Min(560, Math.Max(80, eligible.Count * 44));
+            status.Text = eligible.Count == 0 ? "No available items." : "";
             confirm.IsEnabled = selected.Count > 0;
         }
 
@@ -1959,6 +2022,88 @@ public class DevWorkflowView : ContentView
             _selectedProject != null && boundSource?.CreateItem != null;
         confirm = Button(count == 1 ? "Choose" : "Use selected", ThemeKey.SuccessButtonBackground);
         confirm.IsEnabled = false;
+        rows.GroupHeaderTemplate = new DataTemplate(() =>
+        {
+            var heading = (new Label
+            {
+                FontSize = 14,
+                FontAttributes = FontAttributes.Bold,
+                Margin = new Thickness(0, 4, 0, 2),
+                IsVisible = !string.IsNullOrWhiteSpace(step.PickGroupField)
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            heading.SetBinding(Label.TextProperty, nameof(PickItemGroup.Name));
+            return heading;
+        });
+        rows.ItemTemplate = new DataTemplate(() =>
+        {
+            var box = new CheckBox();
+            var label = (new Label
+            {
+                VerticalOptions = LayoutOptions.Center,
+                MaxLines = 2,
+                LineBreakMode = LineBreakMode.TailTruncation
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            var row = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Star)
+                }
+            };
+            row.Add(box, 0, 0);
+            row.Add(label, 1, 0);
+            DevWorkflowListItem? current = null;
+            bool updating = false;
+            row.BindingContextChanged += (_, _) =>
+            {
+                current = row.BindingContext as DevWorkflowListItem;
+                updating = true;
+                if (current != null)
+                {
+                    box.IsChecked = selected.Contains(Identity(current));
+                    label.Text = string.IsNullOrWhiteSpace(step.PickGroupField) &&
+                                 !string.IsNullOrWhiteSpace(current.Group)
+                        ? $"[{current.Group}] {current.Title}"
+                        : ItemText(current);
+                    ToolTipProperties.SetText(label, current.Title);
+                }
+                updating = false;
+            };
+            box.CheckedChanged += (_, e) =>
+            {
+                if (updating || current == null) return;
+                string key = Identity(current);
+                if (e.Value)
+                {
+                    if (count == 1)
+                    {
+                        selected.Clear();
+                        selectionOrder.Clear();
+                        selected.Add(key);
+                        selectionOrder.Add(key);
+                        rows.Dispatcher.Dispatch(RebuildRows);
+                        return;
+                    }
+                    if (selected.Count >= count)
+                    {
+                        updating = true;
+                        box.IsChecked = false;
+                        updating = false;
+                        status.Text = $"Choose up to {count} item(s), or increase Count.";
+                        return;
+                    }
+                    if (selected.Add(key)) selectionOrder.Add(key);
+                }
+                else
+                {
+                    selected.Remove(key);
+                    selectionOrder.Remove(key);
+                }
+                confirm.IsEnabled = selected.Count > 0;
+            };
+            return row;
+        });
         var addExisting = Button("Add existing", ThemeKey.SecondaryButtonBackground);
         addExisting.IsVisible = canSearch;
         var create = Button("New", ThemeKey.SecondaryButtonBackground);
@@ -2023,7 +2168,16 @@ public class DevWorkflowView : ContentView
         var page = PopupHostPage() ??
                    throw new InvalidOperationException("No page is available for item search.");
         var search = ThemedEntry("Search by title or details");
-        var rows = new VerticalStackLayout { Spacing = 6 };
+        var rows = new CollectionView
+        {
+            MaximumHeightRequest = 520,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Always,
+            ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Vertical)
+            {
+                ItemSpacing = 3
+            },
+            ItemSizingStrategy = ItemSizingStrategy.MeasureFirstItem
+        };
         var status = (new Label { FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
         var selected = new Dictionary<string, DevWorkflowListItem>(StringComparer.OrdinalIgnoreCase);
@@ -2033,6 +2187,53 @@ public class DevWorkflowView : ContentView
         add.IsEnabled = false;
         var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
         ViewportPopupHandle? popup = null;
+        rows.ItemTemplate = new DataTemplate(() =>
+        {
+            var box = new CheckBox();
+            var label = (new Label
+            {
+                MaxLines = 2,
+                LineBreakMode = LineBreakMode.TailTruncation,
+                VerticalOptions = LayoutOptions.Center
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            var row = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Star)
+                }
+            };
+            row.Add(box, 0, 0);
+            row.Add(label, 1, 0);
+            DevWorkflowListItem? current = null;
+            bool updating = false;
+            row.BindingContextChanged += (_, _) =>
+            {
+                current = row.BindingContext as DevWorkflowListItem;
+                updating = true;
+                if (current != null)
+                {
+                    string key = string.IsNullOrWhiteSpace(current.ItemKey)
+                        ? current.Title : current.ItemKey;
+                    box.IsChecked = selected.ContainsKey(key);
+                    label.Text = string.IsNullOrWhiteSpace(current.Group)
+                        ? current.Title : $"[{current.Group}] {current.Title}";
+                    ToolTipProperties.SetText(label, current.Title);
+                }
+                updating = false;
+            };
+            box.CheckedChanged += (_, args) =>
+            {
+                if (updating || current == null) return;
+                string key = string.IsNullOrWhiteSpace(current.ItemKey)
+                    ? current.Title : current.ItemKey;
+                if (args.Value) selected[key] = current;
+                else selected.Remove(key);
+                add.IsEnabled = selected.Count > 0;
+            };
+            return row;
+        });
         find.Clicked += async (_, _) =>
         {
             string query = (search.Text ?? "").ReplaceLineEndings("\n").Trim();
@@ -2052,39 +2253,10 @@ public class DevWorkflowView : ContentView
                 status.Text = ex.Message;
                 return;
             }
-            rows.Children.Clear();
             selected.Clear();
-            foreach (var item in items)
-            {
-                string key = !string.IsNullOrWhiteSpace(item.ItemKey)
-                    ? item.ItemKey
-                    : item.Title;
-                var box = new CheckBox();
-                box.CheckedChanged += (_, args) =>
-                {
-                    if (args.Value) selected[key] = item;
-                    else selected.Remove(key);
-                    add.IsEnabled = selected.Count > 0;
-                };
-                var row = new Grid
-                {
-                    ColumnDefinitions =
-                    {
-                        new ColumnDefinition(GridLength.Auto),
-                        new ColumnDefinition(GridLength.Star)
-                    }
-                };
-                row.Add(box, 0, 0);
-                row.Add((new Label
-                {
-                    Text = string.IsNullOrWhiteSpace(item.Group)
-                        ? item.Title
-                        : $"[{item.Group}] {item.Title}",
-                    LineBreakMode = LineBreakMode.WordWrap,
-                    VerticalOptions = LayoutOptions.Center
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1, 0);
-                rows.Children.Add(row);
-            }
+            add.IsEnabled = false;
+            rows.ItemsSource = items;
+            rows.HeightRequest = Math.Min(520, Math.Max(80, items.Count * 44));
             status.Text = items.Count == 0
                 ? "No matching items."
                 : $"Found {items.Count} item(s).";
@@ -2447,34 +2619,72 @@ public class DevWorkflowView : ContentView
             root.Children.Add(topActions);
         }
 
-        var groupStack = new VerticalStackLayout { Spacing = 8 };
+        var hiddenFields = ParseReviewFieldList(step.ReviewHiddenFields)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var displayFields = ParseReviewFieldList(step.ReviewDisplayFields);
+        var expandedGroups = groups
+            .Where((group, index) => index == 0 || !group.StartCollapsed)
+            .Select(group => group.Label)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var list = new CollectionView
+        {
+            MaximumHeightRequest = 620,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Always,
+            ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Vertical)
+            {
+                ItemSpacing = 2
+            },
+            ItemSizingStrategy = ItemSizingStrategy.MeasureFirstItem
+        };
+        list.ItemTemplate = new DataTemplate(() =>
+        {
+            var host = new ContentView();
+            host.BindingContextChanged += (_, _) =>
+            {
+                host.Content = host.BindingContext is DevWorkflowListItem item
+                    ? BuildCompactReviewRow(
+                        step, state, item, buttons, hiddenFields, displayFields)
+                    : null;
+            };
+            return host;
+        });
+        void RefreshVisibleRows()
+        {
+            var visibleItems = groups
+                .Where(group => expandedGroups.Contains(group.Label))
+                .SelectMany(group => group.Items)
+                .ToList();
+            list.ItemsSource = visibleItems;
+            list.HeightRequest = Math.Min(620, Math.Max(80, visibleItems.Count * 44));
+        }
+        var groupToggles = new FlexLayout
+        {
+            Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.Start,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center
+        };
         for (int groupIndex = 0; groupIndex < groups.Count; groupIndex++)
         {
             var group = groups[groupIndex];
-            var rows = new VerticalStackLayout { Spacing = 2 };
-            foreach (var item in group.Items)
-                rows.Children.Add(BuildCompactReviewRow(step, state, item, buttons));
-            bool collapsed = group.StartCollapsed && groupIndex > 0;
-            rows.IsVisible = !collapsed;
+            bool collapsed = !expandedGroups.Contains(group.Label);
             var toggle = Small(
                 collapsed ? $"Show {group.Label} ({group.Items.Count})" : $"Hide {group.Label} ({group.Items.Count})",
                 ThemeKey.SecondaryButtonBackground);
             toggle.Clicked += (_, _) =>
             {
-                rows.IsVisible = !rows.IsVisible;
-                toggle.Text = rows.IsVisible
+                if (!expandedGroups.Add(group.Label)) expandedGroups.Remove(group.Label);
+                bool visible = expandedGroups.Contains(group.Label);
+                toggle.Text = visible
                     ? $"Hide {group.Label} ({group.Items.Count})"
                     : $"Show {group.Label} ({group.Items.Count})";
+                RefreshVisibleRows();
             };
-            groupStack.Children.Add(toggle);
-            groupStack.Children.Add(rows);
+            groupToggles.Children.Add(toggle);
         }
-        root.Children.Add(new ScrollView
-        {
-            Content = groupStack,
-            MaximumHeightRequest = 620,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Always
-        });
+        root.Children.Add(groupToggles);
+        RefreshVisibleRows();
+        root.Children.Add(list);
         return root;
     }
 
@@ -2482,7 +2692,9 @@ public class DevWorkflowView : ContentView
         DevWorkflowStep step,
         StepChecklistState state,
         DevWorkflowListItem item,
-        IReadOnlyList<DevWorkflowReviewButton> buttons)
+        IReadOnlyList<DevWorkflowReviewButton> buttons,
+        IReadOnlySet<string> hidden,
+        IReadOnlyList<string> display)
     {
         var title = (new Label
         {
@@ -2502,8 +2714,6 @@ public class DevWorkflowView : ContentView
         };
         title.GestureRecognizers.Add(expandTitle);
 
-        var hidden = ParseReviewFieldList(step.ReviewHiddenFields);
-        var display = ParseReviewFieldList(step.ReviewDisplayFields);
         IEnumerable<KeyValuePair<string, DevWorkflowListValue>> fields = item.Fields;
         if (display.Count > 0)
             fields = display.Select(name => item.Fields.FirstOrDefault(field =>
@@ -2567,10 +2777,11 @@ public class DevWorkflowView : ContentView
         return row;
     }
 
-    private static HashSet<string> ParseReviewFieldList(string? value) =>
+    private static List<string> ParseReviewFieldList(string? value) =>
         (value ?? "").ReplaceLineEndings("\n")
         .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
 
     private static List<(string Label, bool StartCollapsed, List<DevWorkflowListItem> Items)>
         BuildReviewGroups(DevWorkflowStep step, IReadOnlyList<DevWorkflowListItem> items)
@@ -3855,6 +4066,17 @@ public class DevWorkflowView : ContentView
         _missingOutputsByStep.Clear();
         _checkResultsByStep.Clear();
         _confirmRunsByStep.Clear();
+    }
+
+    private async Task EndRunAndReloadWorkflowAsync()
+    {
+        if (_run == null || _selected == null) return;
+        _run.Ended = DateTime.UtcNow;
+        await _service.SaveRunAsync(_run);
+        ResetRunState();
+        _steps = await _service.GetStepsAsync(Username, _selected.Id);
+        _completionActions = await _service.GetCompletionActionsAsync(Username, _selected.Id);
+        BuildRunUI();
     }
 
     private void BeginRun()
