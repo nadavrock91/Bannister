@@ -264,6 +264,12 @@ public static class DevWorkflowDefaults
             "Command that deploys this project, run in its folder")
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowCompletionActionSeed>
+        WebsiteBuilderCompletionActions = CreateWebsiteCompletionActions("{output.picked_count}");
+
+    private static readonly IReadOnlyList<DevWorkflowCompletionActionSeed>
+        WebsiteSingleTaskCompletionActions = CreateWebsiteCompletionActions("1");
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
@@ -307,15 +313,18 @@ public static class DevWorkflowDefaults
                     ExplainedDeploymentConfirmationStep,
                     "Website builder flow: Check deployment now explains that it confirms the latest deploy.",
                     "Website builder flow: Check deployment was changed or deleted, so it was left alone.")
-            ])),
+            ],
+            CompletionActions: WebsiteBuilderCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-manual-task-flow", "Website manual task",
             WebsiteWorkflowVariables,
-            WebsiteManualTaskSteps)),
+            WebsiteManualTaskSteps,
+            CompletionActions: WebsiteSingleTaskCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-add-missing-feature-flow", "Website add missing feature",
             WebsiteWorkflowVariables,
-            WebsiteAddMissingFeatureSteps)),
+            WebsiteAddMissingFeatureSteps,
+            CompletionActions: WebsiteSingleTaskCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",
             [
@@ -398,6 +407,40 @@ public static class DevWorkflowDefaults
         CreateGitCommitPushStep(firstSortOrder + 1),
         CreateGenericDeployStep(firstSortOrder + 2),
         CreateExplainedDeploymentConfirmationStep(firstSortOrder + 3)
+    ];
+
+    private static IReadOnlyList<DevWorkflowCompletionActionSeed>
+        CreateWebsiteCompletionActions(string countTemplate) =>
+    [
+        new("increment-tasks-done", new DevWorkflowCompletionAction
+        {
+            SortOrder = 0,
+            Operation = "increment",
+            StateKey = "tasks_done",
+            StateKind = "number",
+            ValueTemplate = countTemplate,
+            DisplayLabel = "Tasks done",
+            ShowOnHeader = true
+        }),
+        new("increment-tasks-since-summary", new DevWorkflowCompletionAction
+        {
+            SortOrder = 1,
+            Operation = "increment",
+            StateKey = "tasks_since_summary",
+            StateKind = "number",
+            ValueTemplate = countTemplate,
+            DisplayLabel = "Since summary",
+            ShowOnHeader = true
+        }),
+        new("append-completed-task", new DevWorkflowCompletionAction
+        {
+            SortOrder = 2,
+            Operation = "append log",
+            StateKey = "completed_tasks",
+            StateKind = "log",
+            ValueTemplate = "{output.arc_title}",
+            DisplayLabel = "Completed tasks"
+        })
     ];
 
     private static IReadOnlyList<DevWorkflowStepSeed> WebsiteSetupSteps(

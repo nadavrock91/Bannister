@@ -11,9 +11,11 @@ public class DevWorkflowEditorView : ContentView
     private readonly DevWorkflow? _source;
     private readonly VerticalStackLayout _content = new() { Spacing = 10 };
     private readonly List<DevWorkflowStep> _steps = new();
+    private readonly List<DevWorkflowCompletionAction> _completionActions = new();
     private Entry _name = null!;
     private string _draftName = "";
     private DevWorkflowStep? _editingStep;
+    private DevWorkflowCompletionAction? _editingCompletionAction;
 
     public event Func<DevWorkflow, Task>? Saved;
     public event Func<Task>? Cancelled;
@@ -35,11 +37,14 @@ public class DevWorkflowEditorView : ContentView
     public async Task ActivateAsync()
     {
         _steps.Clear();
+        _completionActions.Clear();
         _draftName = _source?.Name ?? "";
         if (_source != null)
         {
             foreach (var item in await _service.GetStepsAsync(_username, _source.Id))
                 _steps.Add(Clone(item));
+            foreach (var item in await _service.GetCompletionActionsAsync(_username, _source.Id))
+                _completionActions.Add(Clone(item));
         }
         BuildUI();
     }
@@ -66,6 +71,15 @@ public class DevWorkflowEditorView : ContentView
         for (int i = 0; i < _steps.Count; i++)
             _content.Children.Add(BuildStepRow(_steps[i], i));
         _content.Children.Add(BuildStepForm());
+        _content.Children.Add((new Label
+        {
+            Text = "When this run completes successfully",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        foreach (var action in _completionActions)
+            _content.Children.Add(BuildCompletionActionRow(action));
+        _content.Children.Add(BuildCompletionActionForm());
 
         var save = Button("Save", ThemeKey.SuccessButtonBackground);
         save.Clicked += async (_, _) => await SaveAsync();
@@ -156,12 +170,12 @@ public class DevWorkflowEditorView : ContentView
             ItemsSource = checkKinds.Select(handler => handler.DisplayName).ToList(),
             SelectedIndex = selectedCheckIndex
         };
-        var confirmUrl = Field("URL template ({var.name}, {output.name}, {project.name})", current?.ConfirmUrlTemplate);
+        var confirmUrl = Field("URL template ({var.name}, {output.name}, {state.name}, {project.name})", current?.ConfirmUrlTemplate);
         var confirmSuccessLabel = Field("Success button label", current?.ConfirmSuccessLabel);
         var confirmFailureLabel = Field("Failure button label", current?.ConfirmFailureLabel);
         var confirmFailurePrompt = new Editor
         {
-            Placeholder = "Optional failure prompt template ({var.name}, {output.name}, {project.constraints})",
+            Placeholder = "Optional failure prompt template ({var.name}, {output.name}, {state.name}, {project.constraints})",
             Text = current?.ConfirmFailurePromptTemplate ?? "",
             AutoSize = EditorAutoSizeOption.TextChanges,
             MinimumHeightRequest = 120
@@ -184,14 +198,14 @@ public class DevWorkflowEditorView : ContentView
         };
         var prefix = new Editor
         {
-            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name})",
+            Placeholder = "Prefix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name}, {state.name})",
             Text = current?.WrapPrefix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
         };
         var suffix = new Editor
         {
-            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name})",
+            Placeholder = "Suffix ({project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name}, {state.name})",
             Text = current?.WrapSuffix ?? "",
             HeightRequest = 90,
             AutoSize = EditorAutoSizeOption.Disabled
@@ -437,6 +451,141 @@ public class DevWorkflowEditorView : ContentView
         return Card(form);
     }
 
+    private View BuildCompletionActionRow(DevWorkflowCompletionAction action)
+    {
+        var row = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 6
+        };
+        string value = string.IsNullOrWhiteSpace(action.ValueTemplate)
+            ? ""
+            : $" · {action.ValueTemplate}";
+        row.Add((new Label
+        {
+            Text = $"{action.Operation} {action.StateKey}{value}",
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+        var buttons = new HorizontalStackLayout { Spacing = 4 };
+        var edit = Small("Edit");
+        edit.Clicked += (_, _) => { _editingCompletionAction = action; BuildUI(); };
+        var delete = Small("Delete", ThemeKey.ErrorButtonBackground);
+        delete.Clicked += (_, _) =>
+        {
+            _completionActions.Remove(action);
+            if (_editingCompletionAction == action) _editingCompletionAction = null;
+            BuildUI();
+        };
+        buttons.Children.Add(edit);
+        buttons.Children.Add(delete);
+        row.Add(buttons, 1, 0);
+        return Card(row);
+    }
+
+    private View BuildCompletionActionForm()
+    {
+        var current = _editingCompletionAction;
+        string[] operations = ["set", "increment", "append log", "append list", "remove from list", "clear"];
+        string[] kinds = ["text", "number", "list", "log"];
+        var operation = new Picker
+        {
+            Title = "Operation",
+            ItemsSource = operations,
+            SelectedIndex = Math.Max(0, Array.IndexOf(operations, current?.Operation ?? "set"))
+        }.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1);
+        var key = (new Entry
+        {
+            Placeholder = "State key",
+            Text = current?.StateKey ?? ""
+        }).ThemeColor(Entry.TextColorProperty, ThemeKey.CardText1)
+          .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3)
+          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var kind = new Picker
+        {
+            Title = "State kind",
+            ItemsSource = kinds,
+            SelectedIndex = Math.Max(0, Array.IndexOf(kinds, current?.StateKind ?? "text"))
+        }.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1);
+        var value = new Editor
+        {
+            Placeholder = "Value template ({output.name}, {var.name}, {state.name})",
+            Text = current?.ValueTemplate ?? "",
+            MinimumHeightRequest = 80,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        }.ThemeColor(InputView.TextColorProperty, ThemeKey.CardText1)
+         .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3)
+         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var label = (new Entry
+        {
+            Placeholder = "Display label (optional)",
+            Text = current?.DisplayLabel ?? ""
+        }).ThemeColor(Entry.TextColorProperty, ThemeKey.CardText1)
+          .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3)
+          .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var show = new CheckBox { IsChecked = current?.ShowOnHeader == true };
+        var showRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                show,
+                (new Label { Text = "Show on project header", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
+        };
+        void UpdateOperation()
+        {
+            string selected = operations[Math.Max(0, operation.SelectedIndex)];
+            value.IsVisible = selected != "clear";
+            kind.IsEnabled = selected == "set";
+            if (selected == "increment") kind.SelectedIndex = Array.IndexOf(kinds, "number");
+            else if (selected is "append list" or "remove from list")
+                kind.SelectedIndex = Array.IndexOf(kinds, "list");
+            else if (selected == "append log") kind.SelectedIndex = Array.IndexOf(kinds, "log");
+        }
+        operation.SelectedIndexChanged += (_, _) => UpdateOperation();
+        UpdateOperation();
+        var apply = Button(current == null ? "Add action" : "Update action",
+            ThemeKey.SuccessButtonBackground);
+        apply.Clicked += (_, _) =>
+        {
+            string selectedOperation = operations[Math.Max(0, operation.SelectedIndex)];
+            string normalizedKey = (key.Text ?? "").ReplaceLineEndings("\n").Trim();
+            string normalizedValue = (value.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (!DevWorkflowService.IsValidVariableName(normalizedKey) ||
+                (selectedOperation != "clear" && normalizedValue.Length == 0)) return;
+            var action = current ?? new DevWorkflowCompletionAction();
+            action.Operation = selectedOperation;
+            action.StateKey = normalizedKey;
+            action.StateKind = kinds[Math.Max(0, kind.SelectedIndex)];
+            action.ValueTemplate = selectedOperation == "clear" ? "" : normalizedValue;
+            action.DisplayLabel = (label.Text ?? "").ReplaceLineEndings("\n").Trim();
+            action.ShowOnHeader = show.IsChecked;
+            if (current == null) _completionActions.Add(action);
+            _editingCompletionAction = null;
+            BuildUI();
+        };
+        var form = new VerticalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                operation, key, kind, value, label, showRow, apply
+            }
+        };
+        if (current != null)
+        {
+            var cancel = Small("Cancel edit");
+            cancel.Clicked += (_, _) => { _editingCompletionAction = null; BuildUI(); };
+            form.Children.Add(cancel);
+        }
+        return Card(form);
+    }
+
     private async Task SaveAsync()
     {
         if (string.IsNullOrWhiteSpace(_draftName)) return;
@@ -452,7 +601,7 @@ public class DevWorkflowEditorView : ContentView
             return;
         }
         workflow.Name = _draftName.Trim();
-        await _service.SaveWorkflowWithStepsAsync(workflow, _steps);
+        await _service.SaveWorkflowWithStepsAsync(workflow, _steps, _completionActions);
         await _service.SetLastUsedWorkflowIdAsync(workflow.Id);
         if (Saved != null) await Saved.Invoke(workflow);
     }
@@ -536,6 +685,20 @@ public class DevWorkflowEditorView : ContentView
         ConfirmFailureLabel = x.ConfirmFailureLabel,
         ConfirmFailurePromptTemplate = x.ConfirmFailurePromptTemplate,
         RequireGitUpToDate = x.RequireGitUpToDate
+    };
+
+    private static DevWorkflowCompletionAction Clone(DevWorkflowCompletionAction x) => new()
+    {
+        Id = x.Id,
+        Username = x.Username,
+        WorkflowId = x.WorkflowId,
+        SortOrder = x.SortOrder,
+        Operation = x.Operation,
+        StateKey = x.StateKey,
+        StateKind = x.StateKind,
+        ValueTemplate = x.ValueTemplate,
+        DisplayLabel = x.DisplayLabel,
+        ShowOnHeader = x.ShowOnHeader
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);

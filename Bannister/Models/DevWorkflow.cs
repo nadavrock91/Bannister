@@ -218,6 +218,53 @@ public class DevWorkflowSeedStep
     public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
 }
 
+[Table("dev_workflow_seed_actions")]
+public class DevWorkflowSeedAction
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public string SeedKey { get; set; } = "";
+    [Indexed] public int WorkflowId { get; set; }
+    [Indexed] public string ActionKey { get; set; } = "";
+    public int ActionId { get; set; }
+    public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
+}
+
+[Table("dev_workflow_completion_actions")]
+public class DevWorkflowCompletionAction
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int WorkflowId { get; set; }
+    public int SortOrder { get; set; }
+    public string Operation { get; set; } = "set";
+    public string StateKey { get; set; } = "";
+    public string StateKind { get; set; } = "text";
+    public string ValueTemplate { get; set; } = "";
+    public string DisplayLabel { get; set; } = "";
+    public bool? ShowOnHeader { get; set; } = false;
+}
+
+[Table("dev_workflow_project_memory")]
+public class DevWorkflowProjectMemory
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    [Indexed] public string Key { get; set; } = "";
+    public string Kind { get; set; } = "text";
+    public string Value { get; set; } = "";
+    public string DisplayLabel { get; set; } = "";
+    public bool? ShowOnHeader { get; set; } = false;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class DevWorkflowLogEntry
+{
+    public DateTime Timestamp { get; set; }
+    public string Text { get; set; } = "";
+}
+
 [Table("dev_project_prompt_migrations")]
 public class DevProjectPromptMigration
 {
@@ -324,6 +371,8 @@ public class DevWorkflowRun
     public string StepsJson { get; set; } = "[]";
     public string StateJson { get; set; } = "{}";
     public string OutputsJson { get; set; } = "{}";
+    public string CompletionActionsJson { get; set; } = "[]";
+    public DateTime? CompletionActionsAppliedAt { get; set; }
     public int Revision { get; set; }
 }
 

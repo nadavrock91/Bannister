@@ -23,6 +23,8 @@ public class DevWorkflowView : ContentView
     private List<DevGlobalProgrammingConstraint> _globalConstraints = new();
     private List<DevGlobalProgrammingConstraint> _archivedGlobalConstraints = new();
     private List<DevWorkflowVariableDefinition> _variableDefinitions = new();
+    private List<DevWorkflowCompletionAction> _completionActions = new();
+    private List<DevWorkflowProjectMemory> _projectMemory = new();
     private List<DevWorkflowVariableDefinition> _archivedVariableDefinitions = new();
     private List<DevAppliedConstraint> _selectedProjectConstraints = new();
     private List<DevWorkflowProject> _projects = new();
@@ -197,6 +199,9 @@ public class DevWorkflowView : ContentView
         _workflows = await _service.GetWorkflowsAsync(Username);
         if (_selected != null) _selected = _workflows.FirstOrDefault(x => x.Id == _selected.Id);
         _steps = _selected == null ? new() : await _service.GetStepsAsync(Username, _selected.Id);
+        _completionActions = _selected == null
+            ? new()
+            : await _service.GetCompletionActionsAsync(Username, _selected.Id);
         _globalConstraints = await _service.GetGlobalConstraintsAsync(Username);
         _archivedGlobalConstraints = await _service.GetArchivedGlobalConstraintsAsync(Username);
         _variableDefinitions = await _service.GetVariableDefinitionsAsync(Username);
@@ -208,6 +213,9 @@ public class DevWorkflowView : ContentView
         _selectedProjectConstraints = _selectedProject == null
             ? new()
             : await _service.GetAppliedConstraintsAsync(Username, _selectedProject.Id);
+        _projectMemory = _selectedProject == null
+            ? new()
+            : await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
         _projectFolders.Clear();
         foreach (var project in _projects)
             _projectFolders[project.Id] = await _service.GetProjectFolderAsync(project.Id);
@@ -221,6 +229,8 @@ public class DevWorkflowView : ContentView
             _steps = JsonSerializer.Deserialize<List<DevWorkflowStep>>(_run.StepsJson)!;
             _runStates = JsonSerializer.Deserialize<Dictionary<int, StepChecklistState>>(_run.StateJson)!;
             _outputs = JsonSerializer.Deserialize<Dictionary<string,string>>(_run.OutputsJson)!;
+            _completionActions = JsonSerializer.Deserialize<List<DevWorkflowCompletionAction>>(
+                _run.CompletionActionsJson) ?? new();
         }
         Content = _useInternalScroll ? _runScroll : _content;
         BuildRunUI();
@@ -302,7 +312,27 @@ public class DevWorkflowView : ContentView
             };
             row.Add(picker, 1, 0);
         }
-        return row;
+        var stack = new VerticalStackLayout { Spacing = 3, Children = { row } };
+        var headerMemory = _projectMemory.Where(x => x.ShowOnHeader == true).ToList();
+        if (headerMemory.Count > 0)
+        {
+            string summary = string.Join(" · ", headerMemory.Select(memory =>
+            {
+                string label = string.IsNullOrWhiteSpace(memory.DisplayLabel)
+                    ? memory.Key
+                    : memory.DisplayLabel;
+                string value = DevWorkflowService.FormatProjectMemory(memory)
+                    .ReplaceLineEndings(" ").Trim();
+                return $"{label}: {value}";
+            }));
+            stack.Children.Add((new Label
+            {
+                Text = summary,
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+        }
+        return stack;
     }
 
     private void BuildHeader()
@@ -1381,6 +1411,8 @@ public class DevWorkflowView : ContentView
                 }
                 _outputs[historyKey] = result.PickedIndexesJson;
                 _outputs[step.OutputName] = result.Text;
+                _outputs[step.OutputName + "_count"] = result.PickedCount.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture);
                 _missingOutputsByStep.Remove(step.Id);
                 var state = StateFor(step);
                 state.Done = true;
@@ -1413,7 +1445,8 @@ public class DevWorkflowView : ContentView
     {
         var toggle = Button("⋮ Settings / Constraints", ThemeKey.NeutralDarkButton);
         var panel = new VerticalStackLayout { Spacing = 10, IsVisible = false }; toggle.Clicked += (_, _) => panel.IsVisible = !panel.IsVisible;
-        panel.Children.Add(BuildProjects()); panel.Children.Add(BuildVariables());
+        panel.Children.Add(BuildProjects()); panel.Children.Add(BuildProjectMemory());
+        panel.Children.Add(BuildVariables());
         panel.Children.Add(BuildGlobalConstraints()); panel.Children.Add(BuildOverrideLog());
         _content.Children.Add(toggle); _content.Children.Add(panel);
     }
@@ -1467,6 +1500,155 @@ public class DevWorkflowView : ContentView
         }
         var add = Button("Add Project", ThemeKey.SuccessButtonBackground); add.Clicked += async (_, _) => await AddProjectAsync(); stack.Children.Add(add);
         return Card(stack);
+    }
+
+    private View BuildProjectMemory()
+    {
+        var stack = new VerticalStackLayout { Spacing = 7 };
+        stack.Children.Add((new Label
+        {
+            Text = "Project memory",
+            FontSize = 17,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        if (_selectedProject == null)
+        {
+            stack.Children.Add((new Label { Text = "Select a project to view its memory." })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+            return Card(stack);
+        }
+        foreach (var memory in _projectMemory)
+        {
+            string formatted = DevWorkflowService.FormatProjectMemory(memory);
+            string preview = formatted.ReplaceLineEndings(" ").Trim();
+            if (preview.Length > 120) preview = preview[..117] + "...";
+            var row = new VerticalStackLayout { Spacing = 4 };
+            row.Children.Add((new Label
+            {
+                Text = $"{memory.Key} · {memory.Kind}" +
+                       (memory.ShowOnHeader == true ? " · header" : ""),
+                FontAttributes = FontAttributes.Bold,
+                FontSize = 12
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+            row.Children.Add((new Label
+            {
+                Text = preview.Length == 0 ? "(empty)" : preview,
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+            var actions = new FlexLayout
+            {
+                Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap
+            };
+            if (memory.Kind is "list" or "log")
+            {
+                var view = Small("View");
+                view.Clicked += async (_, _) => await ShowProjectMemoryAsync(memory);
+                actions.Children.Add(view);
+            }
+            else
+            {
+                var edit = Small("Edit");
+                edit.Clicked += async (_, _) => await EditProjectMemoryValueAsync(memory);
+                actions.Children.Add(edit);
+            }
+            var header = Small("Header");
+            header.Clicked += async (_, _) => await EditProjectMemoryHeaderAsync(memory);
+            var clear = Small("Clear", ThemeKey.ErrorButtonBackground);
+            clear.Clicked += async (_, _) =>
+            {
+                if (!await ShowConfirmationAsync(
+                        "Clear project memory", $"Clear '{memory.Key}'?", "Clear")) return;
+                await _service.ClearProjectMemoryAsync(
+                    Username, memory.ProjectId, memory.Key);
+                await RefreshAsync();
+            };
+            actions.Children.Add(header);
+            actions.Children.Add(clear);
+            row.Children.Add(actions);
+            stack.Children.Add(Card(row));
+        }
+        if (_projectMemory.Count == 0)
+            stack.Children.Add((new Label { Text = "No project memory yet.", FontSize = 12 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+        return Card(stack);
+    }
+
+    private async Task ShowProjectMemoryAsync(DevWorkflowProjectMemory memory)
+    {
+        var page = PopupHostPage();
+        if (page == null) return;
+        string value = DevWorkflowService.FormatProjectMemory(memory);
+        var editor = (new Editor
+        {
+            Text = value,
+            IsReadOnly = true,
+            FontFamily = "Consolas",
+            MinimumHeightRequest = 300,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground)
+          .ThemeColor(InputView.TextColorProperty, ThemeKey.MediaText);
+        var copy = Button("Copy all", ThemeKey.ButtonPrimaryBackground);
+        var close = Button("Close", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(value);
+        close.Clicked += (_, _) => popup?.Close();
+        popup = ViewportPopup.Show(page, editor, PopupButtons(copy, close),
+            PopupHeader(string.IsNullOrWhiteSpace(memory.DisplayLabel)
+                ? memory.Key
+                : memory.DisplayLabel), maximumWidth: 760, maximumHeight: 720);
+    }
+
+    private async Task EditProjectMemoryValueAsync(DevWorkflowProjectMemory memory)
+    {
+        string? value = await ShowMultilineInputAsync(
+            $"Edit {memory.Key}", memory.Value, memory.Kind == "number" ? "Number" : "Text");
+        if (value == null) return;
+        await _service.SetProjectMemoryAsync(
+            Username, memory.ProjectId, memory.Key, memory.Kind,
+            value.ReplaceLineEndings("\n"), memory.DisplayLabel, memory.ShowOnHeader == true);
+        await RefreshAsync();
+    }
+
+    private async Task EditProjectMemoryHeaderAsync(DevWorkflowProjectMemory memory)
+    {
+        var page = PopupHostPage();
+        if (page == null) return;
+        var label = ThemedEntry("Display label");
+        label.Text = memory.DisplayLabel;
+        var show = new CheckBox { IsChecked = memory.ShowOnHeader == true };
+        var save = Button("Save", ThemeKey.ButtonPrimaryBackground);
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        save.Clicked += async (_, _) =>
+        {
+            await _service.UpdateProjectMemoryMetadataAsync(
+                memory, (label.Text ?? "").ReplaceLineEndings("\n"), show.IsChecked);
+            popup?.Close();
+            await RefreshAsync();
+        };
+        cancel.Clicked += (_, _) => popup?.Close();
+        var body = new VerticalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                label,
+                new HorizontalStackLayout
+                {
+                    Spacing = 6,
+                    Children =
+                    {
+                        show,
+                        (new Label { Text = "Show on project header", VerticalOptions = LayoutOptions.Center })
+                            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+                    }
+                }
+            }
+        };
+        popup = ViewportPopup.Show(page, body, PopupButtons(save, cancel),
+            PopupHeader("Project memory header"), maximumWidth: 620, maximumHeight: 520);
     }
 
     private View BuildVariables()
@@ -2076,7 +2258,8 @@ public class DevWorkflowView : ContentView
         _run ??= new DevWorkflowRun { Username = Username, WorkflowId = _selected!.Id,
             ProjectId = _selectedProject?.Id ?? 0, HostKey = _hostKey, HostRecordId = _hostRecordId,
             CurrentStepId = _steps.FirstOrDefault()?.Id ?? 0, Started = DateTime.UtcNow,
-            StepsJson = JsonSerializer.Serialize(_steps) };
+            StepsJson = JsonSerializer.Serialize(_steps),
+            CompletionActionsJson = JsonSerializer.Serialize(_completionActions) };
     }
 
     private bool _busy;
@@ -2098,12 +2281,37 @@ public class DevWorkflowView : ContentView
         if (!string.IsNullOrWhiteSpace(step.OutputName)) _outputs[step.OutputName] = value;
     }
 
-    private async Task PersistAsync()
+    private async Task PersistAsync(bool applyCompletion = false)
     {
         foreach (var step in _steps) StateFor(step);
         _run!.StateJson = JsonSerializer.Serialize(_runStates);
         _run.OutputsJson = JsonSerializer.Serialize(_outputs);
-        await _service.SaveRunAsync(_run);
+        if (applyCompletion && _run.CompletionActionsAppliedAt == null)
+        {
+            var expandedActions = new List<DevExpandedCompletionAction>();
+            foreach (var action in _completionActions.OrderBy(x => x.SortOrder).ThenBy(x => x.Id))
+            {
+                var expansion = await _service.ExpandProjectTemplateAsync(
+                    Username, action.ValueTemplate, _selectedProject, _outputs);
+                if (expansion.MissingVariables.Count > 0)
+                    throw new InvalidOperationException(
+                        "Missing project variable(s) for completion action: " +
+                        string.Join(", ", expansion.MissingVariables));
+                if (expansion.MissingOutputs.Count > 0)
+                    throw new InvalidOperationException(
+                        "Missing saved output(s) for completion action: " +
+                        string.Join(", ", expansion.MissingOutputs));
+                expandedActions.Add(new(
+                    action.Operation, action.StateKey, action.StateKind, expansion.Text,
+                    action.DisplayLabel, action.ShowOnHeader == true));
+            }
+            await _service.SaveRunAndApplyCompletionAsync(_run, expandedActions);
+            if (_selectedProject != null)
+                _projectMemory = await _service.GetProjectMemoryAsync(
+                    Username, _selectedProject.Id);
+        }
+        else
+            await _service.SaveRunAsync(_run);
         BuildRunUI();
     }
 
@@ -2121,7 +2329,9 @@ public class DevWorkflowView : ContentView
         else if (IsFinished(step) && _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)))
             _run!.CurrentStepId = _steps.Skip(step.SortOrder + 1).FirstOrDefault()?.Id ?? 0;
         else _run!.CurrentStepId = _steps.FirstOrDefault(x => !IsFinished(x))?.Id ?? 0;
-        await PersistAsync();
+        bool complete = _steps.Count > 0 && _steps.All(IsFinished) &&
+                        _runStates.Values.Any(state => state.Done);
+        await PersistAsync(complete);
     }
 
     private async Task EvaluateAsync(DevWorkflowStep step)
@@ -2492,7 +2702,7 @@ public class DevWorkflowView : ContentView
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 (new Label
                 {
-                    Text = "Copy and Wrap & Copy placeholders: {project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name}",
+                    Text = "Template placeholders: {project.name}, {project.context}, {project.closing}, {project.constraints}, {var.name}, {output.name}, {state.name}, {state.log_name:N}",
                     FontSize = 11,
                     LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2),

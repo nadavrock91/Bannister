@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 using Bannister.Models;
@@ -40,6 +41,7 @@ public sealed record DevProjectPromptMigrationResult(
 
 public sealed record DevWorkflowVariableSeed(string Name, string Description);
 public sealed record DevWorkflowStepSeed(string Key, DevWorkflowStep Step);
+public sealed record DevWorkflowCompletionActionSeed(string Key, DevWorkflowCompletionAction Action);
 public sealed record DevWorkflowSeedVersion(IReadOnlyList<DevWorkflowStepSeed> Steps);
 public sealed record DevWorkflowSeedRecovery(
     string MarkerKey,
@@ -57,7 +59,15 @@ public sealed record DevWorkflowSeedDefinition(
     IReadOnlyList<DevWorkflowVariableSeed> Variables,
     IReadOnlyList<DevWorkflowStepSeed> Steps,
     DevWorkflowSeedRecovery? Recovery = null,
-    IReadOnlyList<DevWorkflowSeedReplacement>? Replacements = null);
+    IReadOnlyList<DevWorkflowSeedReplacement>? Replacements = null,
+    IReadOnlyList<DevWorkflowCompletionActionSeed>? CompletionActions = null);
+public sealed record DevExpandedCompletionAction(
+    string Operation,
+    string StateKey,
+    string StateKind,
+    string Value,
+    string DisplayLabel,
+    bool ShowOnHeader);
 public sealed record DevTemplateExpansionResult(
     string Text,
     IReadOnlyList<string> MissingVariables,
@@ -174,6 +184,36 @@ public class DevWorkflowService
         });
     }
 
+    public async Task<bool> SaveRunAndApplyCompletionAsync(
+        DevWorkflowRun run, IReadOnlyList<DevExpandedCompletionAction> actions)
+    {
+        var conn = await _db.GetConnectionAsync();
+        bool applied = false;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var saved = db.Find<DevWorkflowRun>(run.Id);
+            if (saved?.Ended != null || (saved?.Revision ?? 0) != run.Revision)
+                throw new InvalidOperationException("This run changed in another window. Reload it to resume.");
+            if (saved?.CompletionActionsAppliedAt != null)
+            {
+                run.CompletionActionsAppliedAt = saved.CompletionActionsAppliedAt;
+                return;
+            }
+            if (actions.Count > 0 && run.ProjectId <= 0)
+                throw new InvalidOperationException("Select a project before completing a workflow with completion actions.");
+            foreach (var action in actions)
+                ApplyMemoryOperation(db, run.Username, run.ProjectId,
+                    NormalizeMemoryKey(action.StateKey), NormalizeMemoryKind(action.StateKind),
+                    action.Operation, action.Value, action.DisplayLabel, action.ShowOnHeader);
+            run.CompletionActionsAppliedAt = DateTime.UtcNow;
+            run.Updated = DateTime.UtcNow;
+            run.Revision++;
+            if (saved == null) db.Insert(run); else db.Update(run);
+            applied = true;
+        });
+        return applied;
+    }
+
     public async Task InitAsync()
     {
         if (_initialized) return;
@@ -200,11 +240,18 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowSeedMarker>();
         await conn.CreateTableAsync<DevWorkflowSeedWorkflow>();
         await conn.CreateTableAsync<DevWorkflowSeedStep>();
+        await conn.CreateTableAsync<DevWorkflowSeedAction>();
+        await conn.CreateTableAsync<DevWorkflowCompletionAction>();
+        await conn.CreateTableAsync<DevWorkflowProjectMemory>();
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_variable_name ON dev_workflow_variable_definitions(Username, Name COLLATE NOCASE)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_variable ON dev_workflow_project_variable_values(Username, ProjectId, VariableDefinitionId)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed ON dev_workflow_seeds(Username, SeedKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_workflow ON dev_workflow_seed_workflows(Username, SeedKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_step ON dev_workflow_seed_steps(Username, SeedKey, WorkflowId, StepKey)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_action ON dev_workflow_seed_actions(Username, SeedKey, WorkflowId, ActionKey)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_memory_key ON dev_workflow_project_memory(Username, ProjectId, Key COLLATE NOCASE)");
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsAppliedAt TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedWorkflowId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedProjectId INTEGER"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LegacyRepoMigrated INTEGER NOT NULL DEFAULT 0"); } catch { }
@@ -244,6 +291,9 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_variable_definitions SET IsArchived = 0 WHERE IsArchived IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_runs SET CompletionActionsJson = '[]' WHERE CompletionActionsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ShowOnHeader = 0 WHERE ShowOnHeader IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET ShowOnHeader = 0 WHERE ShowOnHeader IS NULL");
         _initialized = true;
     }
 
@@ -329,6 +379,7 @@ public class DevWorkflowService
                         };
                         db.Insert(provenance);
                         var createdTitles = AddMissingSeedSteps(db, username, seed, workflow);
+                        AddMissingSeedCompletionActions(db, username, seed, workflow);
                         message = $"Created {seed.WorkflowName} with {createdTitles.Count} built-in step(s).";
                         return;
                     }
@@ -352,6 +403,13 @@ public class DevWorkflowService
                 if (addedTitles.Count > 0)
                 {
                     string added = $"{seed.WorkflowName}: added {string.Join(", ", addedTitles)}.";
+                    message = message.Length == 0 ? added : message + " " + added;
+                }
+                var addedActions = AddMissingSeedCompletionActions(
+                    db, username, seed, workflow);
+                if (addedActions.Count > 0)
+                {
+                    string added = $"{seed.WorkflowName}: added completion actions {string.Join(", ", addedActions)}.";
                     message = message.Length == 0 ? added : message + " " + added;
                 }
                 if (recordRecoveryMarker && seed.Recovery != null)
@@ -508,6 +566,41 @@ public class DevWorkflowService
         return addedTitles;
     }
 
+    private static List<string> AddMissingSeedCompletionActions(
+        SQLiteConnection db, string username, DevWorkflowSeedDefinition seed, DevWorkflow workflow)
+    {
+        var seededActions = seed.CompletionActions ?? [];
+        if (seededActions.Count == 0) return [];
+        int workflowId = workflow.Id;
+        string seedKey = seed.Key;
+        var applied = db.Table<DevWorkflowSeedAction>()
+            .Where(x => x.Username == username && x.SeedKey == seedKey && x.WorkflowId == workflowId)
+            .ToList()
+            .ToDictionary(x => x.ActionKey, StringComparer.Ordinal);
+        var added = new List<string>();
+        foreach (var seeded in seededActions)
+        {
+            if (applied.ContainsKey(seeded.Key)) continue;
+            var action = CloneCompletionAction(seeded.Action, username, workflowId);
+            db.Insert(action);
+            var marker = new DevWorkflowSeedAction
+            {
+                Username = username,
+                SeedKey = seedKey,
+                WorkflowId = workflowId,
+                ActionKey = seeded.Key,
+                ActionId = action.Id,
+                AppliedAt = DateTime.UtcNow
+            };
+            db.Insert(marker);
+            applied[seeded.Key] = marker;
+            added.Add(string.IsNullOrWhiteSpace(action.DisplayLabel)
+                ? action.StateKey
+                : action.DisplayLabel);
+        }
+        return added;
+    }
+
     private static List<string> ApplySeedReplacements(
         SQLiteConnection db, string username, DevWorkflowSeedDefinition seed,
         DevWorkflow workflow)
@@ -659,6 +752,20 @@ public class DevWorkflowService
         RequireGitUpToDate = source.RequireGitUpToDate
     };
 
+    private static DevWorkflowCompletionAction CloneCompletionAction(
+        DevWorkflowCompletionAction source, string username, int workflowId) => new()
+    {
+        Username = username,
+        WorkflowId = workflowId,
+        SortOrder = source.SortOrder,
+        Operation = source.Operation,
+        StateKey = source.StateKey,
+        StateKind = source.StateKind,
+        ValueTemplate = source.ValueTemplate,
+        DisplayLabel = source.DisplayLabel,
+        ShowOnHeader = source.ShowOnHeader ?? false
+    };
+
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
         seed with
         {
@@ -678,8 +785,26 @@ public class DevWorkflowService
                     ExpectedOldStep = NormalizeSeedStep(replacement.ExpectedOldStep),
                     Replacement = NormalizeSeedStep(replacement.Replacement)
                 })
+                .ToList(),
+            CompletionActions = seed.CompletionActions?
+                .Select(seeded => seeded with
+                {
+                    Action = NormalizeCompletionAction(seeded.Action)
+                })
                 .ToList()
         };
+
+    private static DevWorkflowCompletionAction NormalizeCompletionAction(
+        DevWorkflowCompletionAction source) => new()
+    {
+        SortOrder = source.SortOrder,
+        Operation = NormalizeSeedText(source.Operation).ToLowerInvariant(),
+        StateKey = NormalizeSeedText(source.StateKey),
+        StateKind = NormalizeSeedText(source.StateKind).ToLowerInvariant(),
+        ValueTemplate = NormalizeSeedText(source.ValueTemplate),
+        DisplayLabel = NormalizeSeedText(source.DisplayLabel),
+        ShowOnHeader = source.ShowOnHeader ?? false
+    };
 
     private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
         seeded with { Step = NormalizeSeedStep(seeded.Step) };
@@ -881,6 +1006,240 @@ public class DevWorkflowService
         return false;
     }
 
+    public async Task<List<DevWorkflowProjectMemory>> GetProjectMemoryAsync(
+        string username, int projectId)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<DevWorkflowProjectMemory>()
+            .Where(x => x.Username == username && x.ProjectId == projectId)
+            .OrderByDescending(x => x.ShowOnHeader).ThenBy(x => x.Key).ToListAsync();
+    }
+
+    public async Task<DevWorkflowProjectMemory?> GetProjectMemoryAsync(
+        string username, int projectId, string key)
+    {
+        await InitAsync();
+        string normalizedKey = NormalizeMemoryKey(key);
+        var rows = await (await _db.GetConnectionAsync()).Table<DevWorkflowProjectMemory>()
+            .Where(x => x.Username == username && x.ProjectId == projectId).ToListAsync();
+        return rows.FirstOrDefault(x => string.Equals(
+            x.Key, normalizedKey, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public async Task SetProjectMemoryAsync(
+        string username, int projectId, string key, string kind, string value,
+        string displayLabel = "", bool showOnHeader = false)
+    {
+        await MutateProjectMemoryAsync(username, projectId, key, kind, "set", value,
+            displayLabel, showOnHeader);
+    }
+
+    public async Task IncrementProjectMemoryAsync(
+        string username, int projectId, string key, string amount,
+        string displayLabel = "", bool showOnHeader = false) =>
+        await MutateProjectMemoryAsync(username, projectId, key, "number", "increment", amount,
+            displayLabel, showOnHeader);
+
+    public async Task AppendProjectMemoryLogAsync(
+        string username, int projectId, string key, string text,
+        string displayLabel = "", bool showOnHeader = false) =>
+        await MutateProjectMemoryAsync(username, projectId, key, "log", "append log", text,
+            displayLabel, showOnHeader);
+
+    public async Task AppendProjectMemoryListAsync(
+        string username, int projectId, string key, string itemsJson,
+        string displayLabel = "", bool showOnHeader = false) =>
+        await MutateProjectMemoryAsync(username, projectId, key, "list", "append list", itemsJson,
+            displayLabel, showOnHeader);
+
+    public async Task RemoveProjectMemoryListTitleAsync(
+        string username, int projectId, string key, string title) =>
+        await MutateProjectMemoryAsync(username, projectId, key, "list", "remove from list", title,
+            "", false);
+
+    public async Task ClearProjectMemoryAsync(string username, int projectId, string key) =>
+        await MutateProjectMemoryAsync(username, projectId, key, "text", "clear", "", "", false);
+
+    public async Task UpdateProjectMemoryMetadataAsync(
+        DevWorkflowProjectMemory memory, string displayLabel, bool showOnHeader)
+    {
+        await InitAsync();
+        memory.DisplayLabel = (displayLabel ?? "").ReplaceLineEndings("\n").Trim();
+        memory.ShowOnHeader = showOnHeader;
+        memory.UpdatedAt = DateTime.UtcNow;
+        await (await _db.GetConnectionAsync()).UpdateAsync(memory);
+    }
+
+    private async Task MutateProjectMemoryAsync(
+        string username, int projectId, string key, string kind, string operation, string value,
+        string displayLabel, bool showOnHeader)
+    {
+        await InitAsync();
+        string normalizedKey = NormalizeMemoryKey(key);
+        string normalizedKind = NormalizeMemoryKind(kind);
+        string normalizedValue = (value ?? "").ReplaceLineEndings("\n").Trim();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db => ApplyMemoryOperation(
+            db, username, projectId, normalizedKey, normalizedKind, operation,
+            normalizedValue, displayLabel, showOnHeader));
+    }
+
+    private static string NormalizeMemoryKey(string key)
+    {
+        string normalized = (key ?? "").ReplaceLineEndings("\n").Trim();
+        if (!IsValidVariableName(normalized))
+            throw new InvalidOperationException("State keys use only letters, digits and underscores.");
+        return normalized;
+    }
+
+    private static string NormalizeMemoryKind(string kind)
+    {
+        string normalized = (kind ?? "").Trim().ToLowerInvariant();
+        if (normalized is not ("text" or "number" or "list" or "log"))
+            throw new InvalidOperationException("State kind must be text, number, list or log.");
+        return normalized;
+    }
+
+    private static void ApplyMemoryOperation(
+        SQLiteConnection db, string username, int projectId, string key, string kind,
+        string operation, string value, string displayLabel, bool showOnHeader)
+    {
+        var rows = db.Table<DevWorkflowProjectMemory>()
+            .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
+        var row = rows.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (row == null)
+        {
+            row = new DevWorkflowProjectMemory
+            {
+                Username = username,
+                ProjectId = projectId,
+                Key = key,
+                Kind = kind,
+                Value = kind is "list" or "log" ? "[]" : kind == "number" ? "0" : "",
+                DisplayLabel = displayLabel,
+                ShowOnHeader = showOnHeader,
+                UpdatedAt = DateTime.UtcNow
+            };
+            db.Insert(row);
+        }
+        else if (!string.Equals(row.Kind, kind, StringComparison.OrdinalIgnoreCase) && operation != "clear")
+            throw new InvalidOperationException($"State '{key}' is {row.Kind}, not {kind}.");
+
+        switch (operation.Trim().ToLowerInvariant())
+        {
+            case "set":
+                row.Kind = kind;
+                row.Value = NormalizeMemoryValue(kind, value);
+                break;
+            case "increment":
+                decimal current = decimal.TryParse(row.Value, NumberStyles.Number,
+                    CultureInfo.InvariantCulture, out decimal parsedCurrent) ? parsedCurrent : 0;
+                if (!decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture,
+                        out decimal amount))
+                    throw new InvalidOperationException($"'{value}' is not a number.");
+                row.Value = (current + amount).ToString("0.############################",
+                    CultureInfo.InvariantCulture);
+                break;
+            case "append log":
+                if (string.IsNullOrWhiteSpace(value))
+                    throw new InvalidOperationException("A log entry cannot be empty.");
+                var log = ReadLog(row.Value);
+                log.Add(new DevWorkflowLogEntry { Timestamp = DateTime.UtcNow, Text = value });
+                row.Value = JsonSerializer.Serialize(log);
+                break;
+            case "append list":
+                row.Value = AppendListJson(row.Value, value);
+                break;
+            case "remove from list":
+                row.Value = RemoveListTitle(row.Value, value);
+                break;
+            case "clear":
+                row.Value = row.Kind is "list" or "log" ? "[]" : row.Kind == "number" ? "0" : "";
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown completion action '{operation}'.");
+        }
+        if (!string.IsNullOrWhiteSpace(displayLabel)) row.DisplayLabel = displayLabel.Trim();
+        if (showOnHeader) row.ShowOnHeader = true;
+        row.UpdatedAt = DateTime.UtcNow;
+        db.Update(row);
+    }
+
+    private static string NormalizeMemoryValue(string kind, string value) => kind switch
+    {
+        "number" => decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture,
+            out decimal number)
+            ? number.ToString("0.############################", CultureInfo.InvariantCulture)
+            : throw new InvalidOperationException($"'{value}' is not a number."),
+        "list" => NormalizeListJson(value),
+        "log" => JsonSerializer.Serialize(ReadLog(value)),
+        _ => value
+    };
+
+    private static List<DevWorkflowLogEntry> ReadLog(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try { return JsonSerializer.Deserialize<List<DevWorkflowLogEntry>>(json) ?? []; }
+        catch (JsonException) { throw new InvalidOperationException("Stored log data is invalid."); }
+    }
+
+    private static string NormalizeListJson(string json)
+    {
+        using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "[]" : json);
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("List state must be a JSON array.");
+        string normalized = document.RootElement.GetRawText();
+        ParseList(normalized);
+        return normalized;
+    }
+
+    private static string AppendListJson(string existingJson, string itemsJson)
+    {
+        using var existing = JsonDocument.Parse(string.IsNullOrWhiteSpace(existingJson) ? "[]" : existingJson);
+        using var added = JsonDocument.Parse(itemsJson);
+        var items = existing.RootElement.EnumerateArray().Select(x => x.Clone()).ToList();
+        if (added.RootElement.ValueKind == JsonValueKind.Array)
+            items.AddRange(added.RootElement.EnumerateArray().Select(x => x.Clone()));
+        else if (added.RootElement.ValueKind == JsonValueKind.Object)
+            items.Add(added.RootElement.Clone());
+        else
+            throw new InvalidOperationException("Append to list needs a JSON item or array.");
+        string combined = JsonSerializer.Serialize(items);
+        ParseList(combined);
+        return combined;
+    }
+
+    private static string RemoveListTitle(string existingJson, string title)
+    {
+        using var existing = JsonDocument.Parse(string.IsNullOrWhiteSpace(existingJson) ? "[]" : existingJson);
+        string match = (title ?? "").Trim();
+        var items = existing.RootElement.EnumerateArray()
+            .Where(item => !TryGetJsonProperty(item, "title", out var property) ||
+                           property.ValueKind != JsonValueKind.String ||
+                           !string.Equals(property.GetString()?.Trim(), match,
+                               StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.Clone()).ToList();
+        return JsonSerializer.Serialize(items);
+    }
+
+    public static string FormatProjectMemory(DevWorkflowProjectMemory memory, int? logLimit = null)
+    {
+        if (memory.Kind == "log")
+        {
+            var entries = ReadLog(memory.Value).OrderByDescending(x => x.Timestamp);
+            if (logLimit is > 0) entries = entries.Take(logLimit.Value).OrderByDescending(x => x.Timestamp);
+            return string.Join("\n", entries.Select(x =>
+                $"{x.Timestamp.ToLocalTime():yyyy-MM-dd} — {x.Text}"));
+        }
+        if (memory.Kind == "list")
+        {
+            var parsed = ParseList(memory.Value);
+            return string.Join("\n\n", parsed.Items.Select(FormatPickedItem));
+        }
+        return memory.Value ?? "";
+    }
+
     public async Task<DevTemplateExpansionResult> ExpandProjectTemplateAsync(
         string username, string? template, DevWorkflowProject? project,
         IReadOnlyDictionary<string, string>? outputs = null)
@@ -898,6 +1257,36 @@ public class DevWorkflowService
                     string.Join("\n", applied.Select(x => x.Text));
         }
         expanded = ReplaceProjectPlaceholder(expanded, ProjectConstraintsPlaceholder, constraints);
+
+        var stateRows = project == null
+            ? []
+            : await GetProjectMemoryAsync(username, project.Id);
+        var stateByKey = stateRows.ToDictionary(x => x.Key, StringComparer.OrdinalIgnoreCase);
+        var stateMatches = Regex.Matches(
+                expanded, @"\{state\.([A-Za-z0-9_]+)(?::([0-9]+))?\}", RegexOptions.IgnoreCase)
+            .Cast<Match>().ToList();
+        var missingStateTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var match in stateMatches)
+        {
+            string key = match.Groups[1].Value;
+            int? limit = match.Groups[2].Success && int.TryParse(match.Groups[2].Value, out int parsedLimit)
+                ? parsedLimit
+                : null;
+            if (!stateByKey.TryGetValue(key, out var state) || string.IsNullOrWhiteSpace(state.Value))
+            {
+                missingStateTokens.Add(match.Value);
+                continue;
+            }
+            expanded = expanded.Replace(match.Value, FormatProjectMemory(state, limit),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        if (missingStateTokens.Count > 0)
+        {
+            var lines = expanded.Split('\n')
+                .Where(line => !missingStateTokens.Any(token =>
+                    line.Contains(token, StringComparison.OrdinalIgnoreCase)));
+            expanded = string.Join("\n", lines);
+        }
 
         var requestedNames = Regex.Matches(expanded, @"\{var\.([A-Za-z0-9_]+)\}", RegexOptions.IgnoreCase)
             .Select(match => match.Groups[1].Value)
@@ -1505,7 +1894,18 @@ public class DevWorkflowService
     {
         await InitAsync(); var conn = await _db.GetConnectionAsync();
         foreach (var step in await GetStepsAsync(item.Username, item.Id)) await conn.DeleteAsync(step);
+        foreach (var action in await GetCompletionActionsAsync(item.Username, item.Id))
+            await conn.DeleteAsync(action);
         await conn.DeleteAsync(item);
+    }
+
+    public async Task<List<DevWorkflowCompletionAction>> GetCompletionActionsAsync(
+        string username, int workflowId)
+    {
+        await InitAsync();
+        return await (await _db.GetConnectionAsync()).Table<DevWorkflowCompletionAction>()
+            .Where(x => x.Username == username && x.WorkflowId == workflowId)
+            .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
     }
 
     public async Task<List<DevWorkflowStep>> GetStepsAsync(string username, int workflowId)
@@ -2245,6 +2645,9 @@ public class DevWorkflowService
             foreach (var order in db.Table<DevProjectConstraintOrder>()
                          .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
                 db.Delete(order);
+            foreach (var memory in db.Table<DevWorkflowProjectMemory>()
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
+                db.Delete(memory);
             db.Delete(project);
         });
         if (await GetLastUsedProjectIdAsync() == project.Id)
@@ -2416,7 +2819,8 @@ public class DevWorkflowService
     }
 
     public async Task SaveWorkflowWithStepsAsync(
-        DevWorkflow workflow, IReadOnlyList<DevWorkflowStep> steps)
+        DevWorkflow workflow, IReadOnlyList<DevWorkflowStep> steps,
+        IReadOnlyList<DevWorkflowCompletionAction>? completionActions = null)
     {
         await SaveWorkflowAsync(workflow);
         var conn = await _db.GetConnectionAsync();
@@ -2431,6 +2835,25 @@ public class DevWorkflowService
             step.WorkflowId = workflow.Id;
             step.SortOrder = i;
             await SaveStepAsync(step);
+        }
+        if (completionActions == null) return;
+        var existingActions = await GetCompletionActionsAsync(workflow.Username, workflow.Id);
+        var retainedActionIds = completionActions.Where(x => x.Id > 0).Select(x => x.Id).ToHashSet();
+        foreach (var removed in existingActions.Where(x => !retainedActionIds.Contains(x.Id)))
+            await conn.DeleteAsync(removed);
+        for (int i = 0; i < completionActions.Count; i++)
+        {
+            var action = completionActions[i];
+            action.Username = workflow.Username;
+            action.WorkflowId = workflow.Id;
+            action.SortOrder = i;
+            action.Operation = action.Operation.Trim().ToLowerInvariant();
+            action.StateKey = NormalizeMemoryKey(action.StateKey);
+            action.StateKind = NormalizeMemoryKind(action.StateKind);
+            action.ValueTemplate = (action.ValueTemplate ?? "").ReplaceLineEndings("\n").Trim();
+            action.DisplayLabel = (action.DisplayLabel ?? "").ReplaceLineEndings("\n").Trim();
+            action.ShowOnHeader ??= false;
+            if (action.Id == 0) await conn.InsertAsync(action); else await conn.UpdateAsync(action);
         }
     }
 
