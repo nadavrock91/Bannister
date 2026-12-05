@@ -42,6 +42,24 @@ public class ClipsExperimentService
                 "ADD COLUMN IsQueued INTEGER NOT NULL DEFAULT 0");
         }
         catch { }
+        try
+        {
+            await conn.ExecuteAsync(
+                "ALTER TABLE ClipsExperimentItem " +
+                "ADD COLUMN QueuePlacement TEXT NOT NULL DEFAULT ''");
+        }
+        catch { }
+        try
+        {
+            await conn.ExecuteAsync(
+                "ALTER TABLE ClipsExperimentItem " +
+                "ADD COLUMN IsQueueParked INTEGER NOT NULL DEFAULT 0");
+        }
+        catch { }
+        await conn.ExecuteAsync(
+            "UPDATE ClipsExperimentItem SET QueuePlacement = '' WHERE QueuePlacement IS NULL");
+        await conn.ExecuteAsync(
+            "UPDATE ClipsExperimentItem SET IsQueueParked = 0 WHERE IsQueueParked IS NULL");
         _initialized = true;
     }
 
@@ -219,6 +237,165 @@ public class ClipsExperimentService
             .ThenByDescending(item => item.StartDate ?? item.EndDate)
             .ThenByDescending(item => item.CreatedDate)
             .ToList();
+    }
+
+    public async Task<(List<ClipsExperimentItem> UpNext, List<ClipsExperimentItem> Eventually)>
+        BalanceQueueAsync(string username, int experimentId, int upNextLimit)
+    {
+        var queuedItems = await GetQueuedExperimentItemsAsync(username, experimentId);
+        upNextLimit = Math.Max(0, upNextLimit);
+        var changed = false;
+
+        for (var index = 0; index < queuedItems.Count; index++)
+        {
+            var item = queuedItems[index];
+            if (item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext ||
+                item.QueuePlacement == ClipsExperimentQueuePlacement.Eventually)
+                continue;
+
+            item.QueuePlacement = index < upNextLimit
+                ? ClipsExperimentQueuePlacement.UpNext
+                : ClipsExperimentQueuePlacement.Eventually;
+            item.IsQueueParked = false;
+            changed = true;
+        }
+
+        var upNext = queuedItems
+            .Where(item => item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext)
+            .OrderBy(item => item.SortOrder)
+            .ThenByDescending(item => item.CreatedDate)
+            .ToList();
+        var eventually = queuedItems
+            .Where(item => item.QueuePlacement == ClipsExperimentQueuePlacement.Eventually)
+            .OrderBy(item => item.SortOrder)
+            .ThenByDescending(item => item.CreatedDate)
+            .ToList();
+
+        foreach (var item in upNext.Where(item => item.IsQueueParked))
+        {
+            item.IsQueueParked = false;
+            changed = true;
+        }
+
+        while (upNext.Count < upNextLimit)
+        {
+            var promotable = eventually.FirstOrDefault(item => !item.IsQueueParked);
+            if (promotable == null) break;
+            eventually.Remove(promotable);
+            promotable.QueuePlacement = ClipsExperimentQueuePlacement.UpNext;
+            promotable.IsQueueParked = false;
+            upNext.Add(promotable);
+            changed = true;
+        }
+
+        if (upNext.Count > upNextLimit)
+        {
+            var extras = upNext.Skip(upNextLimit).ToList();
+            upNext.RemoveRange(upNextLimit, extras.Count);
+            foreach (var item in extras)
+            {
+                item.QueuePlacement = ClipsExperimentQueuePlacement.Eventually;
+                item.IsQueueParked = false;
+            }
+            eventually.InsertRange(0, extras);
+            changed = true;
+        }
+
+        changed |= NormalizeQueueList(upNext, ClipsExperimentQueuePlacement.UpNext);
+        changed |= NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
+        if (changed)
+            await SaveQueueListsAsync(upNext, eventually);
+        return (upNext, eventually);
+    }
+
+    public async Task PlaceInQueueAsync(
+        ClipsExperimentItem item,
+        string username,
+        int experimentId,
+        int upNextLimit,
+        string placement,
+        bool parked,
+        bool atTopOfEventually = false)
+    {
+        var lists = await BalanceQueueAsync(username, experimentId, upNextLimit);
+        if (item.Id != 0)
+        {
+            lists.UpNext.RemoveAll(existing => existing.Id == item.Id);
+            lists.Eventually.RemoveAll(existing => existing.Id == item.Id);
+        }
+
+        item.IsQueued = true;
+        if (placement == ClipsExperimentQueuePlacement.UpNext && upNextLimit > 0)
+        {
+            if (lists.UpNext.Count >= upNextLimit && lists.UpNext.Count > 0)
+            {
+                var demoted = lists.UpNext[^1];
+                lists.UpNext.RemoveAt(lists.UpNext.Count - 1);
+                demoted.QueuePlacement = ClipsExperimentQueuePlacement.Eventually;
+                demoted.IsQueueParked = false;
+                lists.Eventually.Insert(0, demoted);
+            }
+            item.QueuePlacement = ClipsExperimentQueuePlacement.UpNext;
+            item.IsQueueParked = false;
+            lists.UpNext.Add(item);
+        }
+        else
+        {
+            item.QueuePlacement = ClipsExperimentQueuePlacement.Eventually;
+            item.IsQueueParked = parked;
+            if (atTopOfEventually)
+                lists.Eventually.Insert(0, item);
+            else
+                lists.Eventually.Add(item);
+        }
+
+        NormalizeQueueList(lists.UpNext, ClipsExperimentQueuePlacement.UpNext);
+        NormalizeQueueList(lists.Eventually, ClipsExperimentQueuePlacement.Eventually);
+        await SaveQueueListsAsync(lists.UpNext, lists.Eventually);
+        await BalanceQueueAsync(username, experimentId, upNextLimit);
+    }
+
+    public async Task SaveQueueListOrderAsync(
+        IReadOnlyList<ClipsExperimentItem> items,
+        string placement)
+    {
+        for (var index = 0; index < items.Count; index++)
+        {
+            items[index].SortOrder = index;
+            items[index].QueuePlacement = placement;
+            if (placement == ClipsExperimentQueuePlacement.UpNext)
+                items[index].IsQueueParked = false;
+            await SaveExperimentItemAsync(items[index]);
+        }
+    }
+
+    private static bool NormalizeQueueList(
+        IReadOnlyList<ClipsExperimentItem> items,
+        string placement)
+    {
+        var changed = false;
+        for (var index = 0; index < items.Count; index++)
+        {
+            if (items[index].SortOrder != index)
+            {
+                items[index].SortOrder = index;
+                changed = true;
+            }
+            if (items[index].QueuePlacement != placement)
+            {
+                items[index].QueuePlacement = placement;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private async Task SaveQueueListsAsync(
+        IEnumerable<ClipsExperimentItem> upNext,
+        IEnumerable<ClipsExperimentItem> eventually)
+    {
+        foreach (var item in upNext.Concat(eventually))
+            await SaveExperimentItemAsync(item);
     }
 
     private static List<ClipsExperimentItem> OrderExperimentItems(

@@ -49,7 +49,15 @@ public class ClipsExperimentItem
     public int SortOrder { get; set; }
     public bool IsRun { get; set; }
     public bool IsQueued { get; set; }
+    public string QueuePlacement { get; set; } = "";
+    public bool IsQueueParked { get; set; }
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
+}
+
+public static class ClipsExperimentQueuePlacement
+{
+    public const string UpNext = "UpNext";
+    public const string Eventually = "Eventually";
 }
 
 public class ClipsExperimentQueueSettings

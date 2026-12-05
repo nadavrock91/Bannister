@@ -1159,7 +1159,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         string sectionKey,
         string heading,
         List<ClipsExperimentItem> items,
-        List<ClipsExperimentItem> queuedItems,
         int upNextLimit,
         bool isUpNext,
         bool showSettingsButton)
@@ -1220,6 +1219,19 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontAttributes = FontAttributes.Bold
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
             AddExperimentModeBadge(stack, item);
+            if (item.IsQueueParked)
+            {
+                stack.Children.Add((new Label
+                {
+                    Text = "parked",
+                    FontSize = 11,
+                    FontAttributes = FontAttributes.Bold,
+                    Padding = new Thickness(8, 3),
+                    HorizontalOptions = LayoutOptions.Start
+                })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText, ThemeKey.CardText2)
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningBackground));
+            }
             stack.Children.Add((new Label
             {
                 Text = FormatDateRange(item),
@@ -1230,7 +1242,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             if (isUpNext)
                 AddDynamicExperimentControls(stack, item);
 
-            var index = queuedItems.IndexOf(item);
+            var index = items.IndexOf(item);
             var reorderRow = new HorizontalStackLayout { Spacing = 6 };
             var up = MakeButton("↑", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
             up.FontSize = 12;
@@ -1240,9 +1252,14 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             up.Clicked += async (_, _) =>
             {
                 if (index <= 0) return;
-                (queuedItems[index - 1], queuedItems[index]) =
-                    (queuedItems[index], queuedItems[index - 1]);
-                await SaveQueuedOrderAsync(queuedItems);
+                (items[index - 1], items[index]) =
+                    (items[index], items[index - 1]);
+                await _service.SaveQueueListOrderAsync(
+                    items,
+                    isUpNext
+                        ? ClipsExperimentQueuePlacement.UpNext
+                        : ClipsExperimentQueuePlacement.Eventually);
+                await RefreshAsync();
             };
             reorderRow.Children.Add(up);
 
@@ -1250,13 +1267,18 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             down.FontSize = 12;
             down.HeightRequest = 30;
             down.WidthRequest = 40;
-            down.IsEnabled = index >= 0 && index < queuedItems.Count - 1;
+            down.IsEnabled = index >= 0 && index < items.Count - 1;
             down.Clicked += async (_, _) =>
             {
-                if (index < 0 || index >= queuedItems.Count - 1) return;
-                (queuedItems[index + 1], queuedItems[index]) =
-                    (queuedItems[index], queuedItems[index + 1]);
-                await SaveQueuedOrderAsync(queuedItems);
+                if (index < 0 || index >= items.Count - 1) return;
+                (items[index + 1], items[index]) =
+                    (items[index], items[index + 1]);
+                await _service.SaveQueueListOrderAsync(
+                    items,
+                    isUpNext
+                        ? ClipsExperimentQueuePlacement.UpNext
+                        : ClipsExperimentQueuePlacement.Eventually);
+                await RefreshAsync();
             };
             reorderRow.Children.Add(down);
             stack.Children.Add(reorderRow);
@@ -1266,11 +1288,19 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 ThemeKey.NeutralButtonBackground,
                 ThemeKey.CardText1);
             moveAcrossBoundary.HorizontalOptions = LayoutOptions.Start;
-            moveAcrossBoundary.IsEnabled = isUpNext
-                ? queuedItems.Count > upNextLimit
-                : upNextLimit > 0;
+            moveAcrossBoundary.IsEnabled = isUpNext || upNextLimit > 0;
             moveAcrossBoundary.Clicked += async (_, _) =>
-                await MoveQueuedItemAcrossBoundaryAsync(item, queuedItems, upNextLimit, isUpNext);
+            {
+                await PlaceExperimentInQueueAsync(
+                    item,
+                    upNextLimit,
+                    isUpNext
+                        ? ClipsExperimentQueuePlacement.Eventually
+                        : ClipsExperimentQueuePlacement.UpNext,
+                    parked: isUpNext,
+                    atTopOfEventually: isUpNext);
+                await RefreshAsync();
+            };
             stack.Children.Add(moveAcrossBoundary);
 
             if (isUpNext)
@@ -1305,48 +1335,20 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private async Task MoveQueuedItemAcrossBoundaryAsync(
+    private Task PlaceExperimentInQueueAsync(
         ClipsExperimentItem item,
-        List<ClipsExperimentItem> queuedItems,
         int upNextLimit,
-        bool isUpNext)
-    {
-        if (!isUpNext && upNextLimit <= 0) return;
-        if (!queuedItems.Remove(item)) return;
-        if (isUpNext)
-        {
-            var firstEventuallyIndex = Math.Min(upNextLimit, queuedItems.Count);
-            queuedItems.Insert(firstEventuallyIndex, item);
-        }
-        else
-        {
-            var endOfUpNextIndex = Math.Min(upNextLimit - 1, queuedItems.Count);
-            queuedItems.Insert(endOfUpNextIndex, item);
-        }
-        await SaveQueuedOrderAsync(queuedItems);
-    }
-
-    private async Task SaveQueuedOrderAsync(List<ClipsExperimentItem> queuedItems)
-    {
-        for (var index = 0; index < queuedItems.Count; index++)
-        {
-            queuedItems[index].SortOrder = index;
-            await _service.SaveExperimentItemAsync(queuedItems[index]);
-        }
-        await RefreshAsync();
-    }
-
-    private async Task QueueExperimentAtEndAsync(ClipsExperimentItem item)
-    {
-        var queuedItems = await _service.GetQueuedExperimentItemsAsync(
+        string placement,
+        bool parked,
+        bool atTopOfEventually = false) =>
+        _service.PlaceInQueueAsync(
+            item,
             _auth.CurrentUsername,
-            item.ExperimentId);
-        item.IsQueued = true;
-        item.SortOrder = queuedItems.Count == 0
-            ? 0
-            : queuedItems.Max(existing => existing.SortOrder) + 1;
-        await _service.SaveExperimentItemAsync(item);
-    }
+            item.ExperimentId,
+            upNextLimit,
+            placement,
+            parked,
+            atTopOfEventually);
 
     private async Task ShowUpNextPerDayPopupAsync()
     {
@@ -1440,11 +1442,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var dataPoints = await _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id);
         var allItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
         var unrunItems = await _service.GetUnrunExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
-        var queuedItems = await _service.GetQueuedExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
         var queueSettings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername);
         var upNextLimit = Math.Max(0, queueSettings.GetLimit(DateTime.Today.DayOfWeek));
-        var upNextItems = queuedItems.Take(upNextLimit).ToList();
-        var eventualItems = queuedItems.Skip(upNextLimit).ToList();
+        var queueLists = await _service.BalanceQueueAsync(
+            _auth.CurrentUsername,
+            experiment.Id,
+            upNextLimit);
+        var upNextItems = queueLists.UpNext;
+        var eventualItems = queueLists.Eventually;
+        var queuedItems = upNextItems.Concat(eventualItems).ToList();
         var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
         unrunItems = unrunItems
             .Where(item =>
@@ -1456,15 +1462,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             "Up Next",
             $"Up Next ({upNextItems.Count} of {upNextLimit} today)",
             upNextItems,
-            queuedItems,
             upNextLimit,
             isUpNext: true,
             showSettingsButton: true);
         BuildQueuedExperimentSection(
             "Do Eventually",
-            $"Do Eventually ({eventualItems.Count})",
+            $"Do Eventually ({eventualItems.Count}, {eventualItems.Count(item => item.IsQueueParked)} parked)",
             eventualItems,
-            queuedItems,
             upNextLimit,
             isUpNext: false,
             showSettingsButton: false);
@@ -1603,7 +1607,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     IsQueued = true,
                     CreatedDate = DateTime.UtcNow
                 };
-                await QueueExperimentAtEndAsync(item);
+                await PlaceExperimentInQueueAsync(
+                    item,
+                    upNextLimit,
+                    ClipsExperimentQueuePlacement.Eventually,
+                    parked: false);
             }
             finally { _busy = false; }
             await RefreshAsync();
@@ -1840,13 +1848,16 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Title = item.Title,
                 Reason = string.IsNullOrWhiteSpace(item.Description) ? "No steps in process." : item.Description
             }).ToList();
-            if (!await ShowPriorityApprovalAsync(currentRanking, upNextLimit)) return;
+            if (!await ShowPriorityApprovalAsync(
+                    currentRanking,
+                    upNextItems.Count,
+                    upNextLimit)) return;
             await ApplyPriorityRankingAsync(currentRanking, queuedItems);
             await RefreshAsync();
         };
         _content.Children.Add(editPriority);
 
-        BuildExperimentItemsSection("Not Yet Run", unrunItems, true);
+        BuildExperimentItemsSection("Not Yet Run", unrunItems, true, upNextLimit);
         BuildExperimentItemsSection(
             "Completed",
             allItems
@@ -1860,7 +1871,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             false);
     }
 
-    private void BuildExperimentItemsSection(string heading, List<ClipsExperimentItem> items, bool canMarkRun)
+    private void BuildExperimentItemsSection(
+        string heading,
+        List<ClipsExperimentItem> items,
+        bool canMarkRun,
+        int upNextLimit = 0)
     {
         var isExpanded = _expandedExperimentSections.Contains(heading);
         var sectionToggle = MakeButton(
@@ -1908,7 +1923,11 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3));
-            var buttons = new HorizontalStackLayout { Spacing = 8 };
+            var buttons = new FlexLayout
+            {
+                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                Direction = Microsoft.Maui.Layouts.FlexDirection.Row
+            };
             if (canMarkRun)
             {
                 var startExperiment = MakeButton(
@@ -1924,16 +1943,36 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     await RefreshAsync();
                 };
                 buttons.Children.Add(markRun);
-                var queueBtn = MakeButton(
-                    item.IsQueued ? "Remove from Queue" : "Add to Queue",
-                    item.IsQueued ? ThemeKey.WarningBackground : ThemeKey.SuccessBackground,
-                    item.IsQueued ? ThemeKey.WarningText : ThemeKey.SuccessText);
-                queueBtn.Clicked += async (_, _) =>
+                var addToUpNext = MakeButton(
+                    "Add to Up Next",
+                    ThemeKey.SuccessBackground,
+                    ThemeKey.SuccessText);
+                addToUpNext.IsEnabled = upNextLimit > 0;
+                addToUpNext.Clicked += async (_, _) =>
                 {
-                    await QueueExperimentAtEndAsync(item);
+                    await PlaceExperimentInQueueAsync(
+                        item,
+                        upNextLimit,
+                        ClipsExperimentQueuePlacement.UpNext,
+                        parked: false);
                     await RefreshAsync();
                 };
-                buttons.Children.Add(queueBtn);
+                buttons.Children.Add(addToUpNext);
+
+                var addToEventually = MakeButton(
+                    "Add to Do Eventually",
+                    ThemeKey.NeutralButtonBackground,
+                    ThemeKey.CardText1);
+                addToEventually.Clicked += async (_, _) =>
+                {
+                    await PlaceExperimentInQueueAsync(
+                        item,
+                        upNextLimit,
+                        ClipsExperimentQueuePlacement.Eventually,
+                        parked: true);
+                    await RefreshAsync();
+                };
+                buttons.Children.Add(addToEventually);
             }
             else
             {
@@ -2892,7 +2931,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task<bool> ShowPriorityApprovalAsync(
         List<ParsedPriorityItem> ranking,
-        int? upNextCutoff = null)
+        int? upNextCutoff = null,
+        int? upNextDailyLimit = null)
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
@@ -2924,20 +2964,24 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 };
                 var up = MakeButton("↑", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
                 up.WidthRequest = 42;
-                up.IsEnabled = index > 0;
+                var isFirstEventuallyItem = upNextCutoff.HasValue && index == upNextCutoff.Value;
+                up.IsEnabled = index > 0 && !isFirstEventuallyItem;
                 up.Clicked += (_, _) =>
                 {
-                    if (currentIndex <= 0) return;
+                    if (currentIndex <= 0 ||
+                        (upNextCutoff.HasValue && currentIndex == upNextCutoff.Value)) return;
                     (ranking[currentIndex - 1], ranking[currentIndex]) =
                         (ranking[currentIndex], ranking[currentIndex - 1]);
                     RenderRanking();
                 };
                 var down = MakeButton("↓", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
                 down.WidthRequest = 42;
-                down.IsEnabled = index < ranking.Count - 1;
+                var isLastUpNextItem = upNextCutoff.HasValue && index + 1 == upNextCutoff.Value;
+                down.IsEnabled = index < ranking.Count - 1 && !isLastUpNextItem;
                 down.Clicked += (_, _) =>
                 {
-                    if (currentIndex >= ranking.Count - 1) return;
+                    if (currentIndex >= ranking.Count - 1 ||
+                        (upNextCutoff.HasValue && currentIndex + 1 == upNextCutoff.Value)) return;
                     (ranking[currentIndex + 1], ranking[currentIndex]) =
                         (ranking[currentIndex], ranking[currentIndex + 1]);
                     RenderRanking();
@@ -2974,7 +3018,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 list.Children.Add((new Label
                 {
-                    Text = $"All queued items are Up Next today (daily limit {upNextCutoff.Value}).",
+                    Text = $"All queued items are Up Next today (daily limit {upNextDailyLimit ?? upNextCutoff.Value}).",
                     FontSize = 12,
                     HorizontalTextAlignment = TextAlignment.Center
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
