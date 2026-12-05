@@ -23,10 +23,14 @@ public class PromptComparisonService
         await conn.CreateTableAsync<PromptComparisonTemplate>();
         await conn.CreateTableAsync<PromptComparisonBatch>();
         await conn.CreateTableAsync<PromptComparisonTrial>();
+        try { await conn.ExecuteAsync("ALTER TABLE prompt_comparison_groups ADD COLUMN CriteriaJson TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE prompt_comparison_groups ADD COLUMN BatchFieldsJson TEXT NOT NULL DEFAULT ''"); } catch { }
         await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET Name = '' WHERE Name IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET Notes = '' WHERE Notes IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET CriteriaText = '' WHERE CriteriaText IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET BatchFieldsText = '' WHERE BatchFieldsText IS NULL");
+        await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET CriteriaJson = '' WHERE CriteriaJson IS NULL");
+        await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET BatchFieldsJson = '' WHERE BatchFieldsJson IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET MinimumTrials = 2 WHERE MinimumTrials IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_groups SET Archived = 0 WHERE Archived IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_targets SET ModelName = '' WHERE ModelName IS NULL");
@@ -44,6 +48,22 @@ public class PromptComparisonService
         await conn.ExecuteAsync("UPDATE prompt_comparison_trials SET FilledPrompt = '' WHERE FilledPrompt IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_trials SET ScoresJson = '{}' WHERE ScoresJson IS NULL");
         await conn.ExecuteAsync("UPDATE prompt_comparison_trials SET Notes = '' WHERE Notes IS NULL");
+        var groups = await conn.Table<PromptComparisonGroup>().ToListAsync();
+        foreach (var group in groups)
+        {
+            var changed = false;
+            if (string.IsNullOrWhiteSpace(group.CriteriaJson))
+            {
+                group.CriteriaJson = JsonSerializer.Serialize(ParseCriteria(group.CriteriaText), JsonOptions);
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(group.BatchFieldsJson))
+            {
+                group.BatchFieldsJson = JsonSerializer.Serialize(ParseFieldNames(group.BatchFieldsText), JsonOptions);
+                changed = true;
+            }
+            if (changed) await conn.UpdateAsync(group);
+        }
         _initialized = true;
     }
 
@@ -82,6 +102,82 @@ public class PromptComparisonService
             .Where(value => value.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    public static IReadOnlyList<PromptComparisonCriterion> GetCriteria(PromptComparisonGroup group)
+    {
+        if (!string.IsNullOrWhiteSpace(group.CriteriaJson))
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<List<PromptComparisonCriterion>>(group.CriteriaJson, JsonOptions) ?? [];
+            }
+            catch { }
+        }
+        return ParseCriteria(group.CriteriaText);
+    }
+
+    public static IReadOnlyList<string> GetBatchFields(PromptComparisonGroup group)
+    {
+        if (!string.IsNullOrWhiteSpace(group.BatchFieldsJson))
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<List<string>>(group.BatchFieldsJson, JsonOptions) ?? [];
+            }
+            catch { }
+        }
+        return ParseFieldNames(group.BatchFieldsText);
+    }
+
+    public async Task SaveGroupDefinitionsAsync(
+        PromptComparisonGroup group,
+        IReadOnlyList<PromptComparisonCriterion> criteria,
+        IReadOnlyList<string> batchFields,
+        IReadOnlyDictionary<string, string> criterionRenames,
+        IReadOnlyDictionary<string, string> batchFieldRenames)
+    {
+        if (_db.IsReadOnly) return;
+        await InitializeAsync();
+        group.CriteriaJson = JsonSerializer.Serialize(criteria, JsonOptions);
+        group.BatchFieldsJson = JsonSerializer.Serialize(batchFields, JsonOptions);
+        group.CriteriaText = string.Join("\n", criteria.Select(item => $"{item.Name} | {item.Minimum:g}-{item.Maximum:g}"));
+        group.BatchFieldsText = string.Join("\n", batchFields);
+
+        var conn = await _db.GetConnectionAsync();
+        var trials = group.Id == 0
+            ? new List<PromptComparisonTrial>()
+            : await conn.Table<PromptComparisonTrial>().Where(item => item.GroupId == group.Id).ToListAsync();
+        var batches = group.Id == 0
+            ? new List<PromptComparisonBatch>()
+            : await conn.Table<PromptComparisonBatch>().Where(item => item.GroupId == group.Id).ToListAsync();
+
+        foreach (var trial in trials)
+            trial.ScoresJson = RenameKeys(trial.ScoresJson, criterionRenames, ReadScores);
+        foreach (var batch in batches)
+            batch.BatchValuesJson = RenameKeys(batch.BatchValuesJson, batchFieldRenames, ReadValues);
+
+        await conn.RunInTransactionAsync(db =>
+        {
+            if (group.Id == 0) db.Insert(group); else db.Update(group);
+            foreach (var trial in trials) db.Update(trial);
+            foreach (var batch in batches) db.Update(batch);
+        });
+    }
+
+    private static string RenameKeys<T>(
+        string json,
+        IReadOnlyDictionary<string, string> renames,
+        Func<string, Dictionary<string, T>> read)
+    {
+        if (renames.Count == 0) return json;
+        var values = read(json);
+        var moved = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rename in renames)
+            if (values.TryGetValue(rename.Key, out var value)) moved[rename.Value] = value;
+        foreach (var oldName in renames.Keys) values.Remove(oldName);
+        foreach (var move in moved) values[move.Key] = move.Value;
+        return JsonSerializer.Serialize(values, JsonOptions);
+    }
 
     public static IReadOnlyList<string> DetectPlaceholders(string templateText) =>
         Regex.Matches(templateText ?? "", "\\{([^{}]+)\\}")
@@ -238,7 +334,7 @@ public class PromptComparisonService
         var batches = (await GetBatchesAsync(username, group.Id)).Where(item => item.TargetId == targetId).ToList();
         var batchIds = batches.Select(item => item.Id).ToHashSet();
         var trials = (await GetTrialsAsync(username, group.Id)).Where(item => batchIds.Contains(item.BatchId)).ToList();
-        var criteria = ParseCriteria(group.CriteriaText);
+        var criteria = GetCriteria(group);
         return templates.Select(template =>
         {
             var templateTrials = trials.Where(item => item.TemplateId == template.Id).ToList();

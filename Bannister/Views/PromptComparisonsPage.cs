@@ -9,12 +9,14 @@ public class PromptComparisonsPage : ModeThemedPage
 {
     private readonly AuthService _auth;
     private readonly PromptComparisonService _service;
-    private readonly VerticalStackLayout _content = new() { Padding = 16, Spacing = 12 };
-    private readonly Picker _groupPicker;
+    private readonly ScrollView _scroll = new();
+    private readonly SemaphoreSlim _renderGate = new(1, 1);
+    private readonly SemaphoreSlim _groupLoadGate = new(1, 1);
+    private VerticalStackLayout _content = CreatePageContent();
     private List<PromptComparisonGroup> _groups = [];
     private PromptComparisonGroup? _group;
     private string _tab = "Targets";
-    private bool _loading;
+    private int _renderRequest;
     private int _compareTargetId;
     private int _libraryTargetId;
 
@@ -23,18 +25,8 @@ public class PromptComparisonsPage : ModeThemedPage
         _auth = auth;
         _service = service;
         Title = "Prompt Comparisons";
-        _groupPicker = MakePicker("Choose a comparison group");
-        _groupPicker.SelectedIndexChanged += async (_, _) =>
-        {
-            if (_loading) return;
-            _group = _groupPicker.SelectedIndex >= 0 && _groupPicker.SelectedIndex < _groups.Count
-                ? _groups[_groupPicker.SelectedIndex]
-                : null;
-            _compareTargetId = 0;
-            _libraryTargetId = 0;
-            await RenderAsync();
-        };
-        Content = new ScrollView { Content = _content };
+        _scroll.Content = _content;
+        Content = _scroll;
     }
 
     protected override async void OnAppearing()
@@ -45,28 +37,62 @@ public class PromptComparisonsPage : ModeThemedPage
 
     private async Task LoadGroupsAsync(int selectId = 0)
     {
-        _loading = true;
+        await _groupLoadGate.WaitAsync();
         try
         {
             var currentId = selectId != 0 ? selectId : _group?.Id ?? 0;
             _groups = await _service.GetGroupsAsync(_auth.CurrentUsername);
-            _groupPicker.ItemsSource = _groups.Select(item => item.Name).ToList();
             var index = _groups.FindIndex(item => item.Id == currentId);
-            _groupPicker.SelectedIndex = index >= 0 ? index : (_groups.Count > 0 ? 0 : -1);
-            _group = _groupPicker.SelectedIndex >= 0 ? _groups[_groupPicker.SelectedIndex] : null;
+            index = index >= 0 ? index : (_groups.Count > 0 ? 0 : -1);
+            _group = index >= 0 ? _groups[index] : null;
         }
-        finally { _loading = false; }
+        finally { _groupLoadGate.Release(); }
         await RenderAsync();
     }
 
-    private async Task RenderAsync()
+    private Task RenderAsync()
     {
-        _content.Children.Clear();
+        var request = Interlocked.Increment(ref _renderRequest);
+        return RenderAsync(request);
+    }
+
+    private async Task RenderAsync(int request)
+    {
+        await _renderGate.WaitAsync();
+        try
+        {
+            if (request != Volatile.Read(ref _renderRequest)) return;
+            var nextContent = CreatePageContent();
+            _content = nextContent;
+            await RenderCoreAsync();
+            if (request == Volatile.Read(ref _renderRequest))
+                _scroll.Content = nextContent;
+        }
+        finally { _renderGate.Release(); }
+    }
+
+    private async Task RenderCoreAsync()
+    {
         _content.Children.Add(PageText("Prompt Comparisons", 22, FontAttributes.Bold, ThemeKey.PageText1));
         _content.Children.Add(PageText(
             "Compare any prompting methodology against any model. All inputs and rating criteria come from your group definitions.",
             13, FontAttributes.None, ThemeKey.PageText2));
 
+        _content.Children.Add(PageText("Comparison group", 13, FontAttributes.Bold, ThemeKey.PageText1));
+        var groupPicker = MakePicker("Choose a comparison group");
+        groupPicker.ItemsSource = _groups.Select(item => item.Name).ToList();
+        groupPicker.SelectedIndex = _group == null ? -1 : _groups.FindIndex(item => item.Id == _group.Id);
+        groupPicker.SelectedIndexChanged += async (_, _) =>
+        {
+            var selectedIndex = groupPicker.SelectedIndex;
+            if (selectedIndex < 0 || selectedIndex >= _groups.Count) return;
+            var selected = _groups[selectedIndex];
+            if (_group?.Id == selected.Id) return;
+            _group = selected;
+            _compareTargetId = 0;
+            _libraryTargetId = 0;
+            await RenderAsync();
+        };
         var groupRow = new Grid
         {
             ColumnDefinitions =
@@ -78,8 +104,8 @@ public class PromptComparisonsPage : ModeThemedPage
             },
             ColumnSpacing = 6
         };
-        groupRow.Add(_groupPicker, 0, 0);
-        var add = MakeButton("Add group", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+        groupRow.Add(groupPicker, 0, 0);
+        var add = MakeButton("Add group", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         add.Clicked += async (_, _) =>
         {
             var item = new PromptComparisonGroup { Username = _auth.CurrentUsername };
@@ -118,7 +144,7 @@ public class PromptComparisonsPage : ModeThemedPage
             var button = MakeButton(
                 name,
                 _tab == name ? ThemeKey.ButtonPrimaryBackground : ThemeKey.NeutralButtonBackground,
-                _tab == name ? ThemeKey.ButtonPrimaryText : ThemeKey.CardText1);
+                _tab == name ? ThemeKey.ButtonPrimaryText : ThemeKey.NeutralButtonText);
             button.Clicked += async (_, _) => { _tab = selected; await RenderAsync(); };
             tabs.Children.Add(button);
         }
@@ -135,10 +161,12 @@ public class PromptComparisonsPage : ModeThemedPage
         }
     }
 
+    private static VerticalStackLayout CreatePageContent() => new() { Padding = 16, Spacing = 12 };
+
     private async Task BuildTargetsAsync()
     {
         var targets = await _service.GetTargetsAsync(_auth.CurrentUsername, _group!.Id);
-        var add = MakeButton("Add target", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+        var add = MakeButton("Add target", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         add.HorizontalOptions = LayoutOptions.Fill;
         add.Clicked += async (_, _) =>
         {
@@ -176,7 +204,7 @@ public class PromptComparisonsPage : ModeThemedPage
     {
         var templates = await _service.GetTemplatesAsync(_auth.CurrentUsername, _group!.Id);
         var allTemplates = await _service.GetTemplatesAsync(_auth.CurrentUsername, _group.Id, includeArchived: true);
-        var add = MakeButton("Add template", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+        var add = MakeButton("Add template", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         add.HorizontalOptions = LayoutOptions.Fill;
         add.Clicked += async (_, _) =>
         {
@@ -200,7 +228,7 @@ public class PromptComparisonsPage : ModeThemedPage
             var copy = MakeButton("Copy template", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
             copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(template.TemplateText);
             buttons.Children.Add(copy);
-            var edit = MakeButton("Edit", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+            var edit = MakeButton("Edit", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
             edit.Clicked += async (_, _) => { if (await ShowTemplateEditorAsync(template, allTemplates)) await RenderAsync(); };
             buttons.Children.Add(edit);
             var archive = MakeButton("Archive", ThemeKey.WarningBackground, ThemeKey.WarningText);
@@ -352,7 +380,7 @@ public class PromptComparisonsPage : ModeThemedPage
 
     private DataGridView BuildComparisonGrid(List<PromptTemplateStatistics> stats, string title)
     {
-        var criteria = PromptComparisonService.ParseCriteria(_group!.CriteriaText);
+        var criteria = PromptComparisonService.GetCriteria(_group!);
         var headers = new List<string> { "Template", "Trials" };
         headers.AddRange(criteria.Select(item => item.Name));
         headers.AddRange(["Overall", "Best overall", "Last used"]);
@@ -408,21 +436,137 @@ public class PromptComparisonsPage : ModeThemedPage
     {
         var name = MakeEntry("Group name"); name.Text = item.Name;
         var notes = MakeEditor("Notes"); notes.Text = item.Notes;
-        var criteria = MakeEditor("One criterion per line; optional Name | min-max"); criteria.Text = item.CriteriaText;
-        var fields = MakeEditor("One batch field name per line"); fields.Text = item.BatchFieldsText;
-        var form = Form(
-            ("Name", name), ("Notes", notes), ("Criteria", criteria), ("Batch fields", fields));
+        var criterionRows = new List<CriterionEditorRow>();
+        var criterionList = new VerticalStackLayout { Spacing = 8 };
+        var fieldRows = new List<FieldEditorRow>();
+        var fieldList = new VerticalStackLayout { Spacing = 8 };
+
+        void AddCriterionRow(PromptComparisonCriterion? criterion = null)
+        {
+            var nameEntry = MakeEntry("Criterion name"); nameEntry.Text = criterion?.Name ?? "";
+            var minimum = MakeEntry("Min"); minimum.Keyboard = Keyboard.Numeric; minimum.Text = (criterion?.Minimum ?? 1).ToString(CultureInfo.InvariantCulture);
+            var maximum = MakeEntry("Max"); maximum.Keyboard = Keyboard.Numeric; maximum.Text = (criterion?.Maximum ?? 10).ToString(CultureInfo.InvariantCulture);
+            var error = CardText("", 11, FontAttributes.None, ThemeKey.ErrorText); error.IsVisible = false;
+            var remove = MakeButton("Remove", ThemeKey.ErrorButtonBackground, ThemeKey.ButtonPrimaryText);
+            var grid = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(new GridLength(80)),
+                    new ColumnDefinition(new GridLength(80)),
+                    new ColumnDefinition(GridLength.Auto)
+                },
+                ColumnSpacing = 6
+            };
+            grid.Add(nameEntry, 0, 0); grid.Add(minimum, 1, 0); grid.Add(maximum, 2, 0); grid.Add(remove, 3, 0);
+            var container = new VerticalStackLayout { Spacing = 3, Children = { grid, error } };
+            var row = new CriterionEditorRow(criterion?.Name ?? "", nameEntry, minimum, maximum, error, container);
+            criterionRows.Add(row); criterionList.Children.Add(container);
+            remove.Clicked += (_, _) => { criterionRows.Remove(row); criterionList.Children.Remove(container); };
+        }
+
+        void AddFieldRow(string? fieldName = null)
+        {
+            var nameEntry = MakeEntry("Field name"); nameEntry.Text = fieldName ?? "";
+            var error = CardText("", 11, FontAttributes.None, ThemeKey.ErrorText); error.IsVisible = false;
+            var remove = MakeButton("Remove", ThemeKey.ErrorButtonBackground, ThemeKey.ButtonPrimaryText);
+            var grid = new Grid
+            {
+                ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
+                ColumnSpacing = 6
+            };
+            grid.Add(nameEntry, 0, 0); grid.Add(remove, 1, 0);
+            var container = new VerticalStackLayout { Spacing = 3, Children = { grid, error } };
+            var row = new FieldEditorRow(fieldName ?? "", nameEntry, error, container);
+            fieldRows.Add(row); fieldList.Children.Add(container);
+            remove.Clicked += (_, _) => { fieldRows.Remove(row); fieldList.Children.Remove(container); };
+        }
+
+        foreach (var criterion in PromptComparisonService.GetCriteria(item)) AddCriterionRow(criterion);
+        foreach (var field in PromptComparisonService.GetBatchFields(item)) AddFieldRow(field);
+
+        var addCriterion = MakeButton("Add criterion", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        addCriterion.Clicked += (_, _) => AddCriterionRow();
+        var addField = MakeButton("Add field", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        addField.Clicked += (_, _) => AddFieldRow();
+        var form = Form(("Name", name), ("Notes", notes));
+        form.Children.Add(CardText("Criteria", 14, FontAttributes.Bold, ThemeKey.CardText1));
+        form.Children.Add(CardText("Give each criterion its rating range.", 12, FontAttributes.None, ThemeKey.CardText2));
+        var criterionHeader = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(new GridLength(80)),
+                new ColumnDefinition(new GridLength(80)),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 6
+        };
+        criterionHeader.Add(CardText("Name", 11, FontAttributes.Bold, ThemeKey.CardText2), 0, 0);
+        criterionHeader.Add(CardText("Min", 11, FontAttributes.Bold, ThemeKey.CardText2), 1, 0);
+        criterionHeader.Add(CardText("Max", 11, FontAttributes.Bold, ThemeKey.CardText2), 2, 0);
+        form.Children.Add(criterionHeader);
+        form.Children.Add(criterionList);
+        form.Children.Add(addCriterion);
+        form.Children.Add(CardText("Batch fields", 14, FontAttributes.Bold, ThemeKey.CardText1));
+        form.Children.Add(CardText("These inputs appear whenever you create a batch.", 12, FontAttributes.None, ThemeKey.CardText2));
+        form.Children.Add(CardText("Name", 11, FontAttributes.Bold, ThemeKey.CardText2));
+        form.Children.Add(fieldList);
+        form.Children.Add(addField);
         return await ShowFormAsync(item.Id == 0 ? "Add Comparison Group" : "Edit Comparison Group", form, async () =>
         {
             var parsedName = Text(name);
             if (parsedName.Length == 0) { await DisplayAlert("Name Required", "Enter a group name.", "OK"); return false; }
+            var valid = true;
+            var criteria = new List<PromptComparisonCriterion>();
+            var criterionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in criterionRows)
+            {
+                row.Error.IsVisible = false;
+                var rowName = Text(row.Name);
+                double minimumValue = 0;
+                double maximumValue = 0;
+                string? errorText = null;
+                if (rowName.Length == 0) errorText = "Name is required.";
+                else if (!criterionNames.Add(rowName)) errorText = "Criterion names must be unique.";
+                else if (!TryParseNumber(Text(row.Minimum), out minimumValue) || !TryParseNumber(Text(row.Maximum), out maximumValue)) errorText = "Min and Max must be numbers.";
+                else if (minimumValue >= maximumValue) errorText = "Min must be below Max.";
+                if (errorText != null)
+                {
+                    row.Error.Text = errorText; row.Error.IsVisible = true; valid = false;
+                }
+                else criteria.Add(new PromptComparisonCriterion(rowName, minimumValue, maximumValue));
+            }
+            var batchFields = new List<string>();
+            var fieldNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in fieldRows)
+            {
+                row.Error.IsVisible = false;
+                var rowName = Text(row.Name);
+                string? errorText = null;
+                if (rowName.Length == 0) errorText = "Name is required.";
+                else if (!fieldNames.Add(rowName)) errorText = "Field names must be unique.";
+                if (errorText != null)
+                {
+                    row.Error.Text = errorText; row.Error.IsVisible = true; valid = false;
+                }
+                else batchFields.Add(rowName);
+            }
+            if (!valid) return false;
+
             item.Name = parsedName;
             item.Notes = Text(notes);
-            item.CriteriaText = Text(criteria);
-            item.BatchFieldsText = Text(fields);
-            await _service.SaveGroupAsync(item);
+            var criterionRenames = criterionRows
+                .Where(row => row.OriginalName.Length > 0 && !string.Equals(row.OriginalName, Text(row.Name), StringComparison.Ordinal))
+                .ToDictionary(row => row.OriginalName, row => Text(row.Name), StringComparer.OrdinalIgnoreCase);
+            var fieldRenames = fieldRows
+                .Where(row => row.OriginalName.Length > 0 && !string.Equals(row.OriginalName, Text(row.Name), StringComparison.Ordinal))
+                .ToDictionary(row => row.OriginalName, row => Text(row.Name), StringComparer.OrdinalIgnoreCase);
+            await _service.SaveGroupDefinitionsAsync(item, criteria, batchFields, criterionRenames, fieldRenames);
             return true;
-        });
+        }, maximumWidth: 900, maximumHeight: 800);
     }
 
     private async Task<bool> ShowTargetEditorAsync(PromptComparisonTarget item)
@@ -443,13 +587,45 @@ public class PromptComparisonsPage : ModeThemedPage
         var name = MakeEntry("Template name"); name.Text = item.Name;
         var approach = MakeEditor("Approach description"); approach.Text = item.ApproachDescription;
         var text = MakeEditor("Template text with any {placeholders}"); text.Text = item.TemplateText;
+        var detected = CardText("", 12, FontAttributes.None, ThemeKey.CardText2);
+        void RefreshDetectedPlaceholders()
+        {
+            var placeholders = PromptComparisonService.DetectPlaceholders(text.Text ?? "");
+            detected.Text = placeholders.Count == 0
+                ? "Detected placeholders: none"
+                : $"Detected placeholders: {string.Join(", ", placeholders.Select(value => "{" + value + "}"))}";
+        }
+        RefreshDetectedPlaceholders();
+        text.TextChanged += (_, _) => RefreshDetectedPlaceholders();
+        var insertPlaceholder = MakeButton("Insert placeholder", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        insertPlaceholder.Clicked += async (_, _) =>
+        {
+            var placeholderName = await PromptForPlaceholderNameAsync();
+            if (placeholderName == null) return;
+            var token = "{" + placeholderName + "}";
+            var current = (text.Text ?? "").ReplaceLineEndings("\n");
+            var start = Math.Clamp(text.CursorPosition, 0, current.Length);
+            var selectionLength = Math.Clamp(text.SelectionLength, 0, current.Length - start);
+            text.Text = current.Remove(start, selectionLength).Insert(start, token);
+            text.CursorPosition = start + token.Length;
+            text.SelectionLength = 0;
+            text.Focus();
+        };
         var hypothesis = MakeEditor("Variant reason or hypothesis (optional)"); hypothesis.Text = item.VariantHypothesis;
         var parents = templates.Where(value => value.Id != item.Id).OrderBy(value => value.Name).ToList();
         var parent = MakePicker("Optional parent template");
         parent.ItemsSource = new[] { "No parent" }.Concat(parents.Select(value => value.Name)).ToList();
         parent.SelectedIndex = item.ParentTemplateId.HasValue ? parents.FindIndex(value => value.Id == item.ParentTemplateId.Value) + 1 : 0;
-        return await ShowFormAsync(item.Id == 0 ? "Add Template" : "Edit Template", Form(
-            ("Name", name), ("Approach", approach), ("Template text", text), ("Parent", parent), ("Reason / hypothesis", hypothesis)), async () =>
+        var form = Form(("Name", name), ("Approach", approach));
+        form.Children.Add(CardText("Template text", 12, FontAttributes.Bold, ThemeKey.CardText2));
+        form.Children.Add(text);
+        form.Children.Add(insertPlaceholder);
+        form.Children.Add(detected);
+        form.Children.Add(CardText("Parent", 12, FontAttributes.Bold, ThemeKey.CardText2));
+        form.Children.Add(parent);
+        form.Children.Add(CardText("Reason / hypothesis", 12, FontAttributes.Bold, ThemeKey.CardText2));
+        form.Children.Add(hypothesis);
+        return await ShowFormAsync(item.Id == 0 ? "Add Template" : "Edit Template", form, async () =>
         {
             if (Text(name).Length == 0 || Text(text).Length == 0) { await DisplayAlert("Required Fields", "Name and template text are required.", "OK"); return false; }
             item.Name = Text(name); item.ApproachDescription = Text(approach); item.TemplateText = Text(text);
@@ -457,6 +633,29 @@ public class PromptComparisonsPage : ModeThemedPage
             item.VariantHypothesis = Text(hypothesis);
             await _service.SaveTemplateAsync(item); return true;
         });
+    }
+
+    private async Task<string?> PromptForPlaceholderNameAsync()
+    {
+        var entry = MakeEntry("Placeholder name");
+        string? result = null;
+        var saved = await ShowFormAsync("Insert Placeholder", Form(("Name", entry)), async () =>
+        {
+            var value = Text(entry);
+            if (value.Length == 0)
+            {
+                await DisplayAlert("Name Required", "Enter a placeholder name.", "OK");
+                return false;
+            }
+            if (value.Contains('{') || value.Contains('}'))
+            {
+                await DisplayAlert("Invalid Name", "The placeholder name cannot contain braces.", "OK");
+                return false;
+            }
+            result = value;
+            return true;
+        }, saveText: "Insert", maximumWidth: 500, maximumHeight: 360);
+        return saved ? result : null;
     }
 
     private async Task ShowStartFromBestAsync(PromptComparisonTarget destination, List<PromptComparisonTarget> targets)
@@ -480,7 +679,7 @@ public class PromptComparisonsPage : ModeThemedPage
     {
         var placeholders = templates.SelectMany(item => PromptComparisonService.DetectPlaceholders(item.TemplateText))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var batchFields = PromptComparisonService.ParseFieldNames(_group!.BatchFieldsText);
+        var batchFields = PromptComparisonService.GetBatchFields(_group!);
         var placeholderEntries = placeholders.ToDictionary(name => name, _ => MakeEntry("Value"), StringComparer.OrdinalIgnoreCase);
         var batchEntries = batchFields.ToDictionary(name => name, _ => MakeEntry("Value"), StringComparer.OrdinalIgnoreCase);
         var form = new VerticalStackLayout { Spacing = 8 };
@@ -521,7 +720,7 @@ public class PromptComparisonsPage : ModeThemedPage
     {
         var trials = await _service.GetTrialsForBatchAsync(_auth.CurrentUsername, batch.Id);
         var templates = await _service.GetTemplatesAsync(_auth.CurrentUsername, _group!.Id, includeArchived: true);
-        var criteria = PromptComparisonService.ParseCriteria(_group.CriteriaText);
+        var criteria = PromptComparisonService.GetCriteria(_group);
         var scoreEntries = new Dictionary<int, Dictionary<string, Entry>>();
         var noteEditors = new Dictionary<int, Editor>();
         var body = new VerticalStackLayout { Spacing = 12 };
@@ -576,7 +775,9 @@ public class PromptComparisonsPage : ModeThemedPage
         builder.AppendLine("Analyze this prompt methodology comparison and propose 3-5 substantially different variants of the best templates.");
         builder.AppendLine($"Group: {group.Name}");
         builder.AppendLine($"Target: {TargetName(target)}");
-        builder.AppendLine("Criteria:"); builder.AppendLine(group.CriteriaText);
+        builder.AppendLine("Criteria:");
+        foreach (var criterion in PromptComparisonService.GetCriteria(group))
+            builder.AppendLine($"- {criterion.Name}: {criterion.Minimum:g} to {criterion.Maximum:g}");
         builder.AppendLine("Top performers:");
         foreach (var row in stats.Take(3)) AppendImprovementTemplate(builder, row, trials);
         builder.AppendLine("Bottom performers:");
@@ -653,7 +854,7 @@ public class PromptComparisonsPage : ModeThemedPage
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
-        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
+        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         cancel.Clicked += (_, _) => { popup?.Close(); completion.TrySetResult(false); };
         var save = MakeButton(saveText, ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         save.Clicked += async (_, _) =>
@@ -671,7 +872,7 @@ public class PromptComparisonsPage : ModeThemedPage
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
-        var close = MakeButton("Close", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
+        var close = MakeButton("Close", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         close.Clicked += (_, _) => { popup?.Close(); completion.TrySetResult(true); };
         var actions = ButtonRow();
         foreach (var button in extraButtons) actions.Children.Add(button);
@@ -706,7 +907,8 @@ public class PromptComparisonsPage : ModeThemedPage
         .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
     private static Picker MakePicker(string title) => (new Picker { Title = title })
         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-        .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+        .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
     private static Button MakeButton(string text, ThemeKey background, ThemeKey foreground) =>
         (new Button { Text = text, CornerRadius = 7, Padding = new Thickness(10, 7) })
         .ThemeColor(VisualElement.BackgroundColorProperty, background)
@@ -715,6 +917,10 @@ public class PromptComparisonsPage : ModeThemedPage
     private static string Text(InputView input) => (input.Text ?? "").ReplaceLineEndings("\n").Trim();
     private static string TargetName(PromptComparisonTarget? target) => target == null ? "Unknown target" : string.IsNullOrWhiteSpace(target.Version) ? target.ModelName : $"{target.ModelName} - {target.Version}";
     private static string FormatScore(double? value) => value.HasValue ? value.Value.ToString("0.##", CultureInfo.InvariantCulture) : "-";
+
+    private static bool TryParseNumber(string text, out double value) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+        double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
 
     private static bool HaveSimilarTemplates(IReadOnlyList<PromptComparisonTemplate> templates)
     {
@@ -729,6 +935,20 @@ public class PromptComparisonsPage : ModeThemedPage
     }
     private static HashSet<string> Words(string text) => text.ReplaceLineEndings("\n").Split([' ', '\n', '\t', '.', ',', ':', ';', '!', '?'], StringSplitOptions.RemoveEmptyEntries)
         .Select(value => value.ToLowerInvariant()).ToHashSet();
+
+    private sealed record CriterionEditorRow(
+        string OriginalName,
+        Entry Name,
+        Entry Minimum,
+        Entry Maximum,
+        Label Error,
+        View Container);
+
+    private sealed record FieldEditorRow(
+        string OriginalName,
+        Entry Name,
+        Label Error,
+        View Container);
 
     private sealed record ImportedVariant(string Name, string ParentName, string Approach, string TemplateText, string Hypothesis);
 }

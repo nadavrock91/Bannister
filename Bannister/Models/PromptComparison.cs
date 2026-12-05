@@ -11,6 +11,8 @@ public class PromptComparisonGroup
     public string Notes { get; set; } = "";
     public string CriteriaText { get; set; } = "";
     public string BatchFieldsText { get; set; } = "";
+    public string CriteriaJson { get; set; } = "";
+    public string BatchFieldsJson { get; set; } = "";
     public int MinimumTrials { get; set; } = 2;
     public bool Archived { get; set; }
 }
