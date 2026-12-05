@@ -505,8 +505,80 @@ public static class DevWorkflowDefaults
         })
     ];
 
+    private const string WriteTaskBriefsPrompt = """
+    This is a READ-ONLY task: read the codebase, but do not change, build, or commit anything.
+
+    For each task in the JSON below, inspect the relevant code and write a structured brief.
+
+    {output.to_brief:json}
+
+    Return ONLY a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "id": "<item_key exactly as given>", "title": "<title>", "brief": "Goal: …\nChanges: …\nTouches: <pages/services/models/files>\nDepends on: <ids or none>\nConflicts with: <ids or none>\nSize: S|M|L\nRisks: …" } ] }
+    ```
+
+    Use the item_key values as ids. Keep each brief under approximately 120 words. Base "Touches" on actual files you found in the codebase, and mark uncertainty explicitly.
+
+    Project context:
+    {project.context}
+
+    {project.constraints}
+    """;
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WriteTaskBriefsSteps =
+    [
+        new("read-bundle-pool", new DevWorkflowStep
+        {
+            SortOrder = 0,
+            StepType = "Read items",
+            Title = "Read task pool",
+            ItemQueryName = "bundle-pool",
+            OutputName = "pool"
+        }),
+        new("choose-tasks", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Pick items",
+            Title = "Choose tasks to brief",
+            InputName = "pool",
+            OutputName = "to_brief",
+            PickMode = "choose",
+            PickCount = 10,
+            PickFilterField = "brief",
+            PickFilterMode = "empty"
+        }),
+        new("copy-brief-prompt", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Copy",
+            Title = "Copy brief prompt",
+            Text = WriteTaskBriefsPrompt
+        }),
+        new("paste-briefs", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Paste list",
+            Title = "Paste briefs",
+            OutputName = "briefs"
+        }),
+        new("review-briefs", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Review list",
+            Title = "Review briefs",
+            InputName = "briefs",
+            ReviewTargetItemKeyField = "id",
+            ReviewButtonsJson = """
+            [{"Label":"Save","AlsoApplyToAll":true,"ApplyAllLabel":"Save all","Action":{"Operation":"set item field","ItemFieldName":"brief","ValueTemplate":"{item.brief}"}},{"Label":"Skip","Action":{"Operation":"none"}}]
+            """
+        })
+    ];
+
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
+        DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
+            "write-task-briefs-flow", "Write task briefs", [], WriteTaskBriefsSteps)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-builder-flow", "Website builder flow",
             WebsiteWorkflowVariables,

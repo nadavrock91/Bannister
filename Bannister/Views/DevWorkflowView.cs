@@ -1617,6 +1617,20 @@ public class DevWorkflowView : ContentView
         var count = ThemedEntry("Count");
         count.Text = Math.Max(1, step.PickCount ?? 5).ToString();
         count.Keyboard = Keyboard.Numeric;
+        var showAll = new CheckBox();
+        var showAllRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            IsVisible = string.Equals(step.PickMode, "choose", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(step.PickFilterField) &&
+                        !string.IsNullOrWhiteSpace(step.PickFilterMode),
+            Children =
+            {
+                showAll,
+                (new Label { Text = "Show all", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1)
+            }
+        };
         var pick = Small("Pick", ThemeKey.ButtonPrimaryBackground);
         pick.Clicked += async (_, _) => await GuardRunAsync(async () =>
         {
@@ -1660,6 +1674,10 @@ public class DevWorkflowView : ContentView
                 BuildRunUI();
                 return;
             }
+            if (!showAll.IsChecked && !string.IsNullOrWhiteSpace(step.PickFilterField) &&
+                !string.IsNullOrWhiteSpace(step.PickFilterMode))
+                source = DevWorkflowService.FilterListItems(
+                    source, step.PickFilterField, step.PickFilterMode);
             if (!int.TryParse((count.Text ?? "").ReplaceLineEndings("\n").Trim(), out int requested) ||
                 requested < 1)
             {
@@ -1734,6 +1752,7 @@ public class DevWorkflowView : ContentView
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { count, pick } });
+        stack.Children.Add(showAllRow);
         return stack;
     }
 
@@ -1861,8 +1880,18 @@ public class DevWorkflowView : ContentView
         }));
     }
 
-    private static Dictionary<string, string> ReviewItemContext(DevWorkflowListItem item)
+    private Dictionary<string, string> ReviewItemContext(
+        DevWorkflowStep step, DevWorkflowListItem item)
     {
+        string sourceKey = item.SourceKey;
+        string scopeKey = item.ScopeKey;
+        string itemKey = item.ItemKey;
+        if (!string.IsNullOrWhiteSpace(step.ReviewTargetItemKeyField))
+        {
+            sourceKey = _itemSourceBinding?.SourceKey ?? "";
+            scopeKey = _itemSourceBinding?.ScopeKey ?? "";
+            itemKey = ReviewField(item, step.ReviewTargetItemKeyField).Trim();
+        }
         var context = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["item"] = ReviewItemJson(item),
@@ -1870,9 +1899,9 @@ public class DevWorkflowView : ContentView
             ["item.group"] = item.Group,
             ["item.status"] = ReviewField(item, "status"),
             ["item.note"] = ReviewField(item, "note"),
-            ["item.source_key"] = item.SourceKey,
-            ["item.scope_key"] = item.ScopeKey,
-            ["item.key"] = item.ItemKey
+            ["item.source_key"] = sourceKey,
+            ["item.scope_key"] = scopeKey,
+            ["item.key"] = itemKey
         };
         foreach (var field in item.Fields)
             context["item." + field.Key] = ReviewField(item, field.Key);
@@ -1954,6 +1983,23 @@ public class DevWorkflowView : ContentView
                 }
             stack.Children.Add(Card(itemStack));
         }
+        if (!state.Done)
+            foreach (var buttonDefinition in buttons.Where(button => button.AlsoApplyToAll))
+            {
+                var remaining = items.Where(item => ReviewMatches(
+                        item, buttonDefinition.Field, buttonDefinition.Value, buttonDefinition.Negate) &&
+                    !ReviewItemHandled(state, item.SourceIndex))
+                    .ToList();
+                if (remaining.Count == 0) continue;
+                var applyAll = Button(
+                    string.IsNullOrWhiteSpace(buttonDefinition.ApplyAllLabel)
+                        ? buttonDefinition.Label + " all"
+                        : buttonDefinition.ApplyAllLabel,
+                    ThemeKey.SecondaryButtonBackground);
+                applyAll.Clicked += async (_, _) => await GuardRunAsync(() =>
+                    ApplyReviewButtonToAllAsync(step, remaining, buttonDefinition));
+                stack.Children.Add(applyAll);
+            }
         if (!state.Done && !string.IsNullOrWhiteSpace(step.ReviewPromptTemplate))
         {
             var matching = items.Where(item => ReviewMatches(item,
@@ -1980,12 +2026,20 @@ public class DevWorkflowView : ContentView
         return stack;
     }
 
+    private static bool ReviewItemHandled(StepChecklistState state, int sourceIndex) =>
+        state.UsedReviewButtons.Any(key => key.StartsWith(
+            sourceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":",
+            StringComparison.Ordinal));
+
     private async Task ApplyReviewButtonAsync(DevWorkflowStep step, DevWorkflowListItem item,
         DevWorkflowReviewButton button, string useKey)
     {
         var state = StateFor(step);
         if (!state.UsedReviewButtons.Add(useKey)) return;
-        var expanded = await ExpandMemoryActionsAsync([button.Action], context: ReviewItemContext(item));
+        var expanded = IsNoOpAction(button.Action)
+            ? []
+            : await ExpandMemoryActionsAsync(
+                [button.Action], context: ReviewItemContext(step, item));
         expanded = await SelectMemoryActionsForApplicationAsync(
             state, expanded, "review:" + useKey);
         BeginRun();
@@ -2001,6 +2055,38 @@ public class DevWorkflowView : ContentView
             _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
         }
         state.Message = $"{button.Label}: {item.Title}";
+        BuildRunUI();
+    }
+
+    private static bool IsNoOpAction(DevWorkflowCompletionAction action) =>
+        string.IsNullOrWhiteSpace(action.Operation) ||
+        string.Equals(action.Operation.Trim(), "none", StringComparison.OrdinalIgnoreCase);
+
+    private async Task ApplyReviewButtonToAllAsync(
+        DevWorkflowStep step,
+        IReadOnlyList<DevWorkflowListItem> items,
+        DevWorkflowReviewButton button)
+    {
+        var state = StateFor(step);
+        var expanded = new List<DevExpandedCompletionAction>();
+        foreach (var item in items)
+        {
+            string useKey = item.SourceIndex + ":" + button.Label;
+            if (!state.UsedReviewButtons.Add(useKey)) continue;
+            if (!IsNoOpAction(button.Action))
+                expanded.AddRange(await ExpandMemoryActionsAsync(
+                    [button.Action], context: ReviewItemContext(step, item)));
+        }
+        expanded = await SelectMemoryActionsForApplicationAsync(
+            state, expanded, "review-all:" + button.Label);
+        BeginRun();
+        _run!.StateJson = JsonSerializer.Serialize(_runStates);
+        _run.OutputsJson = JsonSerializer.Serialize(_outputs);
+        if (expanded.Count > 0)
+            await _service.SaveRunAndApplyMemoryActionsAsync(_run, expanded);
+        else
+            await _service.SaveRunAsync(_run);
+        state.Message = $"{button.Label}: {items.Count} item(s).";
         BuildRunUI();
     }
 
@@ -2030,7 +2116,7 @@ public class DevWorkflowView : ContentView
                          item, rule.Field, rule.Value, rule.Negate)))
             {
                 expanded.AddRange(await ExpandMemoryActionsAsync(
-                    [rule.Action], context: ReviewItemContext(item)));
+                    [rule.Action], context: ReviewItemContext(step, item)));
                 string label = string.IsNullOrWhiteSpace(rule.Action.DisplayLabel)
                     ? rule.Action.StateKey
                     : rule.Action.DisplayLabel;

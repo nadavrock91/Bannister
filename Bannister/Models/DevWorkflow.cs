@@ -52,6 +52,8 @@ public class DevWorkflowStep
     public string PickBlockDisplayLabel { get; set; } = "";
     public string PickBlockRemoveLabel { get; set; } = "";
     public string PickMode { get; set; } = "random";
+    public string PickFilterField { get; set; } = "";
+    public string PickFilterMode { get; set; } = "";
     public string CompletionActionsJson { get; set; } = "[]";
     public string ConditionStateKey { get; set; } = "";
     public string ConditionMode { get; set; } = "";
@@ -65,6 +67,7 @@ public class DevWorkflowStep
     public string ReviewPromptField { get; set; } = "";
     public string ReviewPromptValue { get; set; } = "";
     public bool? ReviewPromptNegate { get; set; } = false;
+    public string ReviewTargetItemKeyField { get; set; } = "";
     public string JsonMappingsJson { get; set; } = "[]";
     public string ItemQueryName { get; set; } = "";
 }
@@ -341,6 +344,8 @@ public sealed class DevWorkflowReviewButton
     public string Field { get; set; } = "";
     public string Value { get; set; } = "";
     public bool Negate { get; set; }
+    public bool AlsoApplyToAll { get; set; }
+    public string ApplyAllLabel { get; set; } = "";
     public DevWorkflowCompletionAction Action { get; set; } = new();
 }
 

@@ -382,6 +382,9 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewPromptNegate INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN JsonMappingsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ItemQueryName TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickFilterField TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickFilterMode TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewTargetItemKeyField TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemActionName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemListTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -436,6 +439,9 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewPromptNegate = 0 WHERE ReviewPromptNegate IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET JsonMappingsJson = '[]' WHERE JsonMappingsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ItemQueryName = '' WHERE ItemQueryName IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterField = '' WHERE PickFilterField IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterMode = '' WHERE PickFilterMode IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewTargetItemKeyField = '' WHERE ReviewTargetItemKeyField IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemFieldName = '' WHERE ItemFieldName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemActionName = '' WHERE ItemActionName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ItemListTemplate = '' WHERE ItemListTemplate IS NULL");
@@ -975,6 +981,8 @@ public class DevWorkflowService
         NormalizeSeedText(left.PickBlockDisplayLabel) == NormalizeSeedText(right.PickBlockDisplayLabel) &&
         NormalizeSeedText(left.PickBlockRemoveLabel) == NormalizeSeedText(right.PickBlockRemoveLabel) &&
         NormalizeSeedText(left.PickMode) == NormalizeSeedText(right.PickMode) &&
+        NormalizeSeedText(left.PickFilterField) == NormalizeSeedText(right.PickFilterField) &&
+        NormalizeSeedText(left.PickFilterMode) == NormalizeSeedText(right.PickFilterMode) &&
         NormalizeSeedText(left.CompletionActionsJson) == NormalizeSeedText(right.CompletionActionsJson) &&
         NormalizeSeedText(left.ConditionStateKey) == NormalizeSeedText(right.ConditionStateKey) &&
         NormalizeSeedText(left.ConditionMode) == NormalizeSeedText(right.ConditionMode) &&
@@ -988,6 +996,7 @@ public class DevWorkflowService
         NormalizeSeedText(left.ReviewPromptField) == NormalizeSeedText(right.ReviewPromptField) &&
         NormalizeSeedText(left.ReviewPromptValue) == NormalizeSeedText(right.ReviewPromptValue) &&
         (left.ReviewPromptNegate ?? false) == (right.ReviewPromptNegate ?? false) &&
+        NormalizeSeedText(left.ReviewTargetItemKeyField) == NormalizeSeedText(right.ReviewTargetItemKeyField) &&
         NormalizeSeedText(left.JsonMappingsJson) == NormalizeSeedText(right.JsonMappingsJson) &&
         NormalizeSeedText(left.ItemQueryName) == NormalizeSeedText(right.ItemQueryName);
 
@@ -1027,6 +1036,8 @@ public class DevWorkflowService
         target.PickBlockDisplayLabel = source.PickBlockDisplayLabel;
         target.PickBlockRemoveLabel = source.PickBlockRemoveLabel;
         target.PickMode = source.PickMode;
+        target.PickFilterField = source.PickFilterField;
+        target.PickFilterMode = source.PickFilterMode;
         target.CompletionActionsJson = source.CompletionActionsJson;
         target.ConditionStateKey = source.ConditionStateKey;
         target.ConditionMode = source.ConditionMode;
@@ -1040,6 +1051,7 @@ public class DevWorkflowService
         target.ReviewPromptField = source.ReviewPromptField;
         target.ReviewPromptValue = source.ReviewPromptValue;
         target.ReviewPromptNegate = source.ReviewPromptNegate;
+        target.ReviewTargetItemKeyField = source.ReviewTargetItemKeyField;
         target.JsonMappingsJson = source.JsonMappingsJson;
         target.ItemQueryName = source.ItemQueryName;
     }
@@ -1101,6 +1113,8 @@ public class DevWorkflowService
         PickBlockDisplayLabel = source.PickBlockDisplayLabel,
         PickBlockRemoveLabel = source.PickBlockRemoveLabel,
         PickMode = source.PickMode,
+        PickFilterField = source.PickFilterField,
+        PickFilterMode = source.PickFilterMode,
         CompletionActionsJson = source.CompletionActionsJson,
         ConditionStateKey = source.ConditionStateKey,
         ConditionMode = source.ConditionMode,
@@ -1114,6 +1128,7 @@ public class DevWorkflowService
         ReviewPromptField = source.ReviewPromptField,
         ReviewPromptValue = source.ReviewPromptValue,
         ReviewPromptNegate = source.ReviewPromptNegate,
+        ReviewTargetItemKeyField = source.ReviewTargetItemKeyField,
         JsonMappingsJson = source.JsonMappingsJson,
         ItemQueryName = source.ItemQueryName
     };
@@ -1240,6 +1255,8 @@ public class DevWorkflowService
         PickBlockDisplayLabel = NormalizeSeedText(source.PickBlockDisplayLabel),
         PickBlockRemoveLabel = NormalizeSeedText(source.PickBlockRemoveLabel),
         PickMode = NormalizeSeedText(source.PickMode),
+        PickFilterField = NormalizeSeedText(source.PickFilterField),
+        PickFilterMode = NormalizeSeedText(source.PickFilterMode),
         CompletionActionsJson = NormalizeSeedText(source.CompletionActionsJson),
         ConditionStateKey = NormalizeSeedText(source.ConditionStateKey),
         ConditionMode = NormalizeSeedText(source.ConditionMode),
@@ -1253,6 +1270,7 @@ public class DevWorkflowService
         ReviewPromptField = NormalizeSeedText(source.ReviewPromptField),
         ReviewPromptValue = NormalizeSeedText(source.ReviewPromptValue),
         ReviewPromptNegate = source.ReviewPromptNegate ?? false,
+        ReviewTargetItemKeyField = NormalizeSeedText(source.ReviewTargetItemKeyField),
         JsonMappingsJson = NormalizeSeedText(source.JsonMappingsJson),
         ItemQueryName = NormalizeSeedText(source.ItemQueryName)
     };
@@ -1985,23 +2003,58 @@ public class DevWorkflowService
             }
         }
         var missingOutputs = new List<string>();
-        var requestedOutputs = Regex.Matches(expanded, @"\{output\.([A-Za-z0-9_.]+)\}", RegexOptions.IgnoreCase)
-            .Select(match => match.Groups[1].Value)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+        var requestedOutputs = Regex.Matches(
+                expanded, @"\{output\.([A-Za-z0-9_.]+)(:json)?\}", RegexOptions.IgnoreCase)
+            .Cast<Match>()
+            .GroupBy(match => match.Value, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
             .ToList();
-        foreach (string name in requestedOutputs)
+        foreach (var match in requestedOutputs)
         {
+            string name = match.Groups[1].Value;
             var pair = outputs?.FirstOrDefault(x =>
                 string.Equals(x.Key, name, StringComparison.OrdinalIgnoreCase));
             string value = pair?.Value ?? "";
+            if (match.Groups[2].Success && outputs != null)
+            {
+                string pickedListKey = "__picked_current_" + name.ToLowerInvariant();
+                var pickedList = outputs.FirstOrDefault(x =>
+                    string.Equals(x.Key, pickedListKey, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(pickedList.Value))
+                    value = pickedList.Value;
+            }
             if (value.Length == 0)
             {
                 missingOutputs.Add(name);
                 continue;
             }
-            expanded = expanded.Replace($"{{output.{name}}}", value, StringComparison.OrdinalIgnoreCase);
+            if (match.Groups[2].Success)
+                value = CompactListOutputJson(value);
+            expanded = expanded.Replace(match.Value, value, StringComparison.OrdinalIgnoreCase);
         }
         return new(expanded.Trim(), missing, missingOutputs);
+    }
+
+    private static string CompactListOutputJson(string value)
+    {
+        DevWorkflowListParseResult parsed;
+        try { parsed = ParseList(value); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            throw new InvalidOperationException("The :json output modifier requires a list output.", ex);
+        }
+        var result = parsed.Items.Select(item =>
+        {
+            var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["item_key"] = item.ItemKey,
+                ["title"] = item.Title
+            };
+            foreach (var field in item.Fields)
+                values[field.Key] = field.Value.Items ?? (object?)field.Value.Text ?? "";
+            return values;
+        }).ToList();
+        return JsonSerializer.Serialize(result);
     }
 
     public async Task<DevTemplateExpansionResult>
@@ -2363,6 +2416,30 @@ public class DevWorkflowService
         var groups = includedGroups.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
         return items.Where(x => !picked.Contains(x.SourceIndex) &&
             (groups.Count == 0 || groups.Contains(x.Group, StringComparer.OrdinalIgnoreCase))).ToList();
+    }
+
+    public static string FilterListItems(string sourceJson, string fieldName, string filterMode)
+    {
+        string normalizedField = (fieldName ?? "").ReplaceLineEndings("\n").Trim();
+        string normalizedMode = (filterMode ?? "").ReplaceLineEndings("\n").Trim().ToLowerInvariant();
+        if (normalizedField.Length == 0 || normalizedMode.Length == 0) return sourceJson;
+        if (normalizedMode is not ("empty" or "not empty"))
+            throw new InvalidOperationException("Item filter mode must be empty or not empty.");
+        var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(sourceJson) ?? [];
+        bool HasValue(DevWorkflowListItem item)
+        {
+            string value = normalizedField.Equals("title", StringComparison.OrdinalIgnoreCase)
+                ? item.Title
+                : normalizedField.Equals("group", StringComparison.OrdinalIgnoreCase)
+                    ? item.Group
+                    : item.Fields.FirstOrDefault(pair => string.Equals(
+                        pair.Key, normalizedField, StringComparison.OrdinalIgnoreCase)).Value is { } field
+                        ? field.Items == null ? field.Text ?? "" : string.Join("\n", field.Items)
+                        : "";
+            return !string.IsNullOrWhiteSpace(value);
+        }
+        return JsonSerializer.Serialize(items.Where(item =>
+            normalizedMode == "empty" ? !HasValue(item) : HasValue(item)).ToList());
     }
 
     public static DevWorkflowPickResult PickSelectedListItems(
