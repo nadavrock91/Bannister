@@ -58,6 +58,9 @@ public class DevWorkflowView : ContentView
         public string LastInput { get; set; } = "";
         public string Output { get; set; } = "";
         public bool CompletionActionsApplied { get; set; }
+        public bool MemoryActionsAppliedBeforeTracking { get; set; }
+        public HashSet<string> AppliedMemoryActionKeys { get; set; } = new(StringComparer.Ordinal);
+        public bool Reopened { get; set; }
         public string Choice { get; set; } = "";
         public HashSet<string> UsedReviewButtons { get; set; } = new(StringComparer.Ordinal);
     }
@@ -233,6 +236,11 @@ public class DevWorkflowView : ContentView
         {
             _steps = JsonSerializer.Deserialize<List<DevWorkflowStep>>(_run.StepsJson)!;
             _runStates = JsonSerializer.Deserialize<Dictionary<int, StepChecklistState>>(_run.StateJson)!;
+            foreach (var state in _runStates.Values)
+            {
+                state.AppliedMemoryActionKeys ??= new(StringComparer.Ordinal);
+                state.UsedReviewButtons ??= new(StringComparer.Ordinal);
+            }
             _outputs = JsonSerializer.Deserialize<Dictionary<string,string>>(_run.OutputsJson)!;
             _completionActions = JsonSerializer.Deserialize<List<DevWorkflowCompletionAction>>(
                 _run.CompletionActionsJson) ?? new();
@@ -276,7 +284,24 @@ public class DevWorkflowView : ContentView
             if (_steps.Count == 0) _content.Children.Add((new Label { Text = "This workflow has no steps. Use Edit to add some." }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
             foreach (var step in _steps) _content.Children.Add(BuildRunStep(step));
             if (_steps.Count > 0 && CurrentStep() == null)
-                _content.Children.Add((new Label { Text = "Workflow complete", FontSize = 16, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1, classifyPageText: true));
+            {
+                var completeRow = new HorizontalStackLayout { Spacing = 8 };
+                completeRow.Children.Add((new Label
+                {
+                    Text = "Workflow complete",
+                    FontSize = 16,
+                    FontAttributes = FontAttributes.Bold,
+                    VerticalOptions = LayoutOptions.Center
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1,
+                    classifyPageText: true));
+                if (_run != null && FindBackTarget() != null)
+                {
+                    var back = Small("Back", ThemeKey.SecondaryButtonBackground);
+                    back.Clicked += async (_, _) => await GuardRunAsync(GoBackAsync);
+                    completeRow.Children.Add(back);
+                }
+                _content.Children.Add(completeRow);
+            }
         }
         BuildSettingsArea();
     }
@@ -447,6 +472,12 @@ public class DevWorkflowView : ContentView
             LineBreakMode = LineBreakMode.WordWrap, VerticalOptions = LayoutOptions.Center
         }, 1, 0);
         var headingActions = new HorizontalStackLayout { Spacing = 4 };
+        if (current && _run != null && FindBackTarget() != null)
+        {
+            var back = Small("Back", ThemeKey.SecondaryButtonBackground);
+            back.Clicked += async (_, _) => await GuardRunAsync(GoBackAsync);
+            headingActions.Children.Add(back);
+        }
         if (step.StepType is "Check" or "Check & confirm" or "Wrap & Copy")
         {
             string runLabel = string.IsNullOrWhiteSpace(state.Message)
@@ -931,7 +962,6 @@ public class DevWorkflowView : ContentView
         var state = StateFor(step);
         state.Done = true;
         state.Skipped = false;
-        state.LastInput = "";
         state.Output = "";
         state.Message = string.IsNullOrWhiteSpace(step.ConfirmSuccessLabel)
             ? "Confirmed"
@@ -1881,10 +1911,15 @@ public class DevWorkflowView : ContentView
         var state = StateFor(step);
         if (!state.UsedReviewButtons.Add(useKey)) return;
         var expanded = await ExpandMemoryActionsAsync([button.Action], context: ReviewItemContext(item));
+        expanded = await SelectMemoryActionsForApplicationAsync(
+            state, expanded, "review:" + useKey);
         BeginRun();
         _run!.StateJson = JsonSerializer.Serialize(_runStates);
         _run.OutputsJson = JsonSerializer.Serialize(_outputs);
-        await _service.SaveRunAndApplyMemoryActionsAsync(_run, expanded);
+        if (expanded.Count > 0)
+            await _service.SaveRunAndApplyMemoryActionsAsync(_run, expanded);
+        else
+            await _service.SaveRunAsync(_run);
         if (_selectedProject != null)
         {
             _projectMemory = await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
@@ -2588,6 +2623,46 @@ public class DevWorkflowView : ContentView
     private DevWorkflowStep? CurrentStep() => _run == null ? _steps.FirstOrDefault(x => !IsFinished(x))
         : _steps.FirstOrDefault(x => x.Id == _run.CurrentStepId);
 
+    private DevWorkflowStep? FindBackTarget()
+    {
+        int currentIndex = CurrentStep() is { } current
+            ? _steps.FindIndex(step => step.Id == current.Id)
+            : _steps.Count;
+        for (int index = currentIndex - 1; index >= 0; index--)
+        {
+            if (IsFinished(_steps[index]))
+                return _steps[index];
+        }
+        return null;
+    }
+
+    private async Task GoBackAsync()
+    {
+        if (_run == null || FindBackTarget() is not { } target)
+            return;
+
+        var state = StateFor(target);
+        if (state.CompletionActionsApplied && state.AppliedMemoryActionKeys.Count == 0)
+            state.MemoryActionsAppliedBeforeTracking = true;
+        state.CompletionActionsApplied = false;
+        state.Reopened = true;
+        state.Done = false;
+        state.Skipped = false;
+        state.Overridden = false;
+        state.Message = "";
+        state.Behind = false;
+        state.GitGuardFailed = false;
+        state.Output = "";
+        state.Choice = "";
+        state.UsedReviewButtons.Clear();
+        _checkResultsByStep.Remove(target.Id);
+        _confirmRunsByStep.Remove(target.Id);
+        _missingVariablesByStep.Remove(target.Id);
+        _missingOutputsByStep.Remove(target.Id);
+        _run.CurrentStepId = target.Id;
+        await PersistAsync();
+    }
+
     private async Task SetDoneAsync(DevWorkflowStep step, bool done)
     {
         var state = StateFor(step);
@@ -3036,6 +3111,59 @@ public class DevWorkflowView : ContentView
         return expanded;
     }
 
+    private static string MemoryActionTrackingKey(
+        DevExpandedCompletionAction action, int index, string scope)
+    {
+        string identity = string.Join("\n",
+            scope,
+            index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            action.Operation.Trim().ToLowerInvariant(),
+            action.StateKey.Trim().ToLowerInvariant(),
+            action.StateKind.Trim().ToLowerInvariant());
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+    }
+
+    private static bool IsConfirmationRequiredForRepeat(string operation) =>
+        operation.Trim().ToLowerInvariant() is "append log" or "append list" or "increment";
+
+    private static string DescribeMemoryAction(DevExpandedCompletionAction action)
+    {
+        string label = string.IsNullOrWhiteSpace(action.DisplayLabel)
+            ? action.StateKey.Replace('_', ' ')
+            : action.DisplayLabel.Trim();
+        return action.Operation.Trim().ToLowerInvariant() switch
+        {
+            "append log" or "append list" => $"added to {label}",
+            "increment" => $"incremented {label}",
+            _ => $"updated {label}"
+        };
+    }
+
+    private async Task<List<DevExpandedCompletionAction>> SelectMemoryActionsForApplicationAsync(
+        StepChecklistState state,
+        IReadOnlyList<DevExpandedCompletionAction> actions,
+        string scope = "completion")
+    {
+        state.AppliedMemoryActionKeys ??= new(StringComparer.Ordinal);
+        var selected = new List<DevExpandedCompletionAction>();
+        for (int index = 0; index < actions.Count; index++)
+        {
+            var action = actions[index];
+            string trackingKey = MemoryActionTrackingKey(action, index, scope);
+            bool wasApplied = state.MemoryActionsAppliedBeforeTracking ||
+                              state.AppliedMemoryActionKeys.Contains(trackingKey);
+            if (wasApplied && IsConfirmationRequiredForRepeat(action.Operation) &&
+                !await ShowYesNoConfirmationAsync(
+                    "Repeat memory action",
+                    $"This step already {DescribeMemoryAction(action)}. Do it again?"))
+                continue;
+
+            selected.Add(action);
+            state.AppliedMemoryActionKeys.Add(trackingKey);
+        }
+        return selected;
+    }
+
     private bool ApplyAutomaticConditions()
     {
         bool changed = false;
@@ -3076,6 +3204,7 @@ public class DevWorkflowView : ContentView
         BeginRun();
         var state = StateFor(step);
         var stepActions = explicitActions ?? ReadMemoryActions(step.CompletionActionsJson);
+        bool wasReopened = state.Reopened;
         bool completeBeforeActions = _steps.Count > 0 && _steps.All(IsFinished) &&
                                      _runStates.Values.Any(item => item.Done);
         if (state.Done && !state.CompletionActionsApplied &&
@@ -3083,6 +3212,8 @@ public class DevWorkflowView : ContentView
         {
             var expandedStepActions = expandedActionsOverride?.ToList() ??
                                       await ExpandMemoryActionsAsync(stepActions, state.LastInput);
+            expandedStepActions = await SelectMemoryActionsForApplicationAsync(
+                state, expandedStepActions);
             state.CompletionActionsApplied = true;
             _run!.StateJson = JsonSerializer.Serialize(_runStates);
             _run.OutputsJson = JsonSerializer.Serialize(_outputs);
@@ -3102,16 +3233,19 @@ public class DevWorkflowView : ContentView
             ApplyAutomaticConditions();
         }
         var target = rejected ? step.RejectedNext : step.ApprovedNext;
-        if (IsFinished(step) && int.TryParse(target, out int number))
+        if (!wasReopened && IsFinished(step) && int.TryParse(target, out int number))
         {
             if (number < 1 || number > _steps.Count) throw new InvalidOperationException("Transition target is outside this run.");
             var next = _steps[number - 1];
             _runStates.Remove(next.Id);
             _run!.CurrentStepId = next.Id;
         }
-        else if (IsFinished(step) && _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) || !string.IsNullOrEmpty(x.RejectedNext)))
+        else if (!wasReopened && IsFinished(step) &&
+                 _steps.Any(x => !string.IsNullOrEmpty(x.ApprovedNext) ||
+                                 !string.IsNullOrEmpty(x.RejectedNext)))
             _run!.CurrentStepId = _steps.Skip(step.SortOrder + 1).FirstOrDefault()?.Id ?? 0;
         else _run!.CurrentStepId = _steps.FirstOrDefault(x => !IsFinished(x))?.Id ?? 0;
+        state.Reopened = false;
         bool complete = _steps.Count > 0 && _steps.All(IsFinished) &&
                         _runStates.Values.Any(state => state.Done);
         await PersistAsync(complete);
@@ -3119,10 +3253,14 @@ public class DevWorkflowView : ContentView
 
     private async Task EvaluateAsync(DevWorkflowStep step)
     {
+        var state = StateFor(step);
         bool paste = step.StepType == "Paste & Apply";
-        string? input = paste ? await ShowMultilineInputAsync("Paste & Apply", "") : "";
+        string? input = paste
+            ? await ShowMultilineInputAsync("Paste & Apply", state.LastInput)
+            : "";
         if (input == null) return;
         input = input.ReplaceLineEndings("\n");
+        state.LastInput = input;
         BeginRun();
         Dictionary<string,string> values;
         if (paste && step.Parser == "marker block")
@@ -3148,7 +3286,6 @@ public class DevWorkflowView : ContentView
         if (!approved && (string.IsNullOrEmpty(step.RejectedNext) || !await ShowConfirmationAsync(
             "Reject result", $"Discard the result and go to step {step.RejectedNext}?", "Reject"))) return;
         if (approved) foreach (var value in values) _outputs[value.Key] = value.Value;
-        var state = StateFor(step);
         state.Done = approved; state.Skipped = !approved;
         state.Message = approved ? "Approved" : "Rejected";
         await AdvanceAsync(step, !approved);
@@ -4112,6 +4249,38 @@ public class DevWorkflowView : ContentView
             PopupHeader(title),
             maximumWidth: 680,
             maximumHeight: 520);
+        return await result.Task;
+    }
+
+    private async Task<bool> ShowYesNoConfirmationAsync(string title, string message)
+    {
+        var page = PopupHostPage();
+        if (page == null) return false;
+        var result = new TaskCompletionSource<bool>();
+        var content = (new Label
+        {
+            Text = message,
+            FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var yes = Button("Yes", ThemeKey.SuccessButtonBackground);
+        var no = Button("No", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        void Complete(bool value)
+        {
+            if (!result.TrySetResult(value)) return;
+            popup?.Close();
+        }
+        yes.Clicked += (_, _) => Complete(true);
+        no.Clicked += (_, _) => Complete(false);
+        popup = ViewportPopup.Show(
+            page,
+            content,
+            PopupButtons(yes, no),
+            PopupHeader(title),
+            maximumWidth: 680,
+            maximumHeight: 520);
+        no.Focus();
         return await result.Task;
     }
 
