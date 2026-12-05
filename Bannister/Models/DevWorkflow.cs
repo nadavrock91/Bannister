@@ -307,6 +307,16 @@ public sealed class DevWorkflowLogEntry
     public string Text { get; set; } = "";
 }
 
+[Table("dev_workflow_project_import_markers")]
+public class DevWorkflowProjectImportMarker
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int ProjectId { get; set; }
+    [Indexed] public string SourceKey { get; set; } = "";
+    public DateTime ImportedAt { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class DevWorkflowChoice
 {
     public string Label { get; set; } = "";

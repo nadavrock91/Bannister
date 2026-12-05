@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 
 namespace Bannister.Views;
 
-public class WebsiteBuilderPage : Bannister.Views.ModeThemedPage
+public partial class WebsiteBuilderPage : Bannister.Views.ModeThemedPage
 {
     private const string DefaultPromptConstraints =
         "Never writes a fix prompt before an inspection. If the root cause isn't confirmed from actual code or a live API response, the only valid output is a READ-ONLY diagnostic prompt. A fix prompt without a preceding diagnostic is a guess, and guesses ship wrong commits.";
@@ -1377,11 +1377,14 @@ Output ONLY the C# code block.
             _embeddedDevWorkflowToggle.Text = expanded ? "Collapse" : "Expand";
             Preferences.Default.Set("website_builder_dev_workflow_expanded", expanded);
         };
+        var moveWorkflowDataButton = CreateSecondaryButton("Move data to Dev Workflow");
+        moveWorkflowDataButton.Clicked += async (_, _) => await MoveWorkflowDataToDevWorkflowAsync();
         var embeddedDevWorkflowHeader = new Grid
         {
             ColumnDefinitions =
             {
                 new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto),
                 new ColumnDefinition(GridLength.Auto)
             },
             ColumnSpacing = 8
@@ -1393,7 +1396,8 @@ Output ONLY the C# code block.
             FontAttributes = FontAttributes.Bold,
             VerticalOptions = LayoutOptions.Center
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
-        embeddedDevWorkflowHeader.Add(_embeddedDevWorkflowToggle, 1, 0);
+        embeddedDevWorkflowHeader.Add(moveWorkflowDataButton, 1, 0);
+        embeddedDevWorkflowHeader.Add(_embeddedDevWorkflowToggle, 2, 0);
         var embeddedDevWorkflowSection = (new Frame
         {
             Padding = 12,
@@ -1513,16 +1517,17 @@ Output ONLY the C# code block.
         return grid;
     }
 
-    private async Task ActivateEmbeddedDevWorkflowAsync(WebsiteProject websiteProject)
+    private async Task ActivateEmbeddedDevWorkflowAsync(
+        WebsiteProject websiteProject, int? preferredProjectId = null)
     {
         int activation = ++_embeddedDevWorkflowActivation;
         var previous = _embeddedDevWorkflowView?.CurrentSelection;
         int? initialWorkflowId = previous?.WorkflowId ??
             await _devWorkflowService.GetLastUsedWorkflowIdAsync();
-        int? initialProjectId = previous?.ProjectId ??
+        int? initialProjectId = preferredProjectId ?? previous?.ProjectId ??
             await _devWorkflowService.GetLastUsedProjectIdAsync();
 
-        if (!string.IsNullOrWhiteSpace(websiteProject.CodebasePath))
+        if (preferredProjectId == null && !string.IsNullOrWhiteSpace(websiteProject.CodebasePath))
         {
             string websiteFolder = NormalizeFolderForMatch(websiteProject.CodebasePath);
             foreach (var project in await _devWorkflowService.GetProjectsAsync(_auth.CurrentUsername))
@@ -1546,6 +1551,8 @@ Output ONLY the C# code block.
             useInternalScroll: false,
             showTitle: false);
         await view.ActivateAsync(new DevWorkflowSelection(initialWorkflowId, initialProjectId));
+        if (preferredProjectId.HasValue && view.CurrentSelection.ProjectId != preferredProjectId)
+            await view.SelectProjectAsync(preferredProjectId.Value);
         if (activation != _embeddedDevWorkflowActivation || websiteProject.Id != _currentProjectId) return;
         _embeddedDevWorkflowView = view;
         _embeddedDevWorkflowHost.Content = view;

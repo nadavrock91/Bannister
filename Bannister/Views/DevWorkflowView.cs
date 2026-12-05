@@ -198,6 +198,14 @@ public class DevWorkflowView : ContentView
         await RefreshAsync();
     }
 
+    public async Task SelectProjectAsync(int projectId)
+    {
+        var projects = await _service.GetProjectsAsync(Username);
+        _selectedProject = projects.Single(project => project.Id == projectId);
+        await RememberProjectIdAsync(projectId);
+        await RefreshAsync();
+    }
+
     private async Task RefreshAsync()
     {
         _workflows = await _service.GetWorkflowsAsync(Username);

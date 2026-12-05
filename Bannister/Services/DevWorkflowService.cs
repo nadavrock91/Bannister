@@ -93,6 +93,43 @@ public sealed record DevTemplateExpansionResult(
     IReadOnlyList<string> MissingVariables,
     IReadOnlyList<string> MissingOutputs);
 public sealed record DevWorkflowSeedResult(string Key, string Message);
+public enum DevProjectImportMode
+{
+    Keep,
+    Replace,
+    Merge
+}
+public sealed record DevProjectMemoryImportItem(
+    string Key,
+    string Kind,
+    string Value,
+    DevProjectImportMode Mode,
+    string DisplayLabel = "",
+    bool ShowOnHeader = false,
+    string HeaderTemplate = "",
+    string HeaderVisibilityKey = "",
+    string HeaderFallbackTemplate = "");
+public sealed record DevProjectVariableImportItem(
+    string Name,
+    string Value,
+    DevProjectImportMode Mode = DevProjectImportMode.Keep);
+public sealed record DevProjectImportRequest(
+    string Username,
+    int ProjectId,
+    string SourceKey,
+    DateTime ImportedAt,
+    IReadOnlyList<DevProjectMemoryImportItem> Memory,
+    IReadOnlyList<DevProjectVariableImportItem> Variables,
+    string ProjectContext = "",
+    DevProjectImportMode ProjectContextMode = DevProjectImportMode.Keep);
+public sealed record DevProjectImportItemResult(string Key, string Result);
+public sealed record DevProjectImportResult(
+    DateTime ImportedAt,
+    IReadOnlyList<DevProjectImportItemResult> Items)
+{
+    public int ChangedCount => Items.Count(item => item.Result is "Imported" or "Replaced" or "Merged");
+    public int KeptCount => Items.Count - ChangedCount;
+}
 public sealed record DevProcessResult(
     bool Started,
     int ExitCode,
@@ -294,6 +331,7 @@ public class DevWorkflowService
         await conn.CreateTableAsync<DevWorkflowSeedRemovalMarker>();
         await conn.CreateTableAsync<DevWorkflowCompletionAction>();
         await conn.CreateTableAsync<DevWorkflowProjectMemory>();
+        await conn.CreateTableAsync<DevWorkflowProjectImportMarker>();
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_variable_name ON dev_workflow_variable_definitions(Username, Name COLLATE NOCASE)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_variable ON dev_workflow_project_variable_values(Username, ProjectId, VariableDefinitionId)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed ON dev_workflow_seeds(Username, SeedKey)");
@@ -302,6 +340,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_action ON dev_workflow_seed_actions(Username, SeedKey, WorkflowId, ActionKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_workflow_seed_removal ON dev_workflow_seed_removals(Username, SeedKey, WorkflowId, RemovalKey)");
         await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_memory_key ON dev_workflow_project_memory(Username, ProjectId, Key COLLATE NOCASE)");
+        await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS dev_project_import_marker ON dev_workflow_project_import_markers(Username, SourceKey, ProjectId)");
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_runs ADD COLUMN CompletionActionsAppliedAt TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_device_settings ADD COLUMN LastUsedWorkflowId INTEGER"); } catch { }
@@ -1391,6 +1430,192 @@ public class DevWorkflowService
             x.Key, normalizedKey, StringComparison.OrdinalIgnoreCase));
     }
 
+    public async Task<DevWorkflowProjectImportMarker?> GetProjectImportMarkerAsync(
+        string username, string sourceKey, int projectId)
+    {
+        await InitAsync();
+        string normalizedSourceKey = NormalizeImportSourceKey(sourceKey);
+        return await (await _db.GetConnectionAsync()).Table<DevWorkflowProjectImportMarker>()
+            .Where(x => x.Username == username && x.SourceKey == normalizedSourceKey &&
+                        x.ProjectId == projectId)
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task<DevProjectImportResult> ImportProjectAsync(DevProjectImportRequest request)
+    {
+        await InitAsync();
+        string username = (request.Username ?? "").ReplaceLineEndings("\n").Trim();
+        string sourceKey = NormalizeImportSourceKey(request.SourceKey);
+        if (username.Length == 0) throw new InvalidOperationException("Import username is required.");
+        if (request.ProjectId <= 0) throw new InvalidOperationException("Import project is required.");
+
+        var normalizedMemory = request.Memory.Select(item => item with
+        {
+            Key = NormalizeMemoryKey(item.Key),
+            Kind = NormalizeMemoryKind(item.Kind),
+            Value = NormalizeMemoryValue(NormalizeMemoryKind(item.Kind),
+                (item.Value ?? "").ReplaceLineEndings("\n").Trim()),
+            DisplayLabel = (item.DisplayLabel ?? "").ReplaceLineEndings("\n").Trim(),
+            HeaderTemplate = (item.HeaderTemplate ?? "").ReplaceLineEndings("\n").Trim(),
+            HeaderVisibilityKey = (item.HeaderVisibilityKey ?? "").ReplaceLineEndings("\n").Trim(),
+            HeaderFallbackTemplate = (item.HeaderFallbackTemplate ?? "").ReplaceLineEndings("\n").Trim()
+        }).ToList();
+        var normalizedVariables = request.Variables.Select(item => item with
+        {
+            Name = NormalizeMemoryKey(item.Name),
+            Value = (item.Value ?? "").ReplaceLineEndings("\n").Trim()
+        }).ToList();
+        string projectContext = (request.ProjectContext ?? "").ReplaceLineEndings("\n").Trim();
+        DateTime importedAt = request.ImportedAt == default ? DateTime.UtcNow : request.ImportedAt;
+        var results = new List<DevProjectImportItemResult>();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            int projectId = request.ProjectId;
+            var project = db.Table<DevWorkflowProject>().FirstOrDefault(x =>
+                x.Username == username && x.Id == projectId);
+            if (project == null) throw new InvalidOperationException("The import project no longer exists.");
+
+            var memoryRows = db.Table<DevWorkflowProjectMemory>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
+            foreach (var item in normalizedMemory)
+            {
+                var existing = memoryRows.FirstOrDefault(row => string.Equals(
+                    row.Key, item.Key, StringComparison.OrdinalIgnoreCase));
+                string incoming = item.Value;
+                if (!HasImportValue(item.Kind, incoming))
+                {
+                    results.Add(new(item.Key, "Empty source"));
+                    continue;
+                }
+                bool hasExisting = existing != null && HasImportValue(existing.Kind, existing.Value);
+                if (hasExisting && item.Mode == DevProjectImportMode.Keep)
+                {
+                    results.Add(new(item.Key, "Kept existing"));
+                    continue;
+                }
+
+                string value = incoming;
+                string result = existing == null || !hasExisting ? "Imported" : "Replaced";
+                if (hasExisting && item.Mode == DevProjectImportMode.Merge)
+                {
+                    value = item.Kind switch
+                    {
+                        "log" => MergeImportLogs(existing!.Value, incoming),
+                        "list" => MergeImportLists(existing!.Value, incoming),
+                        _ => throw new InvalidOperationException(
+                            $"Import key '{item.Key}' can only merge list or log data.")
+                    };
+                    if (string.Equals(value, existing!.Value, StringComparison.Ordinal))
+                    {
+                        results.Add(new(item.Key, "No new items"));
+                        continue;
+                    }
+                    result = "Merged";
+                }
+                ApplyMemoryOperation(db, username, projectId, item.Key, item.Kind, "set", value,
+                    item.DisplayLabel, item.ShowOnHeader, item.HeaderTemplate,
+                    item.HeaderVisibilityKey, item.HeaderFallbackTemplate);
+                memoryRows = db.Table<DevWorkflowProjectMemory>()
+                    .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
+                results.Add(new(item.Key, result));
+            }
+
+            var definitions = db.Table<DevWorkflowVariableDefinition>()
+                .Where(x => x.Username == username).ToList();
+            var variableValues = db.Table<DevWorkflowProjectVariableValue>()
+                .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
+            foreach (var item in normalizedVariables)
+            {
+                string resultKey = "var." + item.Name;
+                if (item.Value.Length == 0)
+                {
+                    results.Add(new(resultKey, "Empty source"));
+                    continue;
+                }
+                var definition = definitions.FirstOrDefault(row => string.Equals(
+                    row.Name, item.Name, StringComparison.OrdinalIgnoreCase));
+                if (definition == null)
+                {
+                    definition = new DevWorkflowVariableDefinition
+                    {
+                        Username = username,
+                        Name = item.Name,
+                        IsArchived = false
+                    };
+                    db.Insert(definition);
+                    definitions.Add(definition);
+                }
+                var existing = variableValues.FirstOrDefault(row =>
+                    row.VariableDefinitionId == definition.Id);
+                bool hasExisting = !string.IsNullOrWhiteSpace(existing?.Value);
+                if (hasExisting && item.Mode == DevProjectImportMode.Keep)
+                {
+                    results.Add(new(resultKey, "Kept existing"));
+                    continue;
+                }
+                if (item.Mode == DevProjectImportMode.Merge)
+                    throw new InvalidOperationException($"Import variable '{item.Name}' cannot be merged.");
+                if (definition.IsArchived == true)
+                {
+                    definition.IsArchived = false;
+                    db.Update(definition);
+                }
+                if (existing == null)
+                {
+                    existing = new DevWorkflowProjectVariableValue
+                    {
+                        Username = username,
+                        ProjectId = projectId,
+                        VariableDefinitionId = definition.Id,
+                        Value = item.Value
+                    };
+                    db.Insert(existing);
+                    variableValues.Add(existing);
+                    results.Add(new(resultKey, "Imported"));
+                }
+                else
+                {
+                    existing.Value = item.Value;
+                    db.Update(existing);
+                    results.Add(new(resultKey, hasExisting ? "Replaced" : "Imported"));
+                }
+            }
+
+            if (projectContext.Length == 0)
+                results.Add(new("project.context", "Empty source"));
+            else if (!string.IsNullOrWhiteSpace(project.ProjectContext) &&
+                     request.ProjectContextMode == DevProjectImportMode.Keep)
+                results.Add(new("project.context", "Kept existing"));
+            else
+            {
+                if (request.ProjectContextMode == DevProjectImportMode.Merge)
+                    throw new InvalidOperationException("Project context cannot be merged.");
+                bool replaced = !string.IsNullOrWhiteSpace(project.ProjectContext);
+                project.ProjectContext = projectContext;
+                db.Update(project);
+                results.Add(new("project.context", replaced ? "Replaced" : "Imported"));
+            }
+
+            var marker = db.Table<DevWorkflowProjectImportMarker>().FirstOrDefault(x =>
+                x.Username == username && x.SourceKey == sourceKey && x.ProjectId == projectId);
+            if (marker == null)
+                db.Insert(new DevWorkflowProjectImportMarker
+                {
+                    Username = username,
+                    ProjectId = projectId,
+                    SourceKey = sourceKey,
+                    ImportedAt = importedAt
+                });
+            else
+            {
+                marker.ImportedAt = importedAt;
+                db.Update(marker);
+            }
+        });
+        return new(importedAt, results);
+    }
+
     public async Task SetProjectMemoryAsync(
         string username, int projectId, string key, string kind, string value,
         string displayLabel = "", bool showOnHeader = false)
@@ -1596,6 +1821,61 @@ public class DevWorkflowService
         if (normalized is not ("text" or "number" or "list" or "log"))
             throw new InvalidOperationException("State kind must be text, number, list or log.");
         return normalized;
+    }
+
+    private static string NormalizeImportSourceKey(string sourceKey)
+    {
+        string normalized = (sourceKey ?? "").ReplaceLineEndings("\n").Trim();
+        if (normalized.Length == 0)
+            throw new InvalidOperationException("Import source key is required.");
+        return normalized;
+    }
+
+    private static bool HasImportValue(string kind, string? value)
+    {
+        if (kind == "number") return !string.IsNullOrWhiteSpace(value);
+        if (kind == "log") return ReadLog(value).Count > 0;
+        if (kind == "list") return ParseList(string.IsNullOrWhiteSpace(value) ? "[]" : value).Items.Count > 0;
+        return !string.IsNullOrWhiteSpace(value);
+    }
+
+    private static string MergeImportLogs(string existingJson, string incomingJson)
+    {
+        var merged = ReadLog(existingJson);
+        var known = merged.Select(entry => entry.Text.Trim())
+            .Where(text => text.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in ReadLog(incomingJson))
+        {
+            string text = entry.Text.Trim();
+            if (text.Length > 0 && known.Add(text))
+                merged.Add(new DevWorkflowLogEntry { Timestamp = entry.Timestamp, Text = text });
+        }
+        return JsonSerializer.Serialize(merged);
+    }
+
+    private static string MergeImportLists(string existingJson, string incomingJson)
+    {
+        using var existing = JsonDocument.Parse(string.IsNullOrWhiteSpace(existingJson) ? "[]" : existingJson);
+        using var incoming = JsonDocument.Parse(string.IsNullOrWhiteSpace(incomingJson) ? "[]" : incomingJson);
+        var merged = existing.RootElement.EnumerateArray().Select(item => item.Clone()).ToList();
+        var known = merged.Select(item =>
+                TryGetJsonProperty(item, "title", out var title) && title.ValueKind == JsonValueKind.String
+                    ? title.GetString()?.Trim() ?? ""
+                    : "")
+            .Where(title => title.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in incoming.RootElement.EnumerateArray())
+        {
+            string title = TryGetJsonProperty(item, "title", out var property) &&
+                           property.ValueKind == JsonValueKind.String
+                ? property.GetString()?.Trim() ?? ""
+                : "";
+            if (title.Length > 0 && known.Add(title)) merged.Add(item.Clone());
+        }
+        string result = JsonSerializer.Serialize(merged);
+        ParseList(result);
+        return result;
     }
 
     private static void ApplyMemoryOperation(
@@ -3345,6 +3625,9 @@ public class DevWorkflowService
             foreach (var memory in db.Table<DevWorkflowProjectMemory>()
                          .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
                 db.Delete(memory);
+            foreach (var marker in db.Table<DevWorkflowProjectImportMarker>()
+                         .Where(x => x.Username == projectUsername && x.ProjectId == projectId).ToList())
+                db.Delete(marker);
             db.Delete(project);
         });
         if (await GetLastUsedProjectIdAsync() == project.Id)
