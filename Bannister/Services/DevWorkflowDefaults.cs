@@ -602,7 +602,7 @@ public static class DevWorkflowDefaults
     ```
     """;
 
-    private const string BundleTasksFitPrompt = """
+    private const string BundleTasksFitPromptV3 = """
     Project context:
     {project.context}
 
@@ -621,6 +621,33 @@ public static class DevWorkflowDefaults
     - Keep the total size reasonable for one run: about one L, or up to three M, or up to five S, including the chosen tasks.
     - Be conservative with tasks that have an empty brief, and say that the missing brief is the reason for caution.
     - Cover every non-chosen task in the available pool.
+
+    Return ONLY a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "id": "<item_key exactly as given>", "title": "<title>", "decision": "Bundle|Skip", "reason": "one sentence" } ] }
+    ```
+    """;
+
+    private const string BundleTasksFitPromptV4 = """
+    Project context:
+    {project.context}
+
+    Decide which additional tasks can be bundled into the same single Codex run as the tasks already chosen.
+
+    These tasks are already chosen and must be in the bundle:
+    {output.chosen:json}
+
+    Consider adding tasks from the following pool (the chosen tasks have already been removed):
+    {output.pool:json:exclude=chosen}
+
+    Rules:
+    - The already chosen tasks must all stay in the bundle.
+    - Bundle only tasks that are independent of each other. Prefer tasks that touch the same pages, services, or files.
+    - Never bundle a task whose "Depends on" names an unfinished task outside the bundle, or whose "Conflicts with" names a bundled task.
+    - Keep the total size reasonable for one run: about one L, or up to three M, or up to five S, including the chosen tasks.
+    - Be conservative with tasks that have an empty brief, and say that the missing brief is the reason for caution.
+    - Cover every task in the remaining pool.
 
     Return ONLY a JSON code block in this exact shape:
 
@@ -671,6 +698,16 @@ public static class DevWorkflowDefaults
             ReadLimitField = "role",
             ReadLimitValue = "candidate",
             ReadLimitCount = 10
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksReadPoolStepV3 =
+        new("read-bundle-pool-all-candidates-v3", new DevWorkflowStep
+        {
+            SortOrder = 1,
+            StepType = "Read items",
+            Title = "Read task pool",
+            ItemQueryName = "bundle-pool",
+            OutputName = "pool"
         });
 
     private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleNextTaskStepsV2 =
@@ -784,7 +821,16 @@ public static class DevWorkflowDefaults
             SortOrder = 3,
             StepType = "Copy",
             Title = "Copy fit-check prompt",
-            Text = BundleTasksFitPrompt
+            Text = BundleTasksFitPromptV3
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksFitPromptStepV4 =
+        new("copy-fit-check-prompt-exclude-chosen-v4", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Copy",
+            Title = "Copy fit-check prompt",
+            Text = BundleTasksFitPromptV4
         });
 
     private static readonly DevWorkflowStepSeed BundleTasksPasteSuggestionsStepV3 =
@@ -811,12 +857,12 @@ public static class DevWorkflowDefaults
             """
         });
 
-    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV3 =
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV4 =
     [
         BundleNextTaskStepsV2[0],
-        BundleNextTaskReadPoolStepV2,
+        BundleTasksReadPoolStepV3,
         BundleTasksChooseStepV3,
-        BundleTasksFitPromptStepV3,
+        BundleTasksFitPromptStepV4,
         BundleTasksPasteSuggestionsStepV3,
         BundleTasksReviewStepV3,
         BundleNextTaskStepsV2[6],
@@ -828,7 +874,7 @@ public static class DevWorkflowDefaults
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
-            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV3,
+            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV4,
             Replacements:
             [
                 new DevWorkflowSeedReplacement(
@@ -837,6 +883,12 @@ public static class DevWorkflowDefaults
                     BundleNextTaskReadPoolStepV2,
                     "Bundle tasks: candidate pool is now limited to 10 items.",
                     "Bundle tasks: customized Read task pool was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "read-bundle-pool-limit-candidates-v2",
+                    BundleNextTaskReadPoolStepV2.Step,
+                    BundleTasksReadPoolStepV3,
+                    "Bundle tasks: Read task pool now includes every candidate.",
+                    "Bundle tasks: customized Read task pool kept its candidate limit."),
                 new DevWorkflowSeedReplacement(
                     "pick-next-task",
                     BundleNextTaskStepsV2[2].Step,
@@ -848,6 +900,12 @@ public static class DevWorkflowDefaults
                     BundleNextTaskStepsV2[3].Step,
                     BundleTasksFitPromptStepV3,
                     "Bundle tasks: fit-check prompt now uses your chosen starting tasks.",
+                    "Bundle tasks: customized fit-check prompt was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "copy-fit-check-prompt-v3",
+                    BundleTasksFitPromptStepV3.Step,
+                    BundleTasksFitPromptStepV4,
+                    "Bundle tasks: chosen tasks are now excluded from the fit-check pool.",
                     "Bundle tasks: customized fit-check prompt was left unchanged."),
                 new DevWorkflowSeedReplacement(
                     "paste-suggestions",

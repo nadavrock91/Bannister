@@ -2191,7 +2191,9 @@ public class DevWorkflowService
         }
         var missingOutputs = new List<string>();
         var requestedOutputs = Regex.Matches(
-                expanded, @"\{output\.([A-Za-z0-9_.]+)(:json)?\}", RegexOptions.IgnoreCase)
+                expanded,
+                @"\{output\.([A-Za-z0-9_.]+)(:json(?::exclude=([A-Za-z0-9_.]+))?)?\}",
+                RegexOptions.IgnoreCase)
             .Cast<Match>()
             .GroupBy(match => match.Value, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
@@ -2199,30 +2201,47 @@ public class DevWorkflowService
         foreach (var match in requestedOutputs)
         {
             string name = match.Groups[1].Value;
-            var pair = outputs?.FirstOrDefault(x =>
-                string.Equals(x.Key, name, StringComparison.OrdinalIgnoreCase));
-            string value = pair?.Value ?? "";
-            if (match.Groups[2].Success && outputs != null)
+            bool jsonModifier = match.Groups[2].Success;
+            string OutputValue(string outputName, bool preferPickedList)
             {
-                string pickedListKey = "__picked_current_" + name.ToLowerInvariant();
-                var pickedList = outputs.FirstOrDefault(x =>
-                    string.Equals(x.Key, pickedListKey, StringComparison.OrdinalIgnoreCase));
-                if (!string.IsNullOrWhiteSpace(pickedList.Value))
-                    value = pickedList.Value;
+                var pair = outputs?.FirstOrDefault(x => string.Equals(
+                    x.Key, outputName, StringComparison.OrdinalIgnoreCase));
+                string found = pair?.Value ?? "";
+                if (!preferPickedList || outputs == null) return found;
+                string pickedListKey = "__picked_current_" + outputName.ToLowerInvariant();
+                var pickedList = outputs.FirstOrDefault(x => string.Equals(
+                    x.Key, pickedListKey, StringComparison.OrdinalIgnoreCase));
+                return string.IsNullOrWhiteSpace(pickedList.Value)
+                    ? found
+                    : pickedList.Value;
             }
+            string value = OutputValue(name, jsonModifier);
             if (value.Length == 0)
             {
                 missingOutputs.Add(name);
                 continue;
             }
-            if (match.Groups[2].Success)
-                value = CompactListOutputJson(value);
+            if (jsonModifier)
+            {
+                string excludeName = match.Groups[3].Value;
+                string excludeValue = "";
+                if (excludeName.Length > 0)
+                {
+                    excludeValue = OutputValue(excludeName, preferPickedList: true);
+                    if (excludeValue.Length == 0)
+                    {
+                        missingOutputs.Add(excludeName);
+                        continue;
+                    }
+                }
+                value = CompactListOutputJson(value, excludeValue);
+            }
             expanded = expanded.Replace(match.Value, value, StringComparison.OrdinalIgnoreCase);
         }
         return new(expanded.Trim(), missing, missingOutputs);
     }
 
-    private static string CompactListOutputJson(string value)
+    private static string CompactListOutputJson(string value, string excludedValue = "")
     {
         DevWorkflowListParseResult parsed;
         try { parsed = ParseList(value); }
@@ -2230,7 +2249,25 @@ public class DevWorkflowService
         {
             throw new InvalidOperationException("The :json output modifier requires a list output.", ex);
         }
-        var result = parsed.Items.Select(item =>
+        var excludedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(excludedValue))
+        {
+            try
+            {
+                excludedKeys.UnionWith(ParseList(excludedValue).Items
+                    .Select(item => item.ItemKey)
+                    .Where(key => !string.IsNullOrWhiteSpace(key)));
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            {
+                throw new InvalidOperationException(
+                    "The :json:exclude output modifier requires another list output.", ex);
+            }
+        }
+        var result = parsed.Items
+            .Where(item => string.IsNullOrWhiteSpace(item.ItemKey) ||
+                           !excludedKeys.Contains(item.ItemKey))
+            .Select(item =>
         {
             var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
