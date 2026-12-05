@@ -25,6 +25,7 @@ public class DevWorkflowView : ContentView
     private List<DevWorkflowVariableDefinition> _variableDefinitions = new();
     private List<DevWorkflowCompletionAction> _completionActions = new();
     private List<DevWorkflowProjectMemory> _projectMemory = new();
+    private string _projectMemoryHeader = "";
     private List<DevWorkflowVariableDefinition> _archivedVariableDefinitions = new();
     private List<DevAppliedConstraint> _selectedProjectConstraints = new();
     private List<DevWorkflowProject> _projects = new();
@@ -56,6 +57,8 @@ public class DevWorkflowView : ContentView
         public bool GitGuardFailed { get; set; }
         public string LastInput { get; set; } = "";
         public string Output { get; set; } = "";
+        public bool CompletionActionsApplied { get; set; }
+        public string Choice { get; set; } = "";
     }
 
     private enum ConstraintAddMode
@@ -216,6 +219,7 @@ public class DevWorkflowView : ContentView
         _projectMemory = _selectedProject == null
             ? new()
             : await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
+        _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
         _projectFolders.Clear();
         foreach (var project in _projects)
             _projectFolders[project.Id] = await _service.GetProjectFolderAsync(project.Id);
@@ -231,6 +235,17 @@ public class DevWorkflowView : ContentView
             _outputs = JsonSerializer.Deserialize<Dictionary<string,string>>(_run.OutputsJson)!;
             _completionActions = JsonSerializer.Deserialize<List<DevWorkflowCompletionAction>>(
                 _run.CompletionActionsJson) ?? new();
+            bool conditionsChanged = ApplyAutomaticConditions();
+            bool needsCompletion = _run.CompletionActionsAppliedAt == null &&
+                                   _steps.Count > 0 && _steps.All(IsFinished) &&
+                                   _runStates.Values.Any(state => state.Done);
+            if (conditionsChanged || needsCompletion)
+            {
+                _run.StateJson = JsonSerializer.Serialize(_runStates);
+                _run.CurrentStepId = _steps.FirstOrDefault(step => !IsFinished(step))?.Id ?? 0;
+                if (needsCompletion) await PersistAsync(applyCompletion: true);
+                else await _service.SaveRunAsync(_run);
+            }
         }
         Content = _useInternalScroll ? _runScroll : _content;
         BuildRunUI();
@@ -279,7 +294,7 @@ public class DevWorkflowView : ContentView
         var reset = Button(_run == null ? "Start" : "Reset", ThemeKey.NeutralDarkButton);
         reset.Clicked += async (_, _) => await GuardRunAsync(async () =>
         {
-            if (_run == null) { BeginRun(); await PersistAsync(); }
+            if (_run == null) { BeginRun(); ApplyAutomaticConditions(); await PersistAsync(); }
             else { _run.Ended = DateTime.UtcNow; await _service.SaveRunAsync(_run); await RefreshAsync(); }
         });
         row.Add(reset, 0, 0);
@@ -313,26 +328,48 @@ public class DevWorkflowView : ContentView
             row.Add(picker, 1, 0);
         }
         var stack = new VerticalStackLayout { Spacing = 3, Children = { row } };
-        var headerMemory = _projectMemory.Where(x => x.ShowOnHeader == true).ToList();
-        if (headerMemory.Count > 0)
+        if (!string.IsNullOrWhiteSpace(_projectMemoryHeader))
         {
-            string summary = string.Join(" · ", headerMemory.Select(memory =>
-            {
-                string label = string.IsNullOrWhiteSpace(memory.DisplayLabel)
-                    ? memory.Key
-                    : memory.DisplayLabel;
-                string value = DevWorkflowService.FormatProjectMemory(memory)
-                    .ReplaceLineEndings(" ").Trim();
-                return $"{label}: {value}";
-            }));
             stack.Children.Add((new Label
             {
-                Text = summary,
+                Text = _projectMemoryHeader,
                 FontSize = 11,
                 LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
         }
         return stack;
+    }
+
+    private async Task<string> BuildProjectMemoryHeaderAsync()
+    {
+        if (_selectedProject == null) return "";
+        var parts = new List<string>();
+        foreach (var memory in _projectMemory.Where(item => item.ShowOnHeader == true))
+        {
+            string visibilityKey = string.IsNullOrWhiteSpace(memory.HeaderVisibilityKey)
+                ? memory.Key
+                : memory.HeaderVisibilityKey;
+            var visibility = _projectMemory.FirstOrDefault(item =>
+                string.Equals(item.Key, visibilityKey, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrWhiteSpace(memory.HeaderVisibilityKey) &&
+                string.IsNullOrWhiteSpace(visibility?.Value))
+                continue;
+            if (!string.IsNullOrWhiteSpace(memory.HeaderTemplate))
+            {
+                var expansion = await _service.ExpandProjectTemplateAsync(
+                    Username, memory.HeaderTemplate, _selectedProject, _outputs);
+                if (!string.IsNullOrWhiteSpace(expansion.Text)) parts.Add(expansion.Text.Trim());
+            }
+            else if (!string.IsNullOrWhiteSpace(memory.Value))
+                parts.Add($"{(string.IsNullOrWhiteSpace(memory.DisplayLabel) ? memory.Key : memory.DisplayLabel)}: {memory.Value}");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    private static List<DevWorkflowChoice> ReadChoices(string? json)
+    {
+        try { return JsonSerializer.Deserialize<List<DevWorkflowChoice>>(json ?? "[]") ?? []; }
+        catch (JsonException) { return []; }
     }
 
     private void BuildHeader()
@@ -391,9 +428,10 @@ public class DevWorkflowView : ContentView
             selectedPublishMethod.Action is DevPublishAction.ExistingProcessStep or
                 DevPublishAction.CustomCommand;
         bool confirmStep = step.StepType == "Check & confirm";
-        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy");
+        bool choiceStep = step.StepType == "Choice";
+        bool extended = step.StepType is not ("Copy" or "Manual" or "Check" or "Check & confirm" or "Wrap & Copy" or "Paste list" or "Paste sections" or "Pick items" or "Git commit & push" or "Run command" or "Vercel deploy" or "Deploy" or "Choice");
         checkBox.IsEnabled = !extended;
-        if (processStep || deployStep || confirmStep) checkBox.IsEnabled = false;
+        if (processStep || deployStep || confirmStep || choiceStep) checkBox.IsEnabled = false;
         checkBox.CheckedChanged += async (_, e) => await GuardRunAsync(() => SetDoneAsync(step, e.Value));
         heading.Add(checkBox, 0, 0);
         heading.Add(new Label
@@ -541,6 +579,18 @@ public class DevWorkflowView : ContentView
         }
         if (step.StepType == "Pick items" && !state.Skipped)
             stack.Children.Add(BuildPickItemsControls(step));
+        if (choiceStep && !state.Done && !state.Skipped)
+        {
+            if (!string.IsNullOrWhiteSpace(step.ChoicePrompt))
+                stack.Children.Add((new Label { Text = step.ChoicePrompt, LineBreakMode = LineBreakMode.WordWrap })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+            foreach (var choice in ReadChoices(step.ChoicesJson).Take(4))
+            {
+                var choiceButton = Button(choice.Label, ThemeKey.SecondaryButtonBackground);
+                choiceButton.Clicked += async (_, _) => await GuardRunAsync(() => ChooseAsync(step, choice));
+                actions.Children.Add(choiceButton);
+            }
+        }
         if (step.StepType == "Check" && !state.Done && !state.Skipped &&
             _checkResultsByStep.TryGetValue(step.Id, out var checkResult))
         {
@@ -1485,7 +1535,17 @@ public class DevWorkflowView : ContentView
                 .Split([',', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             try
             {
-                var result = DevWorkflowService.PickListItems(source, history, requested, groups);
+                DevWorkflowPickResult result;
+                if (string.Equals(step.PickMode, "choose", StringComparison.OrdinalIgnoreCase))
+                {
+                    var eligible = DevWorkflowService.EligibleListItems(source, history, groups);
+                    var selectedIndexes = await ShowPickSelectionAsync(eligible, requested);
+                    if (selectedIndexes == null) return;
+                    result = DevWorkflowService.PickSelectedListItems(
+                        source, history, selectedIndexes);
+                }
+                else
+                    result = DevWorkflowService.PickListItems(source, history, requested, groups);
                 if (result.PickedCount == 0)
                 {
                     StateFor(step).Message = "No unpicked items remain in the included groups.";
@@ -1499,6 +1559,7 @@ public class DevWorkflowView : ContentView
                     result.PickedItemsJson;
                 _outputs[step.OutputName + "_count"] = result.PickedCount.ToString(
                     System.Globalization.CultureInfo.InvariantCulture);
+                SaveSinglePickedFields(step.OutputName, result.PickedItemsJson);
                 _missingOutputsByStep.Remove(step.Id);
                 var state = StateFor(step);
                 state.Done = true;
@@ -1527,6 +1588,73 @@ public class DevWorkflowView : ContentView
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { count, pick } });
         return stack;
+    }
+
+    private async Task<IReadOnlyList<int>?> ShowPickSelectionAsync(
+        IReadOnlyList<DevWorkflowListItem> eligible, int count)
+    {
+        if (eligible.Count == 0) return [];
+        var page = PopupHostPage() ?? throw new InvalidOperationException("No page is available for the picker.");
+        var selected = new HashSet<int>();
+        var done = new TaskCompletionSource<IReadOnlyList<int>?>();
+        var rows = new VerticalStackLayout { Spacing = 7 };
+        Button confirm = null!;
+        foreach (var candidate in eligible)
+        {
+            var box = new CheckBox();
+            var label = (new Label
+            {
+                Text = string.IsNullOrWhiteSpace(candidate.Group)
+                    ? candidate.Title
+                    : $"[{candidate.Group}] {candidate.Title}",
+                VerticalOptions = LayoutOptions.Center,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            box.CheckedChanged += (_, e) =>
+            {
+                if (e.Value)
+                {
+                    if (count == 1)
+                    {
+                        selected.Clear();
+                        foreach (var other in rows.Children.OfType<Grid>()
+                                     .SelectMany(grid => grid.Children.OfType<CheckBox>())
+                                     .Where(other => other != box))
+                            other.IsChecked = false;
+                    }
+                    selected.Add(candidate.SourceIndex);
+                    if (selected.Count > count) { selected.Remove(candidate.SourceIndex); box.IsChecked = false; }
+                }
+                else selected.Remove(candidate.SourceIndex);
+                if (confirm != null) confirm.IsEnabled = selected.Count > 0;
+            };
+            var row = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) } };
+            row.Add(box, 0, 0); row.Add(label, 1, 0); rows.Children.Add(row);
+        }
+        confirm = Button(count == 1 ? "Choose" : "Use selected", ThemeKey.SuccessButtonBackground);
+        confirm.IsEnabled = false;
+        var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
+        ViewportPopupHandle? popup = null;
+        confirm.Clicked += (_, _) => { if (done.TrySetResult(selected.ToList())) popup?.Close(); };
+        cancel.Clicked += (_, _) => { if (done.TrySetResult(null)) popup?.Close(); };
+        popup = ViewportPopup.Show(page, rows, PopupButtons(confirm, cancel),
+            PopupHeader($"Choose up to {count}"), maximumWidth: 720, maximumHeight: 760);
+        return await done.Task;
+    }
+
+    private void SaveSinglePickedFields(string outputName, string pickedItemsJson)
+    {
+        string prefix = outputName + ".";
+        foreach (var key in _outputs.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+            _outputs.Remove(key);
+        using var document = JsonDocument.Parse(pickedItemsJson);
+        if (document.RootElement.GetArrayLength() != 1) return;
+        foreach (var property in document.RootElement[0].EnumerateObject())
+        {
+            _outputs[prefix + property.Name] = property.Value.ValueKind == JsonValueKind.String
+                ? property.Value.GetString() ?? ""
+                : property.Value.ToString();
+        }
     }
 
     private async Task BlockPickedItemAsync(DevWorkflowStep step, string title)
@@ -1589,6 +1717,7 @@ public class DevWorkflowView : ContentView
         _outputs[step.OutputName] = DevWorkflowService.FormatExternalList(retained);
         _outputs[step.OutputName + "_count"] = remaining.Items.Count.ToString(
             System.Globalization.CultureInfo.InvariantCulture);
+        SaveSinglePickedFields(step.OutputName, retained);
         StateFor(step).Message = $"Blocked {title}. Current pick has {remaining.Items.Count} item(s).";
         _projectMemory = await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
         BeginRun();
@@ -1813,6 +1942,10 @@ public class DevWorkflowView : ContentView
         var show = new CheckBox { IsChecked = memory.ShowOnHeader == true };
         var removeLabel = ThemedEntry("List remove button label (default: Remove)");
         removeLabel.Text = memory.RemoveButtonLabel;
+        var headerTemplate = ThemedEntry("Header template (optional; supports {state.key})");
+        headerTemplate.Text = memory.HeaderTemplate;
+        var headerVisibility = ThemedEntry("Show only when this state key is not empty");
+        headerVisibility.Text = memory.HeaderVisibilityKey;
         var save = Button("Save", ThemeKey.ButtonPrimaryBackground);
         var cancel = Button("Cancel", ThemeKey.NeutralDarkButton);
         ViewportPopupHandle? popup = null;
@@ -1820,7 +1953,9 @@ public class DevWorkflowView : ContentView
         {
             await _service.UpdateProjectMemoryMetadataAsync(
                 memory, (label.Text ?? "").ReplaceLineEndings("\n"), show.IsChecked,
-                (removeLabel.Text ?? "").ReplaceLineEndings("\n"));
+                (removeLabel.Text ?? "").ReplaceLineEndings("\n"),
+                (headerTemplate.Text ?? "").ReplaceLineEndings("\n"),
+                (headerVisibility.Text ?? "").ReplaceLineEndings("\n"));
             popup?.Close();
             await RefreshAsync();
         };
@@ -1832,6 +1967,8 @@ public class DevWorkflowView : ContentView
             {
                 label,
                 removeLabel,
+                headerTemplate,
+                headerVisibility,
                 new HorizontalStackLayout
                 {
                     Spacing = 6,
@@ -2500,21 +2637,111 @@ public class DevWorkflowView : ContentView
                         string.Join(", ", expansion.MissingOutputs));
                 expandedActions.Add(new(
                     action.Operation, action.StateKey, action.StateKind, expansion.Text,
-                    action.DisplayLabel, action.ShowOnHeader == true));
+                    action.DisplayLabel, action.ShowOnHeader == true,
+                    action.HeaderTemplate, action.HeaderVisibilityKey));
             }
             await _service.SaveRunAndApplyCompletionAsync(_run, expandedActions);
             if (_selectedProject != null)
+            {
                 _projectMemory = await _service.GetProjectMemoryAsync(
                     Username, _selectedProject.Id);
+                _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
+            }
         }
         else
             await _service.SaveRunAsync(_run);
         BuildRunUI();
     }
 
-    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false)
+    private static List<DevWorkflowCompletionAction> ReadMemoryActions(string? json)
+    {
+        try { return JsonSerializer.Deserialize<List<DevWorkflowCompletionAction>>(json ?? "[]") ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    private async Task<List<DevExpandedCompletionAction>> ExpandMemoryActionsAsync(
+        IEnumerable<DevWorkflowCompletionAction> actions, string? input = null)
+    {
+        var expanded = new List<DevExpandedCompletionAction>();
+        foreach (var action in actions.OrderBy(action => action.SortOrder).ThenBy(action => action.Id))
+        {
+            var result = await _service.ExpandProjectTemplateAsync(
+                Username, action.ValueTemplate, _selectedProject, _outputs, input);
+            if (result.MissingVariables.Count > 0)
+                throw new InvalidOperationException("Missing project variable(s) for memory action: " +
+                    string.Join(", ", result.MissingVariables));
+            if (result.MissingOutputs.Count > 0)
+                throw new InvalidOperationException("Missing saved output(s) for memory action: " +
+                    string.Join(", ", result.MissingOutputs));
+            expanded.Add(new(action.Operation, action.StateKey, action.StateKind, result.Text,
+                action.DisplayLabel, action.ShowOnHeader == true,
+                action.HeaderTemplate, action.HeaderVisibilityKey));
+        }
+        return expanded;
+    }
+
+    private bool ApplyAutomaticConditions()
+    {
+        bool changed = false;
+        foreach (var candidate in _steps.Where(candidate => !IsFinished(candidate) &&
+                     !string.IsNullOrWhiteSpace(candidate.ConditionStateKey) &&
+                     !string.IsNullOrWhiteSpace(candidate.ConditionMode)))
+        {
+            string value = _projectMemory.FirstOrDefault(memory => string.Equals(
+                memory.Key, candidate.ConditionStateKey, StringComparison.OrdinalIgnoreCase))?.Value ?? "";
+            bool shouldRun = string.Equals(candidate.ConditionMode, "empty", StringComparison.OrdinalIgnoreCase)
+                ? string.IsNullOrWhiteSpace(value)
+                : !string.IsNullOrWhiteSpace(value);
+            if (shouldRun) continue;
+            var state = StateFor(candidate);
+            state.Skipped = true;
+            state.Message = "Not needed: " + (string.IsNullOrWhiteSpace(candidate.ConditionReason)
+                ? $"project memory {candidate.ConditionStateKey} did not meet the condition"
+                : candidate.ConditionReason.Trim());
+            changed = true;
+        }
+        return changed;
+    }
+
+    private async Task ChooseAsync(DevWorkflowStep step, DevWorkflowChoice choice)
+    {
+        var state = StateFor(step);
+        state.Done = true;
+        state.Skipped = false;
+        state.Choice = choice.Label;
+        state.Message = "Selected: " + choice.Label;
+        await AdvanceAsync(step, explicitActions: choice.Actions);
+    }
+
+    private async Task AdvanceAsync(DevWorkflowStep step, bool rejected = false,
+        IReadOnlyList<DevWorkflowCompletionAction>? explicitActions = null)
     {
         BeginRun();
+        var state = StateFor(step);
+        var stepActions = explicitActions ?? ReadMemoryActions(step.CompletionActionsJson);
+        bool completeBeforeActions = _steps.Count > 0 && _steps.All(IsFinished) &&
+                                     _runStates.Values.Any(item => item.Done);
+        if (state.Done && !state.CompletionActionsApplied && stepActions.Count > 0)
+        {
+            var expandedStepActions = await ExpandMemoryActionsAsync(stepActions, state.LastInput);
+            state.CompletionActionsApplied = true;
+            _run!.StateJson = JsonSerializer.Serialize(_runStates);
+            _run.OutputsJson = JsonSerializer.Serialize(_outputs);
+            if (completeBeforeActions && _run.CompletionActionsAppliedAt == null)
+            {
+                var runActions = await ExpandMemoryActionsAsync(_completionActions);
+                runActions.AddRange(expandedStepActions);
+                await _service.SaveRunAndApplyCompletionAsync(_run, runActions);
+            }
+            else
+                await _service.SaveRunAndApplyMemoryActionsAsync(_run, expandedStepActions);
+            if (_selectedProject != null)
+            {
+                _projectMemory = await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
+                _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
+            }
+            ApplyAutomaticConditions();
+        }
         var target = rejected ? step.RejectedNext : step.ApprovedNext;
         if (IsFinished(step) && int.TryParse(target, out int number))
         {

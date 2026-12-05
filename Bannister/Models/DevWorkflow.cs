@@ -51,6 +51,13 @@ public class DevWorkflowStep
     public string PickBlockStateKey { get; set; } = "";
     public string PickBlockDisplayLabel { get; set; } = "";
     public string PickBlockRemoveLabel { get; set; } = "";
+    public string PickMode { get; set; } = "random";
+    public string CompletionActionsJson { get; set; } = "[]";
+    public string ConditionStateKey { get; set; } = "";
+    public string ConditionMode { get; set; } = "";
+    public string ConditionReason { get; set; } = "";
+    public string ChoicePrompt { get; set; } = "";
+    public string ChoicesJson { get; set; } = "[]";
 }
 
 public sealed class DevWorkflowPasteSection
@@ -263,6 +270,8 @@ public class DevWorkflowCompletionAction
     public string ValueTemplate { get; set; } = "";
     public string DisplayLabel { get; set; } = "";
     public bool? ShowOnHeader { get; set; } = false;
+    public string HeaderTemplate { get; set; } = "";
+    public string HeaderVisibilityKey { get; set; } = "";
 }
 
 [Table("dev_workflow_project_memory")]
@@ -276,6 +285,8 @@ public class DevWorkflowProjectMemory
     public string Value { get; set; } = "";
     public string DisplayLabel { get; set; } = "";
     public string RemoveButtonLabel { get; set; } = "";
+    public string HeaderTemplate { get; set; } = "";
+    public string HeaderVisibilityKey { get; set; } = "";
     public bool? ShowOnHeader { get; set; } = false;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
@@ -284,6 +295,12 @@ public sealed class DevWorkflowLogEntry
 {
     public DateTime Timestamp { get; set; }
     public string Text { get; set; } = "";
+}
+
+public sealed class DevWorkflowChoice
+{
+    public string Label { get; set; } = "";
+    public List<DevWorkflowCompletionAction> Actions { get; set; } = [];
 }
 
 [Table("dev_project_prompt_migrations")]

@@ -74,7 +74,9 @@ public sealed record DevExpandedCompletionAction(
     string StateKind,
     string Value,
     string DisplayLabel,
-    bool ShowOnHeader);
+    bool ShowOnHeader,
+    string HeaderTemplate = "",
+    string HeaderVisibilityKey = "");
 public sealed record DevTemplateExpansionResult(
     string Text,
     IReadOnlyList<string> MissingVariables,
@@ -216,7 +218,8 @@ public class DevWorkflowService
             foreach (var action in actions)
                 ApplyMemoryOperation(db, run.Username, run.ProjectId,
                     NormalizeMemoryKey(action.StateKey), NormalizeMemoryKind(action.StateKind),
-                    action.Operation, action.Value, action.DisplayLabel, action.ShowOnHeader);
+                    action.Operation, action.Value, action.DisplayLabel, action.ShowOnHeader,
+                    action.HeaderTemplate, action.HeaderVisibilityKey);
             run.CompletionActionsAppliedAt = DateTime.UtcNow;
             run.Updated = DateTime.UtcNow;
             run.Revision++;
@@ -224,6 +227,28 @@ public class DevWorkflowService
             applied = true;
         });
         return applied;
+    }
+
+    public async Task SaveRunAndApplyMemoryActionsAsync(
+        DevWorkflowRun run, IReadOnlyList<DevExpandedCompletionAction> actions)
+    {
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var saved = db.Find<DevWorkflowRun>(run.Id);
+            if (saved?.Ended != null || (saved?.Revision ?? 0) != run.Revision)
+                throw new InvalidOperationException("This run changed in another window. Reload it to resume.");
+            if (actions.Count > 0 && run.ProjectId <= 0)
+                throw new InvalidOperationException("Select a project before running memory actions.");
+            foreach (var action in actions)
+                ApplyMemoryOperation(db, run.Username, run.ProjectId,
+                    NormalizeMemoryKey(action.StateKey), NormalizeMemoryKind(action.StateKind),
+                    action.Operation, action.Value, action.DisplayLabel, action.ShowOnHeader,
+                    action.HeaderTemplate, action.HeaderVisibilityKey);
+            run.Updated = DateTime.UtcNow;
+            run.Revision++;
+            if (saved == null) db.Insert(run); else db.Update(run);
+        });
     }
 
     public async Task InitAsync()
@@ -291,7 +316,18 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickBlockStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickBlockDisplayLabel TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickBlockRemoveLabel TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickMode TEXT NOT NULL DEFAULT 'random'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN CompletionActionsJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConditionStateKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConditionMode TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConditionReason TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ChoicePrompt TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ChoicesJson TEXT NOT NULL DEFAULT '[]'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN RemoveButtonLabel TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_project_memory ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN HeaderTemplate TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN HeaderVisibilityKey TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_global_programming_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_project_only_constraints ADD COLUMN IsArchived INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_projects ADD COLUMN ProjectContext TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -320,6 +356,13 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickBlockStateKey = '' WHERE PickBlockStateKey IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickBlockDisplayLabel = '' WHERE PickBlockDisplayLabel IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickBlockRemoveLabel = '' WHERE PickBlockRemoveLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickMode = 'random' WHERE PickMode IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET CompletionActionsJson = '[]' WHERE CompletionActionsJson IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionStateKey = '' WHERE ConditionStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionMode = '' WHERE ConditionMode IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionReason = '' WHERE ConditionReason IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ChoicePrompt = '' WHERE ChoicePrompt IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ChoicesJson = '[]' WHERE ChoicesJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishMethod = '' WHERE PublishMethod IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_projects SET PublishCommand = '' WHERE PublishCommand IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
@@ -328,6 +371,10 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET ShowOnHeader = 0 WHERE ShowOnHeader IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET ShowOnHeader = 0 WHERE ShowOnHeader IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET RemoveButtonLabel = '' WHERE RemoveButtonLabel IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET HeaderTemplate = '' WHERE HeaderTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_project_memory SET HeaderVisibilityKey = '' WHERE HeaderVisibilityKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET HeaderTemplate = '' WHERE HeaderTemplate IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_completion_actions SET HeaderVisibilityKey = '' WHERE HeaderVisibilityKey IS NULL");
         _initialized = true;
     }
 
@@ -452,6 +499,7 @@ public class DevWorkflowService
                     string added = $"{seed.WorkflowName}: added completion actions {string.Join(", ", addedActions)}.";
                     message = message.Length == 0 ? added : message + " " + added;
                 }
+                NormalizeWorkflowStepOrder(db, username, workflow.Id);
                 if (recordRecoveryMarker && seed.Recovery != null)
                 {
                     string recoveryKey = seed.Recovery.MarkerKey;
@@ -604,6 +652,20 @@ public class DevWorkflowService
             addedTitles.Add(string.IsNullOrWhiteSpace(step.Title) ? seeded.Key : step.Title);
         }
         return addedTitles;
+    }
+
+    private static void NormalizeWorkflowStepOrder(
+        SQLiteConnection db, string username, int workflowId)
+    {
+        var steps = db.Table<DevWorkflowStep>()
+            .Where(step => step.Username == username && step.WorkflowId == workflowId)
+            .ToList().OrderBy(step => step.SortOrder).ThenBy(step => step.Id).ToList();
+        for (int index = 0; index < steps.Count; index++)
+        {
+            if (steps[index].SortOrder == index) continue;
+            steps[index].SortOrder = index;
+            db.Update(steps[index]);
+        }
     }
 
     private static List<string> AddMissingSeedCompletionActions(
@@ -765,7 +827,14 @@ public class DevWorkflowService
         NormalizeSeedText(left.PickExcludeStateKey) == NormalizeSeedText(right.PickExcludeStateKey) &&
         NormalizeSeedText(left.PickBlockStateKey) == NormalizeSeedText(right.PickBlockStateKey) &&
         NormalizeSeedText(left.PickBlockDisplayLabel) == NormalizeSeedText(right.PickBlockDisplayLabel) &&
-        NormalizeSeedText(left.PickBlockRemoveLabel) == NormalizeSeedText(right.PickBlockRemoveLabel);
+        NormalizeSeedText(left.PickBlockRemoveLabel) == NormalizeSeedText(right.PickBlockRemoveLabel) &&
+        NormalizeSeedText(left.PickMode) == NormalizeSeedText(right.PickMode) &&
+        NormalizeSeedText(left.CompletionActionsJson) == NormalizeSeedText(right.CompletionActionsJson) &&
+        NormalizeSeedText(left.ConditionStateKey) == NormalizeSeedText(right.ConditionStateKey) &&
+        NormalizeSeedText(left.ConditionMode) == NormalizeSeedText(right.ConditionMode) &&
+        NormalizeSeedText(left.ConditionReason) == NormalizeSeedText(right.ConditionReason) &&
+        NormalizeSeedText(left.ChoicePrompt) == NormalizeSeedText(right.ChoicePrompt) &&
+        NormalizeSeedText(left.ChoicesJson) == NormalizeSeedText(right.ChoicesJson);
 
     private static void CopySeedStepFields(DevWorkflowStep target, DevWorkflowStep source)
     {
@@ -802,6 +871,13 @@ public class DevWorkflowService
         target.PickBlockStateKey = source.PickBlockStateKey;
         target.PickBlockDisplayLabel = source.PickBlockDisplayLabel;
         target.PickBlockRemoveLabel = source.PickBlockRemoveLabel;
+        target.PickMode = source.PickMode;
+        target.CompletionActionsJson = source.CompletionActionsJson;
+        target.ConditionStateKey = source.ConditionStateKey;
+        target.ConditionMode = source.ConditionMode;
+        target.ConditionReason = source.ConditionReason;
+        target.ChoicePrompt = source.ChoicePrompt;
+        target.ChoicesJson = source.ChoicesJson;
     }
 
     private static DevWorkflowSeedStep InsertAppliedSeedStep(
@@ -859,7 +935,14 @@ public class DevWorkflowService
         PickExcludeStateKey = source.PickExcludeStateKey,
         PickBlockStateKey = source.PickBlockStateKey,
         PickBlockDisplayLabel = source.PickBlockDisplayLabel,
-        PickBlockRemoveLabel = source.PickBlockRemoveLabel
+        PickBlockRemoveLabel = source.PickBlockRemoveLabel,
+        PickMode = source.PickMode,
+        CompletionActionsJson = source.CompletionActionsJson,
+        ConditionStateKey = source.ConditionStateKey,
+        ConditionMode = source.ConditionMode,
+        ConditionReason = source.ConditionReason,
+        ChoicePrompt = source.ChoicePrompt,
+        ChoicesJson = source.ChoicesJson
     };
 
     private static DevWorkflowCompletionAction CloneCompletionAction(
@@ -873,7 +956,9 @@ public class DevWorkflowService
         StateKind = source.StateKind,
         ValueTemplate = source.ValueTemplate,
         DisplayLabel = source.DisplayLabel,
-        ShowOnHeader = source.ShowOnHeader ?? false
+        ShowOnHeader = source.ShowOnHeader ?? false,
+        HeaderTemplate = source.HeaderTemplate,
+        HeaderVisibilityKey = source.HeaderVisibilityKey
     };
 
     public static DevWorkflowSeedDefinition NormalizeSeedDefinition(DevWorkflowSeedDefinition seed) =>
@@ -918,7 +1003,9 @@ public class DevWorkflowService
         StateKind = NormalizeSeedText(source.StateKind).ToLowerInvariant(),
         ValueTemplate = NormalizeSeedText(source.ValueTemplate),
         DisplayLabel = NormalizeSeedText(source.DisplayLabel),
-        ShowOnHeader = source.ShowOnHeader ?? false
+        ShowOnHeader = source.ShowOnHeader ?? false,
+        HeaderTemplate = NormalizeSeedText(source.HeaderTemplate),
+        HeaderVisibilityKey = NormalizeSeedText(source.HeaderVisibilityKey)
     };
 
     private static DevWorkflowStepSeed NormalizeSeedStep(DevWorkflowStepSeed seeded) =>
@@ -959,7 +1046,14 @@ public class DevWorkflowService
         PickExcludeStateKey = NormalizeSeedText(source.PickExcludeStateKey),
         PickBlockStateKey = NormalizeSeedText(source.PickBlockStateKey),
         PickBlockDisplayLabel = NormalizeSeedText(source.PickBlockDisplayLabel),
-        PickBlockRemoveLabel = NormalizeSeedText(source.PickBlockRemoveLabel)
+        PickBlockRemoveLabel = NormalizeSeedText(source.PickBlockRemoveLabel),
+        PickMode = NormalizeSeedText(source.PickMode),
+        CompletionActionsJson = NormalizeSeedText(source.CompletionActionsJson),
+        ConditionStateKey = NormalizeSeedText(source.ConditionStateKey),
+        ConditionMode = NormalizeSeedText(source.ConditionMode),
+        ConditionReason = NormalizeSeedText(source.ConditionReason),
+        ChoicePrompt = NormalizeSeedText(source.ChoicePrompt),
+        ChoicesJson = NormalizeSeedText(source.ChoicesJson)
     };
 
     private static string NormalizeSeedText(string? value) =>
@@ -1314,12 +1408,15 @@ public class DevWorkflowService
 
     public async Task UpdateProjectMemoryMetadataAsync(
         DevWorkflowProjectMemory memory, string displayLabel, bool showOnHeader,
-        string removeButtonLabel = "")
+        string removeButtonLabel = "", string headerTemplate = "",
+        string headerVisibilityKey = "")
     {
         await InitAsync();
         memory.DisplayLabel = (displayLabel ?? "").ReplaceLineEndings("\n").Trim();
         memory.ShowOnHeader = showOnHeader;
         memory.RemoveButtonLabel = (removeButtonLabel ?? "").ReplaceLineEndings("\n").Trim();
+        memory.HeaderTemplate = (headerTemplate ?? "").ReplaceLineEndings("\n").Trim();
+        memory.HeaderVisibilityKey = (headerVisibilityKey ?? "").ReplaceLineEndings("\n").Trim();
         memory.UpdatedAt = DateTime.UtcNow;
         await (await _db.GetConnectionAsync()).UpdateAsync(memory);
     }
@@ -1356,7 +1453,8 @@ public class DevWorkflowService
 
     private static void ApplyMemoryOperation(
         SQLiteConnection db, string username, int projectId, string key, string kind,
-        string operation, string value, string displayLabel, bool showOnHeader)
+        string operation, string value, string displayLabel, bool showOnHeader,
+        string headerTemplate = "", string headerVisibilityKey = "")
     {
         var rows = db.Table<DevWorkflowProjectMemory>()
             .Where(x => x.Username == username && x.ProjectId == projectId).ToList();
@@ -1372,6 +1470,8 @@ public class DevWorkflowService
                 Value = kind is "list" or "log" ? "[]" : kind == "number" ? "0" : "",
                 DisplayLabel = displayLabel,
                 ShowOnHeader = showOnHeader,
+                HeaderTemplate = headerTemplate,
+                HeaderVisibilityKey = headerVisibilityKey,
                 UpdatedAt = DateTime.UtcNow
             };
             db.Insert(row);
@@ -1415,6 +1515,9 @@ public class DevWorkflowService
         }
         if (!string.IsNullOrWhiteSpace(displayLabel)) row.DisplayLabel = displayLabel.Trim();
         if (showOnHeader) row.ShowOnHeader = true;
+        if (!string.IsNullOrWhiteSpace(headerTemplate)) row.HeaderTemplate = headerTemplate;
+        if (!string.IsNullOrWhiteSpace(headerVisibilityKey))
+            row.HeaderVisibilityKey = headerVisibilityKey;
         row.UpdatedAt = DateTime.UtcNow;
         db.Update(row);
     }
@@ -1495,9 +1598,11 @@ public class DevWorkflowService
 
     public async Task<DevTemplateExpansionResult> ExpandProjectTemplateAsync(
         string username, string? template, DevWorkflowProject? project,
-        IReadOnlyDictionary<string, string>? outputs = null)
+        IReadOnlyDictionary<string, string>? outputs = null, string? input = null)
     {
         string expanded = (template ?? "").ReplaceLineEndings("\n");
+        expanded = expanded.Replace("{input}", (input ?? "").ReplaceLineEndings("\n"),
+            StringComparison.OrdinalIgnoreCase);
         expanded = ReplaceProjectPlaceholder(expanded, ProjectNamePlaceholder, project?.Name ?? "");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectContextPlaceholder, project?.ProjectContext ?? "");
         expanded = ReplaceProjectPlaceholder(expanded, ProjectClosingPlaceholder, project?.PromptClosing ?? "");
@@ -1568,7 +1673,7 @@ public class DevWorkflowService
             }
         }
         var missingOutputs = new List<string>();
-        var requestedOutputs = Regex.Matches(expanded, @"\{output\.([A-Za-z0-9_]+)\}", RegexOptions.IgnoreCase)
+        var requestedOutputs = Regex.Matches(expanded, @"\{output\.([A-Za-z0-9_.]+)\}", RegexOptions.IgnoreCase)
             .Select(match => match.Groups[1].Value)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1813,6 +1918,35 @@ public class DevWorkflowService
             .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
         return new(text, WriteExternalListJson(picks), JsonSerializer.Serialize(alreadyPicked.OrderBy(x => x)),
             requestedCount, picks.Count, candidates.Count, counts);
+    }
+
+    public static IReadOnlyList<DevWorkflowListItem> EligibleListItems(
+        string sourceJson, string? pickedIndexesJson, IReadOnlyList<string> includedGroups)
+    {
+        var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(sourceJson) ?? [];
+        var picked = string.IsNullOrWhiteSpace(pickedIndexesJson)
+            ? new HashSet<int>()
+            : (JsonSerializer.Deserialize<List<int>>(pickedIndexesJson) ?? []).ToHashSet();
+        var groups = includedGroups.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+        return items.Where(x => !picked.Contains(x.SourceIndex) &&
+            (groups.Count == 0 || groups.Contains(x.Group, StringComparer.OrdinalIgnoreCase))).ToList();
+    }
+
+    public static DevWorkflowPickResult PickSelectedListItems(
+        string sourceJson, string? pickedIndexesJson, IReadOnlyList<int> sourceIndexes)
+    {
+        var items = JsonSerializer.Deserialize<List<DevWorkflowListItem>>(sourceJson) ?? [];
+        var selected = items.Where(x => sourceIndexes.Contains(x.SourceIndex)).ToList();
+        var picked = string.IsNullOrWhiteSpace(pickedIndexesJson)
+            ? new HashSet<int>()
+            : (JsonSerializer.Deserialize<List<int>>(pickedIndexesJson) ?? []).ToHashSet();
+        foreach (var item in selected) picked.Add(item.SourceIndex);
+        var counts = selected.GroupBy(x => string.IsNullOrWhiteSpace(x.Group) ? "(no group)" : x.Group,
+                StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(x => x.Key, x => x.Count(), StringComparer.OrdinalIgnoreCase);
+        return new(string.Join("\n\n", selected.Select(FormatPickedItem)),
+            WriteExternalListJson(selected), JsonSerializer.Serialize(picked.OrderBy(x => x)),
+            sourceIndexes.Count, selected.Count, selected.Count, counts);
     }
 
     private static string WriteExternalListJson(IEnumerable<DevWorkflowListItem> items) =>

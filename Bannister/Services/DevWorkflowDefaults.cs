@@ -328,6 +328,61 @@ public static class DevWorkflowDefaults
         .. WebsiteAddMissingFeatureStepsV1.Skip(3)
     ];
 
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> WebsiteAddMissingFeatureStepsV3 =
+    [
+        WebsiteAddMissingFeatureSteps[0],
+        new("paste-qa-report-focus-v3", new DevWorkflowStep
+        {
+            SortOrder = 1, StepType = "Paste list", Title = "Paste QA report",
+            OutputName = "qa_items", ListSaveStateKey = "qa_backlog", ListSaveMode = "replace",
+            ListExcludeStateKey = "blocked_items", ListStateDisplayLabel = "QA report",
+            ConditionStateKey = "missing_focus_title", ConditionMode = "empty",
+            ConditionReason = "a feature is already in focus"
+        }),
+        new("choose-missing-feature-v3", new DevWorkflowStep
+        {
+            SortOrder = 2, StepType = "Pick items", Title = "Choose a missing feature",
+            OutputName = "missing_feature", PickCount = 1, PickMode = "choose",
+            IncludedGroups = "Missing", PickSourceStateKey = "qa_backlog",
+            PickExcludeStateKey = "blocked_items", PickBlockStateKey = "blocked_items",
+            PickBlockDisplayLabel = "Blocked items", PickBlockRemoveLabel = "Unblock",
+            ConditionStateKey = "missing_focus_title", ConditionMode = "empty",
+            ConditionReason = "a feature is already in focus",
+            CompletionActionsJson = """
+            [{"SortOrder":0,"Operation":"set","StateKey":"missing_focus_title","StateKind":"text","ValueTemplate":"{output.missing_feature.title}","DisplayLabel":"Focus","ShowOnHeader":true,"HeaderTemplate":"Focus: {state.missing_focus_title} ({state.missing_focus_tasks} tasks)","HeaderVisibilityKey":"missing_focus_title"},{"SortOrder":1,"Operation":"set","StateKey":"missing_focus_detail","StateKind":"text","ValueTemplate":"{output.missing_feature.detail}"},{"SortOrder":2,"Operation":"set","StateKey":"missing_focus_tasks","StateKind":"number","ValueTemplate":"0"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]
+            """
+        }),
+        new("copy-missing-progress-qa-focus-v3", new DevWorkflowStep
+        {
+            SortOrder = 3, StepType = "Copy", Title = "Copy missing progress QA",
+            Text = WebsiteMissingProgressQaPromptV3
+        }),
+        new("paste-missing-progress-qa-v3", new DevWorkflowStep
+        {
+            SortOrder = 4, StepType = "Wrap & Copy", Title = "Paste progress QA",
+            Text = "Paste the focused QA result.", WrapPrefix = "", WrapSuffix = "",
+            CompletionActionsJson = """
+            [{"SortOrder":0,"Operation":"set","StateKey":"missing_focus_qa","StateKind":"text","ValueTemplate":"{input}"}]
+            """
+        }),
+        new("copy-next-missing-task-focus-v3", new DevWorkflowStep
+        {
+            SortOrder = 5, StepType = "Copy", Title = "Copy next missing-feature task",
+            Text = WebsiteMissingTaskPromptV3
+        }),
+        CreatePasteTaskPlanStep(6),
+        CreateCopyCodexPromptStep(7),
+        .. CreateWebsiteCompletionTail(8),
+        new("choose-missing-feature-next-v3", new DevWorkflowStep
+        {
+            SortOrder = 12, StepType = "Choice", Title = "Choose what happens next",
+            ChoicePrompt = "What next for this feature?",
+            ChoicesJson = """
+            [{"Label":"Continue","Actions":[]},{"Label":"Done","Actions":[{"SortOrder":0,"Operation":"remove from list","StateKey":"qa_backlog","StateKind":"list","ValueTemplate":"{state.missing_focus_title}"},{"SortOrder":1,"Operation":"clear","StateKey":"missing_focus_title","StateKind":"text"},{"SortOrder":2,"Operation":"clear","StateKey":"missing_focus_detail","StateKind":"text"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_tasks","StateKind":"number"},{"SortOrder":4,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]},{"Label":"Abandon","Actions":[{"SortOrder":0,"Operation":"clear","StateKey":"missing_focus_title","StateKind":"text"},{"SortOrder":1,"Operation":"clear","StateKey":"missing_focus_detail","StateKind":"text"},{"SortOrder":2,"Operation":"clear","StateKey":"missing_focus_tasks","StateKind":"number"},{"SortOrder":3,"Operation":"clear","StateKey":"missing_focus_qa","StateKind":"text"}]}]
+            """
+        })
+    ];
+
     private static readonly IReadOnlyList<DevWorkflowVariableSeed> WebsiteWorkflowVariables =
     [
         new("site_url", "The website address to test"),
@@ -344,6 +399,17 @@ public static class DevWorkflowDefaults
 
     private static readonly IReadOnlyList<DevWorkflowCompletionActionSeed>
         WebsiteSingleTaskCompletionActions = CreateWebsiteCompletionActions("1");
+
+    private static readonly IReadOnlyList<DevWorkflowCompletionActionSeed>
+        WebsiteMissingFeatureCompletionActions =
+    [
+        .. WebsiteSingleTaskCompletionActions,
+        new("increment-missing-focus-tasks-v3", new DevWorkflowCompletionAction
+        {
+            SortOrder = 3, Operation = "increment", StateKey = "missing_focus_tasks",
+            StateKind = "number", ValueTemplate = "1"
+        })
+    ];
 
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
@@ -420,7 +486,7 @@ public static class DevWorkflowDefaults
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-add-missing-feature-flow", "Website add missing feature",
             WebsiteWorkflowVariables,
-            WebsiteAddMissingFeatureSteps,
+            WebsiteAddMissingFeatureStepsV3,
             Replacements:
             [
                 new("paste-qa-report", WebsiteAddMissingFeatureStepsV1[1].Step,
@@ -430,9 +496,25 @@ public static class DevWorkflowDefaults
                 new("pick-missing-feature", WebsiteAddMissingFeatureStepsV1[2].Step,
                     WebsiteAddMissingFeatureSteps[2],
                     "Website add missing feature: Missing pick now uses the project backlog and blocked list.",
-                    "Website add missing feature: customized Missing pick was left unchanged.")
+                    "Website add missing feature: customized Missing pick was left unchanged."),
+                new("paste-qa-report-memory-v2", WebsiteAddMissingFeatureSteps[1].Step,
+                    WebsiteAddMissingFeatureStepsV3[1],
+                    "Website add missing feature: Paste QA report now skips when a feature is already in focus.",
+                    "Website add missing feature: customized Paste QA report was left unchanged."),
+                new("pick-missing-feature-memory-v2", WebsiteAddMissingFeatureSteps[2].Step,
+                    WebsiteAddMissingFeatureStepsV3[2],
+                    "Website add missing feature: Missing pick now lets you choose and remembers the focus.",
+                    "Website add missing feature: customized Missing pick was left unchanged."),
+                new("copy-missing-progress-qa", WebsiteAddMissingFeatureStepsV1[3].Step,
+                    WebsiteAddMissingFeatureStepsV3[3],
+                    "Website add missing feature: focused QA now uses the remembered feature and task count.",
+                    "Website add missing feature: customized focused QA prompt was left unchanged."),
+                new("copy-next-missing-task", WebsiteAddMissingFeatureStepsV1[4].Step,
+                    WebsiteAddMissingFeatureStepsV3[4],
+                    "Website add missing feature: progress QA is now remembered between runs.",
+                    "Website add missing feature: customized progress QA step was left unchanged.")
             ],
-            CompletionActions: WebsiteSingleTaskCompletionActions)),
+            CompletionActions: WebsiteMissingFeatureCompletionActions)),
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
             "website-setup-flow", "Website setup",
             [
@@ -711,6 +793,73 @@ public static class DevWorkflowDefaults
     """;
 
     private const string WebsiteMissingTaskSuffix = """
+    RULE: Every task MUST advance this missing feature. The only exception is if a BROKEN item in the progress QA is a fatal bug that blocks further progress — in that case, fix that bug as the task, then continue toward the missing feature in the next cycle.
+
+    Break the next step into a single tractable Codex task. Be specific about file paths, function names, and expected behavior.
+
+    Output format — return ONLY these two sections in this order, no explanation, no preamble, no closing remarks:
+
+    ARC TITLE:
+    <one short title, 6-12 words>
+
+    CODEX PROMPT:
+    <the full codex prompt for this single task>
+
+    The CODEX PROMPT section should end with these instructions to Codex verbatim:
+
+    "IMPORTANT: Do NOT run git add, git commit, git push, or any other git command. Do NOT stage or commit changes. Only edit files. Bannister will run the commit and push for you after you output the commit message below.
+    At the end of your work, output a single line in this format: COMMIT MESSAGE: <one-line git commit message describing everything you did across all changes>"
+
+    {project.constraints}
+    """;
+
+    private const string WebsiteMissingProgressQaPromptV3 = """
+    I need a focused QA report on a specific MISSING feature being actively developed.
+
+    MISSING FEATURE: {state.missing_focus_title}
+    DESCRIPTION: {state.missing_focus_detail}
+
+    TASKS COMPLETED SO FAR: {state.missing_focus_tasks}
+
+    Visit the live site and evaluate ONLY the progress toward implementing this specific missing feature.
+
+    Report in strict C# format:
+
+    ```csharp
+    qaReport.CapturedAt = "<ISO 8601 UTC timestamp>";
+
+    // What parts of the missing feature are now working
+    qaReport.Working[1] = "...";
+
+    // What is broken in the implementation so far (bugs blocking progress)
+    qaReport.Broken[1].Title = "...";
+    qaReport.Broken[1].Detail = "...";
+
+    // What is rough/incomplete in the implementation
+    qaReport.Rough[1].Title = "...";
+    qaReport.Rough[1].Detail = "...";
+
+    // What sub-parts of this feature are still missing
+    qaReport.Missing[1].Title = "...";
+    qaReport.Missing[1].Detail = "...";
+    ```
+
+    Focus ONLY on this feature. Do not report on unrelated site issues.
+
+    {project.constraints}
+    """;
+
+    private const string WebsiteMissingTaskPromptV3 = """
+    You are planning the next task toward implementing a specific MISSING feature for a website project.
+
+    MISSING FEATURE: {state.missing_focus_title}
+    DESCRIPTION: {state.missing_focus_detail}
+
+    TASKS COMPLETED SO FAR: {state.missing_focus_tasks}
+
+    CURRENT PROGRESS QA REPORT:
+    {state.missing_focus_qa}
+
     RULE: Every task MUST advance this missing feature. The only exception is if a BROKEN item in the progress QA is a fatal bug that blocks further progress — in that case, fix that bug as the task, then continue toward the missing feature in the next cycle.
 
     Break the next step into a single tractable Codex task. Be specific about file paths, function names, and expected behavior.

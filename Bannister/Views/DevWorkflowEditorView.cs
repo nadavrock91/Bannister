@@ -126,7 +126,7 @@ public class DevWorkflowEditorView : ContentView
     private View BuildStepForm()
     {
         var current = _editingStep;
-        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy", "Deploy" }
+        var stepTypes = new[] { "Manual", "Copy", "Check", "Check & confirm", "Wrap & Copy", "Paste & Apply", "Paste list", "Paste sections", "Pick items", "Git commit & push", "Run command", "Vercel deploy", "Deploy", "Choice" }
             .Concat(_service.Handlers.Values.Where(h => !h.IsParser).Select(h => h.Key))
             .Append(current?.StepType ?? "Manual").Distinct().ToArray();
         var type = new Picker
@@ -251,6 +251,37 @@ public class DevWorkflowEditorView : ContentView
         var pickBlockState = Field("Allow blocking into project list", current?.PickBlockStateKey);
         var pickBlockLabel = Field("Blocked-list display label", current?.PickBlockDisplayLabel);
         var pickBlockRemove = Field("Blocked-list remove button label", current?.PickBlockRemoveLabel);
+        string[] pickModes = ["random", "choose"];
+        var pickMode = new Picker
+        {
+            Title = "Picking mode",
+            ItemsSource = pickModes,
+            SelectedIndex = Math.Max(0, Array.IndexOf(pickModes, current?.PickMode ?? "random"))
+        };
+        var conditionKey = Field("Only run based on project memory key (optional)", current?.ConditionStateKey);
+        string[] conditionModes = ["", "empty", "not empty"];
+        var conditionMode = new Picker
+        {
+            Title = "Condition: none / is empty / is not empty",
+            ItemsSource = new[] { "Always run", "Memory is empty", "Memory is not empty" },
+            SelectedIndex = Math.Max(0, Array.IndexOf(conditionModes, current?.ConditionMode ?? ""))
+        };
+        var conditionReason = Field("Not-needed reason", current?.ConditionReason);
+        var stepActions = new Editor
+        {
+            Placeholder = "Completion actions JSON (advanced)",
+            Text = current?.CompletionActionsJson ?? "[]",
+            MinimumHeightRequest = 80,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        };
+        var choicePrompt = Field("Choice prompt", current?.ChoicePrompt);
+        var choices = new Editor
+        {
+            Placeholder = "Choices JSON (up to four choices, each with label and actions)",
+            Text = current?.ChoicesJson ?? "[]",
+            MinimumHeightRequest = 100,
+            AutoSize = EditorAutoSizeOption.TextChanges
+        };
         var pasteSections = DevWorkflowService.ReadPasteSections(current?.SectionsJson);
         var pasteSectionRows = new VerticalStackLayout { Spacing = 6 };
         var addPasteSection = Small("Add section", ThemeKey.SecondaryButtonBackground);
@@ -324,7 +355,7 @@ public class DevWorkflowEditorView : ContentView
         void UpdateFields()
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy" or "Deploy");
+            text.IsVisible = selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy" or "Deploy" or "Choice");
             text.Placeholder = selected switch
             {
                 "Wrap & Copy" => "Step name",
@@ -342,7 +373,7 @@ public class DevWorkflowEditorView : ContentView
             output.Placeholder = selected == "Paste list"
                 ? "Output name"
                 : selected == "Pick items" ? "Result output name" : "Save output as";
-            pickCount.IsVisible = includedGroups.IsVisible = selected == "Pick items";
+            pickCount.IsVisible = includedGroups.IsVisible = pickMode.IsVisible = selected == "Pick items";
             listSaveState.IsVisible = listSaveMode.IsVisible = listExcludeState.IsVisible =
                 listDisplayLabel.IsVisible = selected == "Paste list";
             pickSourceState.IsVisible = pickExcludeState.IsVisible = pickBlockState.IsVisible =
@@ -356,6 +387,7 @@ public class DevWorkflowEditorView : ContentView
             prefix.IsVisible = selected == "Wrap & Copy";
             suffix.IsVisible = selected == "Wrap & Copy";
             appendConstraintsRow.IsVisible = selected == "Wrap & Copy";
+            choicePrompt.IsVisible = choices.IsVisible = selected == "Choice";
         }
         parser.SelectedIndexChanged += (_, _) => UpdateFields();
         string previousSelectedType = current?.StepType ?? "Manual";
@@ -372,11 +404,25 @@ public class DevWorkflowEditorView : ContentView
         apply.Clicked += (_, _) =>
         {
             string selected = stepTypes[Math.Max(0, type.SelectedIndex)];
-            if (selected == "Wrap & Copy" &&
-                (string.IsNullOrWhiteSpace(text.Text) ||
-                 (string.IsNullOrWhiteSpace(prefix.Text) && string.IsNullOrWhiteSpace(suffix.Text) && !appendConstraints.IsChecked))) return;
-            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy" or "Deploy") &&
+            if (selected == "Wrap & Copy" && string.IsNullOrWhiteSpace(text.Text)) return;
+            if (selected is not ("Check" or "Check & confirm" or "Paste list" or "Paste sections" or "Pick items" or "Vercel deploy" or "Deploy" or "Choice") &&
                 !(selected == "Copy" && all.IsChecked) && string.IsNullOrWhiteSpace(text.Text)) return;
+            if (selected == "Choice")
+            {
+                try
+                {
+                    var parsedChoices = System.Text.Json.JsonSerializer.Deserialize<List<DevWorkflowChoice>>(
+                        (choices.Text ?? "[]").ReplaceLineEndings("\n")) ?? [];
+                    if (parsedChoices.Count is < 1 or > 4 || parsedChoices.Any(choice => string.IsNullOrWhiteSpace(choice.Label))) return;
+                }
+                catch (System.Text.Json.JsonException) { return; }
+            }
+            try
+            {
+                _ = System.Text.Json.JsonSerializer.Deserialize<List<DevWorkflowCompletionAction>>(
+                    (stepActions.Text ?? "[]").ReplaceLineEndings("\n")) ?? [];
+            }
+            catch (System.Text.Json.JsonException) { return; }
             if (selected == "Check & confirm" &&
                 (string.IsNullOrWhiteSpace(Value(confirmUrl)) ||
                  string.IsNullOrWhiteSpace(Value(confirmSuccessLabel)) ||
@@ -448,6 +494,15 @@ public class DevWorkflowEditorView : ContentView
             item.PickBlockStateKey = pickBlockState.IsVisible ? Value(pickBlockState) ?? "" : "";
             item.PickBlockDisplayLabel = pickBlockLabel.IsVisible ? Value(pickBlockLabel) ?? "" : "";
             item.PickBlockRemoveLabel = pickBlockRemove.IsVisible ? Value(pickBlockRemove) ?? "" : "";
+            item.PickMode = pickMode.IsVisible
+                ? pickModes[Math.Max(0, pickMode.SelectedIndex)] : "random";
+            item.ConditionStateKey = Value(conditionKey) ?? "";
+            item.ConditionMode = conditionModes[Math.Max(0, conditionMode.SelectedIndex)];
+            item.ConditionReason = Value(conditionReason) ?? "";
+            item.CompletionActionsJson = (stepActions.Text ?? "[]").ReplaceLineEndings("\n").Trim();
+            item.ChoicePrompt = selected == "Choice" ? Value(choicePrompt) ?? "" : "";
+            item.ChoicesJson = selected == "Choice"
+                ? (choices.Text ?? "[]").ReplaceLineEndings("\n").Trim() : "[]";
             item.SectionsJson = selected == "Paste sections"
                 ? DevWorkflowService.WritePasteSections(pasteSections)
                 : "[]";
@@ -470,9 +525,10 @@ public class DevWorkflowEditorView : ContentView
                 new Label { Text = current == null ? "Add Step" : "Edit Step", FontSize = 16, FontAttributes = FontAttributes.Bold },
                 type, title, text, allRow, checkPicker, confirmUrl, confirmSuccessLabel,
                 confirmFailureLabel, confirmFailurePrompt, requireGitRow, prefix, suffix, appendConstraintsRow,
-                input, pickCount, includedGroups, listSaveState, listSaveMode, listExcludeState,
+                input, pickCount, includedGroups, pickMode, listSaveState, listSaveMode, listExcludeState,
                 listDisplayLabel, pickSourceState, pickExcludeState, pickBlockState, pickBlockLabel,
-                pickBlockRemove, pasteSectionSettings, parser, begin, end, output, yes, no, apply
+                pickBlockRemove, conditionKey, conditionMode, conditionReason, stepActions,
+                choicePrompt, choices, pasteSectionSettings, parser, begin, end, output, yes, no, apply
             }
         };
         if (current != null)
@@ -725,7 +781,14 @@ public class DevWorkflowEditorView : ContentView
         PickExcludeStateKey = x.PickExcludeStateKey,
         PickBlockStateKey = x.PickBlockStateKey,
         PickBlockDisplayLabel = x.PickBlockDisplayLabel,
-        PickBlockRemoveLabel = x.PickBlockRemoveLabel
+        PickBlockRemoveLabel = x.PickBlockRemoveLabel,
+        PickMode = x.PickMode,
+        CompletionActionsJson = x.CompletionActionsJson,
+        ConditionStateKey = x.ConditionStateKey,
+        ConditionMode = x.ConditionMode,
+        ConditionReason = x.ConditionReason,
+        ChoicePrompt = x.ChoicePrompt,
+        ChoicesJson = x.ChoicesJson
     };
 
     private static DevWorkflowCompletionAction Clone(DevWorkflowCompletionAction x) => new()
@@ -739,7 +802,9 @@ public class DevWorkflowEditorView : ContentView
         StateKind = x.StateKind,
         ValueTemplate = x.ValueTemplate,
         DisplayLabel = x.DisplayLabel,
-        ShowOnHeader = x.ShowOnHeader
+        ShowOnHeader = x.ShowOnHeader,
+        HeaderTemplate = x.HeaderTemplate,
+        HeaderVisibilityKey = x.HeaderVisibilityKey
     };
 
     private static Frame Card(View content) => (new Frame(){ Content = content, Padding = 10, CornerRadius = 9, HasShadow = false }).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
