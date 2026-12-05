@@ -402,6 +402,9 @@ public class DevWorkflowService
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickGroupBadgesJson TEXT NOT NULL DEFAULT '{}'"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickAllowSourceSearch INTEGER NOT NULL DEFAULT 0"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickAllowSourceCreate INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickAllowEmpty INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN PickEmptyHint TEXT NOT NULL DEFAULT ''"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ConditionOutputName TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewInitialItemsInput TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_steps ADD COLUMN ReviewInitialCollectOutput TEXT NOT NULL DEFAULT ''"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE dev_workflow_completion_actions ADD COLUMN ItemFieldName TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -445,6 +448,7 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickMode = 'random' WHERE PickMode IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET CompletionActionsJson = '[]' WHERE CompletionActionsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionStateKey = '' WHERE ConditionStateKey IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionOutputName = '' WHERE ConditionOutputName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionMode = '' WHERE ConditionMode IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ConditionReason = '' WHERE ConditionReason IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ChoicePrompt = '' WHERE ChoicePrompt IS NULL");
@@ -461,6 +465,8 @@ public class DevWorkflowService
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewGroupsJson = '[]' WHERE ReviewGroupsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewDisplayFields = '' WHERE ReviewDisplayFields IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ReviewHiddenFields = '' WHERE ReviewHiddenFields IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickAllowEmpty = 0 WHERE PickAllowEmpty IS NULL");
+        await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickEmptyHint = '' WHERE PickEmptyHint IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET JsonMappingsJson = '[]' WHERE JsonMappingsJson IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET ItemQueryName = '' WHERE ItemQueryName IS NULL");
         await conn.ExecuteAsync("UPDATE dev_workflow_steps SET PickFilterField = '' WHERE PickFilterField IS NULL");
@@ -1036,8 +1042,11 @@ public class DevWorkflowService
         NormalizeSeedText(left.PickGroupBadgesJson) == NormalizeSeedText(right.PickGroupBadgesJson) &&
         (left.PickAllowSourceSearch ?? false) == (right.PickAllowSourceSearch ?? false) &&
         (left.PickAllowSourceCreate ?? false) == (right.PickAllowSourceCreate ?? false) &&
+        (left.PickAllowEmpty ?? false) == (right.PickAllowEmpty ?? false) &&
+        NormalizeSeedText(left.PickEmptyHint) == NormalizeSeedText(right.PickEmptyHint) &&
         NormalizeSeedText(left.CompletionActionsJson) == NormalizeSeedText(right.CompletionActionsJson) &&
         NormalizeSeedText(left.ConditionStateKey) == NormalizeSeedText(right.ConditionStateKey) &&
+        NormalizeSeedText(left.ConditionOutputName) == NormalizeSeedText(right.ConditionOutputName) &&
         NormalizeSeedText(left.ConditionMode) == NormalizeSeedText(right.ConditionMode) &&
         NormalizeSeedText(left.ConditionReason) == NormalizeSeedText(right.ConditionReason) &&
         NormalizeSeedText(left.ChoicePrompt) == NormalizeSeedText(right.ChoicePrompt) &&
@@ -1107,8 +1116,11 @@ public class DevWorkflowService
         target.PickGroupBadgesJson = source.PickGroupBadgesJson;
         target.PickAllowSourceSearch = source.PickAllowSourceSearch;
         target.PickAllowSourceCreate = source.PickAllowSourceCreate;
+        target.PickAllowEmpty = source.PickAllowEmpty;
+        target.PickEmptyHint = source.PickEmptyHint;
         target.CompletionActionsJson = source.CompletionActionsJson;
         target.ConditionStateKey = source.ConditionStateKey;
+        target.ConditionOutputName = source.ConditionOutputName;
         target.ConditionMode = source.ConditionMode;
         target.ConditionReason = source.ConditionReason;
         target.ChoicePrompt = source.ChoicePrompt;
@@ -1200,8 +1212,11 @@ public class DevWorkflowService
         PickGroupBadgesJson = source.PickGroupBadgesJson,
         PickAllowSourceSearch = source.PickAllowSourceSearch,
         PickAllowSourceCreate = source.PickAllowSourceCreate,
+        PickAllowEmpty = source.PickAllowEmpty,
+        PickEmptyHint = source.PickEmptyHint,
         CompletionActionsJson = source.CompletionActionsJson,
         ConditionStateKey = source.ConditionStateKey,
+        ConditionOutputName = source.ConditionOutputName,
         ConditionMode = source.ConditionMode,
         ConditionReason = source.ConditionReason,
         ChoicePrompt = source.ChoicePrompt,
@@ -1358,8 +1373,11 @@ public class DevWorkflowService
         PickGroupBadgesJson = NormalizeSeedText(source.PickGroupBadgesJson),
         PickAllowSourceSearch = source.PickAllowSourceSearch ?? false,
         PickAllowSourceCreate = source.PickAllowSourceCreate ?? false,
+        PickAllowEmpty = source.PickAllowEmpty ?? false,
+        PickEmptyHint = NormalizeSeedText(source.PickEmptyHint),
         CompletionActionsJson = NormalizeSeedText(source.CompletionActionsJson),
         ConditionStateKey = NormalizeSeedText(source.ConditionStateKey),
+        ConditionOutputName = NormalizeSeedText(source.ConditionOutputName),
         ConditionMode = NormalizeSeedText(source.ConditionMode),
         ConditionReason = NormalizeSeedText(source.ConditionReason),
         ChoicePrompt = NormalizeSeedText(source.ChoicePrompt),

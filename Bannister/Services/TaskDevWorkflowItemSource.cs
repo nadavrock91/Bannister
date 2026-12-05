@@ -40,11 +40,18 @@ public static class TaskDevWorkflowItemSource
                 int taskId = ParseId(itemKey, "task");
                 await tasks.SetBriefAsync(context.Username, taskId, value);
             },
-            async (context, _, itemKey, action) =>
+            async (context, scopeKey, itemKey, action) =>
             {
                 if (!string.Equals(action, "complete", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException($"This source cannot run '{action}'.");
+                int groupId = ParseId(scopeKey, "sequence group");
                 int taskId = ParseId(itemKey, "task");
+                var links = await sequences.GetLinksAsync(groupId);
+                if (!links.Any(link => link.TaskItemId == taskId))
+                {
+                    await sequences.AddTaskItemAsync(groupId, taskId);
+                    await sequences.RemoveCandidateAsync(groupId, taskId);
+                }
                 await completion.CompleteWithCommitmentAsync(context.Username, taskId);
             },
             async (context, _, searchText) =>

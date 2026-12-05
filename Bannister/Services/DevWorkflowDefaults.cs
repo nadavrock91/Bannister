@@ -675,6 +675,30 @@ public static class DevWorkflowDefaults
     ```
     """;
 
+    private const string BundleTasksIdeasPrompt = """
+    Project context:
+    {project.context}
+
+    Propose 2–4 useful task bundles from this pool:
+    {output.pool:json}
+
+    Each bundle must be a set of tasks that fits into one Codex run.
+
+    Rules:
+    - Bundle only tasks that are independent of each other. Prefer tasks that touch the same pages, services, or files.
+    - Never include a task whose "Depends on" names an unfinished task outside its bundle, or whose "Conflicts with" names another task in its bundle.
+    - Keep each bundle's total size reasonable for one run: about one L, or up to three M, or up to five S.
+    - Be conservative with tasks that have an empty brief, and say that the missing brief is the reason for caution.
+    - Name each proposed bundle and give one sentence explaining why each task belongs in it.
+    - List only tasks that belong to a proposed bundle.
+
+    Reply ONLY with a JSON code block in this exact shape:
+
+    ```json
+    { "items": [ { "id": "<item_key>", "title": "...", "bundle": "<bundle name>", "reason": "one sentence" } ] }
+    ```
+    """;
+
     private const string BundleNextTaskCombinedPromptPrefix = """
     Project context:
     {project.context}
@@ -834,6 +858,29 @@ public static class DevWorkflowDefaults
             PickAllowSourceCreate = true
         });
 
+    private static readonly DevWorkflowStepSeed BundleTasksChooseStepV4 =
+        new("choose-tasks-allow-empty-v4", new DevWorkflowStep
+        {
+            SortOrder = 2,
+            StepType = "Pick items",
+            Title = "Choose tasks",
+            InputName = "pool",
+            OutputName = "chosen",
+            PickMode = "choose",
+            PickCount = 10,
+            PickGroupField = "role",
+            PickGroupLabelsJson = """
+            {"next":"Pending","sequence":"Pending","candidate":"Top candidates","added":"Added"}
+            """,
+            PickGroupBadgesJson = """
+            {"next":"next"}
+            """,
+            PickAllowSourceSearch = true,
+            PickAllowSourceCreate = true,
+            PickAllowEmpty = true,
+            PickEmptyHint = "Choose nothing to ask the AI for bundle ideas."
+        });
+
     private static readonly DevWorkflowStepSeed BundleTasksFitPromptStepV3 =
         new("copy-fit-check-prompt-v3", new DevWorkflowStep
         {
@@ -852,6 +899,18 @@ public static class DevWorkflowDefaults
             Text = BundleTasksFitPromptV4
         });
 
+    private static readonly DevWorkflowStepSeed BundleTasksFitPromptStepV5 =
+        new("copy-fit-check-prompt-when-chosen-v5", new DevWorkflowStep
+        {
+            SortOrder = 6,
+            StepType = "Copy",
+            Title = "Copy fit-check prompt",
+            Text = BundleTasksFitPromptV4,
+            ConditionOutputName = "chosen",
+            ConditionMode = "not empty",
+            ConditionReason = "no starting tasks were chosen"
+        });
+
     private static readonly DevWorkflowStepSeed BundleTasksPasteSuggestionsStepV3 =
         new("paste-suggestions-v3", new DevWorkflowStep
         {
@@ -859,6 +918,18 @@ public static class DevWorkflowDefaults
             StepType = "Paste list",
             Title = "Paste suggestions",
             OutputName = "suggestions"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksPasteSuggestionsStepV4 =
+        new("paste-suggestions-when-chosen-v4", new DevWorkflowStep
+        {
+            SortOrder = 7,
+            StepType = "Paste list",
+            Title = "Paste suggestions",
+            OutputName = "suggestions",
+            ConditionOutputName = "chosen",
+            ConditionMode = "not empty",
+            ConditionReason = "no starting tasks were chosen"
         });
 
     private static readonly DevWorkflowStepSeed BundleTasksReviewStepV3 =
@@ -898,24 +969,136 @@ public static class DevWorkflowDefaults
             ReviewHiddenFields = "id"
         });
 
-    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV4 =
+    private static readonly DevWorkflowStepSeed BundleTasksReviewStepV5 =
+        new("review-suggestions-when-chosen-v5", new DevWorkflowStep
+        {
+            SortOrder = 8,
+            StepType = "Review list",
+            Title = "Select from recommendations",
+            InputName = "suggestions",
+            ReviewTargetItemKeyField = "id",
+            ReviewInitialItemsInput = "chosen",
+            ReviewInitialCollectOutput = "bundle",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","AlsoApplyToAll":true,"ApplyAllLabel":"Accept all suggested","ApplyAllField":"decision","ApplyAllValue":"Bundle","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Action":{"Operation":"remove from output","StateKey":"bundle"}}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewGroupField = "decision",
+            ReviewGroupsJson = """
+            [{"Value":"Bundle","Label":"Bundle","StartCollapsed":false},{"Value":"Skip","Label":"Skip","StartCollapsed":true}]
+            """,
+            ReviewDisplayFields = "decision\nreason",
+            ReviewHiddenFields = "id",
+            ConditionOutputName = "chosen",
+            ConditionMode = "not empty",
+            ConditionReason = "no starting tasks were chosen"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksIdeasPromptStep =
+        new("copy-bundle-ideas-prompt-v1", new DevWorkflowStep
+        {
+            SortOrder = 3,
+            StepType = "Copy",
+            Title = "Copy bundle ideas prompt",
+            Text = BundleTasksIdeasPrompt,
+            ConditionOutputName = "chosen",
+            ConditionMode = "empty",
+            ConditionReason = "starting tasks were chosen"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksPasteIdeasStep =
+        new("paste-bundle-ideas-v1", new DevWorkflowStep
+        {
+            SortOrder = 4,
+            StepType = "Paste list",
+            Title = "Paste bundle ideas",
+            OutputName = "ideas",
+            ConditionOutputName = "chosen",
+            ConditionMode = "empty",
+            ConditionReason = "starting tasks were chosen"
+        });
+
+    private static readonly DevWorkflowStepSeed BundleTasksChooseBundleStep =
+        new("choose-a-bundle-v1", new DevWorkflowStep
+        {
+            SortOrder = 5,
+            StepType = "Review list",
+            Title = "Choose a bundle",
+            InputName = "ideas",
+            ReviewTargetItemKeyField = "id",
+            ReviewButtonsJson = """
+            [{"Label":"Accept","AlsoApplyToEachGroup":true,"ApplyGroupLabel":"Accept this bundle","ApplyGroupField":"bundle","Action":{"Operation":"collect into output","StateKey":"bundle"}},{"Label":"Reject","Action":{"Operation":"remove from output","StateKey":"bundle"}}]
+            """,
+            ReviewCompactLayout = true,
+            ReviewGroupField = "bundle",
+            ReviewDisplayFields = "bundle\nreason",
+            ReviewHiddenFields = "id",
+            ConditionOutputName = "chosen",
+            ConditionMode = "empty",
+            ConditionReason = "starting tasks were chosen"
+        });
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksFinalStepsV5 =
+    [
+        new("copy-combined-prompt", new DevWorkflowStep
+        {
+            SortOrder = 9,
+            StepType = "Wrap & Copy",
+            Title = "Copy combined prompt",
+            Text = "Build one Codex prompt from the accepted bundle.",
+            WrapPrefix = BundleNextTaskCombinedPromptPrefix,
+            WrapSuffix = BundleNextTaskCombinedPromptSuffix,
+            WrapTemplateOnly = true
+        }),
+        new("paste-codex-result", new DevWorkflowStep
+        {
+            SortOrder = 10,
+            StepType = "Paste sections",
+            Title = "Paste Codex result",
+            SectionsJson = """
+            [{"Label":"COMMIT MESSAGE","OutputName":"commit_message","Required":false}]
+            """
+        }),
+        new("git-commit-push", new DevWorkflowStep
+        {
+            SortOrder = 11,
+            StepType = "Git commit & push",
+            Title = "Commit & push (optional)",
+            Text = "{output.commit_message}"
+        }),
+        new("mark-tasks-done", new DevWorkflowStep
+        {
+            SortOrder = 12,
+            StepType = "Review list",
+            Title = "Mark tasks done",
+            InputName = "bundle",
+            ReviewButtonsJson = """
+            [{"Label":"Done","AlsoApplyToAll":true,"ApplyAllLabel":"Done all","Action":{"Operation":"invoke item action","ItemActionName":"complete"}},{"Label":"Not done","Action":{"Operation":"none"}}]
+            """
+        })
+    ];
+
+    private static readonly IReadOnlyList<DevWorkflowStepSeed> BundleTasksStepsV5 =
     [
         BundleNextTaskStepsV2[0],
         BundleTasksReadPoolStepV3,
-        BundleTasksChooseStepV3,
-        BundleTasksFitPromptStepV4,
-        BundleTasksPasteSuggestionsStepV3,
-        BundleTasksReviewStepV4,
-        BundleNextTaskStepsV2[6],
-        BundleNextTaskStepsV2[7],
-        BundleNextTaskStepsV2[8],
-        BundleNextTaskStepsV2[9]
+        BundleTasksChooseStepV4,
+        BundleTasksIdeasPromptStep,
+        BundleTasksPasteIdeasStep,
+        BundleTasksChooseBundleStep,
+        BundleTasksFitPromptStepV5,
+        BundleTasksPasteSuggestionsStepV4,
+        BundleTasksReviewStepV5,
+        BundleTasksFinalStepsV5[0],
+        BundleTasksFinalStepsV5[1],
+        BundleTasksFinalStepsV5[2],
+        BundleTasksFinalStepsV5[3]
     ];
 
     public static IReadOnlyList<DevWorkflowSeedDefinition> Seeds { get; } =
     [
         DevWorkflowService.NormalizeSeedDefinition(new DevWorkflowSeedDefinition(
-            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV4,
+            "bundle-next-task-flow", "Bundle tasks", [], BundleTasksStepsV5,
             Replacements:
             [
                 new DevWorkflowSeedReplacement(
@@ -965,6 +1148,30 @@ public static class DevWorkflowDefaults
                     BundleTasksReviewStepV3.Step,
                     BundleTasksReviewStepV4,
                     "Bundle tasks: recommendation review now uses compact grouped rows.",
+                    "Bundle tasks: customized recommendation review was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "choose-tasks-v3",
+                    BundleTasksChooseStepV3.Step,
+                    BundleTasksChooseStepV4,
+                    "Bundle tasks: Choose tasks now allows continuing with none to ask for bundle ideas.",
+                    "Bundle tasks: customized Choose tasks was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "copy-fit-check-prompt-exclude-chosen-v4",
+                    BundleTasksFitPromptStepV4.Step,
+                    BundleTasksFitPromptStepV5,
+                    "Bundle tasks: fit-check prompt now runs only when starting tasks were chosen.",
+                    "Bundle tasks: customized fit-check prompt was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "paste-suggestions-v3",
+                    BundleTasksPasteSuggestionsStepV3.Step,
+                    BundleTasksPasteSuggestionsStepV4,
+                    "Bundle tasks: Paste suggestions now runs only when starting tasks were chosen.",
+                    "Bundle tasks: customized Paste suggestions was left unchanged."),
+                new DevWorkflowSeedReplacement(
+                    "review-suggestions-compact-v4",
+                    BundleTasksReviewStepV4.Step,
+                    BundleTasksReviewStepV5,
+                    "Bundle tasks: recommendation review now runs only when starting tasks were chosen.",
                     "Bundle tasks: customized recommendation review was left unchanged.")
             ],
             PreviousWorkflowNames: ["Bundle next task"])),

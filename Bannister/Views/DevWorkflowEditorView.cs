@@ -333,12 +333,25 @@ public class DevWorkflowEditorView : ContentView
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
             }
         };
+        var pickAllowEmpty = new CheckBox { IsChecked = current?.PickAllowEmpty == true };
+        var pickAllowEmptyRow = new HorizontalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                pickAllowEmpty,
+                (new Label { Text = "Allow continuing with no items", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+            }
+        };
+        var pickEmptyHint = Field("Allow-empty hint (optional)", current?.PickEmptyHint);
         var conditionKey = Field("Only run based on project memory key (optional)", current?.ConditionStateKey);
+        var conditionOutput = Field("Only run based on run output (optional)", current?.ConditionOutputName);
         string[] conditionModes = ["", "empty", "not empty"];
         var conditionMode = new Picker
         {
             Title = "Condition: none / is empty / is not empty",
-            ItemsSource = new[] { "Always run", "Memory is empty", "Memory is not empty" },
+            ItemsSource = new[] { "Always run", "Value is empty", "Value is not empty" },
             SelectedIndex = Math.Max(0, Array.IndexOf(conditionModes, current?.ConditionMode ?? ""))
         };
         var conditionReason = Field("Not-needed reason", current?.ConditionReason);
@@ -531,6 +544,7 @@ public class DevWorkflowEditorView : ContentView
                 pickFilterField.IsVisible = pickFilterMode.IsVisible = pickGroupField.IsVisible =
                 pickGroupLabels.IsVisible = pickGroupBadges.IsVisible =
                 pickAllowSearchRow.IsVisible = pickAllowCreateRow.IsVisible =
+                pickAllowEmptyRow.IsVisible = pickEmptyHint.IsVisible =
                 selected == "Pick items";
             listSaveState.IsVisible = listSaveMode.IsVisible = listExcludeState.IsVisible =
                 listDisplayLabel.IsVisible = selected == "Paste list";
@@ -730,7 +744,10 @@ public class DevWorkflowEditorView : ContentView
                 ? (pickGroupBadges.Text ?? "{}").ReplaceLineEndings("\n").Trim() : "{}";
             item.PickAllowSourceSearch = pickAllowSearchRow.IsVisible && pickAllowSearch.IsChecked;
             item.PickAllowSourceCreate = pickAllowCreateRow.IsVisible && pickAllowCreate.IsChecked;
+            item.PickAllowEmpty = pickAllowEmptyRow.IsVisible && pickAllowEmpty.IsChecked;
+            item.PickEmptyHint = pickEmptyHint.IsVisible ? Value(pickEmptyHint) ?? "" : "";
             item.ConditionStateKey = Value(conditionKey) ?? "";
+            item.ConditionOutputName = Value(conditionOutput) ?? "";
             item.ConditionMode = conditionModes[Math.Max(0, conditionMode.SelectedIndex)];
             item.ConditionReason = Value(conditionReason) ?? "";
             item.CompletionActionsJson = (stepActions.Text ?? "[]").ReplaceLineEndings("\n").Trim();
@@ -792,10 +809,10 @@ public class DevWorkflowEditorView : ContentView
                 wrapTemplateOnlyRow, appendConstraintsRow,
                 input, pickCount, includedGroups, pickMode, pickFilterField, pickFilterMode,
                 pickGroupField, pickGroupLabels, pickGroupBadges,
-                pickAllowSearchRow, pickAllowCreateRow,
+                pickAllowSearchRow, pickAllowCreateRow, pickAllowEmptyRow, pickEmptyHint,
                 listSaveState, listSaveMode, listExcludeState,
                 listDisplayLabel, pickSourceState, pickExcludeState, pickBlockState, pickBlockLabel,
-                pickBlockRemove, conditionKey, conditionMode, conditionReason, stepActions,
+                pickBlockRemove, conditionKey, conditionOutput, conditionMode, conditionReason, stepActions,
                 choicePrompt, choices, reviewRules, reviewButtons, reviewPromptLabel,
                 reviewPromptTemplate, reviewPromptField, reviewPromptValue, reviewPromptNegateRow,
                 reviewTargetItemKey, reviewInitialItemsInput, reviewInitialCollectOutput,
@@ -1103,8 +1120,11 @@ public class DevWorkflowEditorView : ContentView
         PickGroupBadgesJson = x.PickGroupBadgesJson,
         PickAllowSourceSearch = x.PickAllowSourceSearch,
         PickAllowSourceCreate = x.PickAllowSourceCreate,
+        PickAllowEmpty = x.PickAllowEmpty,
+        PickEmptyHint = x.PickEmptyHint,
         CompletionActionsJson = x.CompletionActionsJson,
         ConditionStateKey = x.ConditionStateKey,
+        ConditionOutputName = x.ConditionOutputName,
         ConditionMode = x.ConditionMode,
         ConditionReason = x.ConditionReason,
         ChoicePrompt = x.ChoicePrompt,

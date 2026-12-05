@@ -1877,6 +1877,22 @@ public class DevWorkflowView : ContentView
                     result = DevWorkflowService.PickListItems(source, history, requested, groups);
                 if (result.PickedCount == 0)
                 {
+                    if (step.PickAllowEmpty == true &&
+                        string.Equals(step.PickMode, "choose", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _outputs[historyKey] = history ?? "[]";
+                        _outputs[step.OutputName] = "[]";
+                        _outputs[currentKey] = "[]";
+                        _outputs["__picked_history_items_" + sourceIdentity.ToLowerInvariant()] = "[]";
+                        _outputs[step.OutputName + "_count"] = "0";
+                        _missingOutputsByStep.Remove(step.Id);
+                        var emptyState = StateFor(step);
+                        emptyState.Done = true;
+                        emptyState.Skipped = false;
+                        emptyState.Message = "Continued with no items.";
+                        await AdvanceAsync(step);
+                        return;
+                    }
                     StateFor(step).Message = "No unpicked items remain in the included groups.";
                     BuildRunUI();
                     return;
@@ -1916,6 +1932,13 @@ public class DevWorkflowView : ContentView
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { count, pick } });
+        if (!string.IsNullOrWhiteSpace(step.PickEmptyHint))
+            stack.Children.Add((new Label
+            {
+                Text = step.PickEmptyHint.Trim(),
+                FontSize = 11,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
         stack.Children.Add(showAllRow);
         return stack;
     }
@@ -1949,6 +1972,14 @@ public class DevWorkflowView : ContentView
         var groupLabels = ReadStringMap(step.PickGroupLabelsJson);
         var groupBadges = ReadStringMap(step.PickGroupBadgesJson);
         Button confirm = null!;
+        void UpdateConfirm()
+        {
+            bool none = selected.Count == 0;
+            confirm.IsEnabled = !none || step.PickAllowEmpty == true;
+            confirm.Text = none && step.PickAllowEmpty == true
+                ? "Continue with none"
+                : count == 1 ? "Choose" : "Use selected";
+        }
 
         string Identity(DevWorkflowListItem item) =>
             !string.IsNullOrWhiteSpace(item.ItemKey)
@@ -2010,7 +2041,7 @@ public class DevWorkflowView : ContentView
             rows.ItemsSource = grouped;
             rows.HeightRequest = Math.Min(560, Math.Max(80, eligible.Count * 44));
             status.Text = eligible.Count == 0 ? "No available items." : "";
-            confirm.IsEnabled = selected.Count > 0;
+            UpdateConfirm();
         }
 
         DevItemSourceDefinition? boundSource = null;
@@ -2021,7 +2052,7 @@ public class DevWorkflowView : ContentView
         bool canCreate = step.PickAllowSourceCreate == true &&
             _selectedProject != null && boundSource?.CreateItem != null;
         confirm = Button(count == 1 ? "Choose" : "Use selected", ThemeKey.SuccessButtonBackground);
-        confirm.IsEnabled = false;
+        confirm.IsEnabled = step.PickAllowEmpty == true;
         rows.GroupHeaderTemplate = new DataTemplate(() =>
         {
             var heading = (new Label
@@ -2100,7 +2131,7 @@ public class DevWorkflowView : ContentView
                     selected.Remove(key);
                     selectionOrder.Remove(key);
                 }
-                confirm.IsEnabled = selected.Count > 0;
+                UpdateConfirm();
             };
             return row;
         });
@@ -2681,6 +2712,29 @@ public class DevWorkflowView : ContentView
                 RefreshVisibleRows();
             };
             groupToggles.Children.Add(toggle);
+            if (!state.Done)
+                foreach (var definition in buttons.Where(button => button.AlsoApplyToEachGroup))
+                {
+                    string groupField = string.IsNullOrWhiteSpace(definition.ApplyGroupField)
+                        ? step.ReviewGroupField
+                        : definition.ApplyGroupField;
+                    if (string.IsNullOrWhiteSpace(groupField)) continue;
+                    var remaining = group.Items.Where(item =>
+                            ReviewMatches(item, groupField, group.Value, false) &&
+                            ReviewMatches(item, definition.Field, definition.Value, definition.Negate) &&
+                            !string.Equals(ReviewSelection(state, item.SourceIndex), definition.Label,
+                                StringComparison.Ordinal))
+                        .ToList();
+                    if (remaining.Count == 0) continue;
+                    var applyGroup = Small(
+                        string.IsNullOrWhiteSpace(definition.ApplyGroupLabel)
+                            ? definition.Label + " this group"
+                            : definition.ApplyGroupLabel,
+                        ThemeKey.SecondaryButtonBackground);
+                    applyGroup.Clicked += async (_, _) => await GuardRunAsync(() =>
+                        ApplyReviewButtonToAllAsync(step, remaining, definition));
+                    groupToggles.Children.Add(applyGroup);
+                }
         }
         root.Children.Add(groupToggles);
         RefreshVisibleRows();
@@ -2783,11 +2837,11 @@ public class DevWorkflowView : ContentView
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToList();
 
-    private static List<(string Label, bool StartCollapsed, List<DevWorkflowListItem> Items)>
+    private static List<(string Value, string Label, bool StartCollapsed, List<DevWorkflowListItem> Items)>
         BuildReviewGroups(DevWorkflowStep step, IReadOnlyList<DevWorkflowListItem> items)
     {
         if (string.IsNullOrWhiteSpace(step.ReviewGroupField))
-            return [("Items", false, items.ToList())];
+            return [("", "Items", false, items.ToList())];
         List<DevWorkflowReviewGroup> configured;
         try
         {
@@ -2796,7 +2850,7 @@ public class DevWorkflowView : ContentView
         }
         catch (JsonException) { configured = []; }
         string Value(DevWorkflowListItem item) => ReviewField(item, step.ReviewGroupField);
-        var result = new List<(string, bool, List<DevWorkflowListItem>)>();
+        var result = new List<(string, string, bool, List<DevWorkflowListItem>)>();
         var included = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var definition in configured)
         {
@@ -2804,14 +2858,15 @@ public class DevWorkflowView : ContentView
                 Value(item), definition.Value, StringComparison.OrdinalIgnoreCase)).ToList();
             if (matching.Count == 0) continue;
             included.Add(definition.Value);
-            result.Add((string.IsNullOrWhiteSpace(definition.Label) ? definition.Value : definition.Label,
+            result.Add((definition.Value,
+                string.IsNullOrWhiteSpace(definition.Label) ? definition.Value : definition.Label,
                 definition.StartCollapsed, matching));
         }
         foreach (var value in items.Select(Value).Where(value => !included.Contains(value))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             included.Add(value);
-            result.Add((string.IsNullOrWhiteSpace(value) ? "Other" : value, false,
+            result.Add((value, string.IsNullOrWhiteSpace(value) ? "Other" : value, false,
                 items.Where(item => string.Equals(Value(item), value,
                     StringComparison.OrdinalIgnoreCase)).ToList()));
         }
@@ -4231,20 +4286,63 @@ public class DevWorkflowView : ContentView
     private bool ApplyAutomaticConditions()
     {
         bool changed = false;
-        foreach (var candidate in _steps.Where(candidate => !IsFinished(candidate) &&
-                     !string.IsNullOrWhiteSpace(candidate.ConditionStateKey) &&
+        foreach (var candidate in _steps.Where(candidate => !StateFor(candidate).Done &&
+                     (!string.IsNullOrWhiteSpace(candidate.ConditionStateKey) ||
+                      !string.IsNullOrWhiteSpace(candidate.ConditionOutputName)) &&
                      !string.IsNullOrWhiteSpace(candidate.ConditionMode)))
         {
-            string value = _projectMemory.FirstOrDefault(memory => string.Equals(
-                memory.Key, candidate.ConditionStateKey, StringComparison.OrdinalIgnoreCase))?.Value ?? "";
+            bool usesOutput = !string.IsNullOrWhiteSpace(candidate.ConditionOutputName);
+            string value;
+            bool isEmpty;
+            if (usesOutput)
+            {
+                string outputName = candidate.ConditionOutputName.Trim();
+                isEmpty = true;
+                if (_outputs.TryGetValue(outputName + "_count", out string? countText) &&
+                    int.TryParse(countText, out int count))
+                    isEmpty = count <= 0;
+                else if (_outputs.TryGetValue(outputName, out string? outputValue))
+                {
+                    value = outputValue ?? "";
+                    isEmpty = string.IsNullOrWhiteSpace(value);
+                    if (!isEmpty)
+                    {
+                        try
+                        {
+                            isEmpty = (JsonSerializer.Deserialize<List<DevWorkflowListItem>>(value)?.Count ?? 0) == 0;
+                        }
+                        catch (JsonException) { }
+                    }
+                }
+                value = isEmpty ? "" : "value";
+            }
+            else
+            {
+                value = _projectMemory.FirstOrDefault(memory => string.Equals(
+                    memory.Key, candidate.ConditionStateKey, StringComparison.OrdinalIgnoreCase))?.Value ?? "";
+                isEmpty = string.IsNullOrWhiteSpace(value);
+            }
             bool shouldRun = string.Equals(candidate.ConditionMode, "empty", StringComparison.OrdinalIgnoreCase)
-                ? string.IsNullOrWhiteSpace(value)
-                : !string.IsNullOrWhiteSpace(value);
-            if (shouldRun) continue;
+                ? isEmpty
+                : !isEmpty;
             var state = StateFor(candidate);
+            if (shouldRun)
+            {
+                if (state.Skipped && state.Message.StartsWith("Not needed: ", StringComparison.Ordinal))
+                {
+                    state.Skipped = false;
+                    state.Message = "";
+                    changed = true;
+                }
+                continue;
+            }
+            if (state.Skipped && state.Message.StartsWith("Not needed: ", StringComparison.Ordinal))
+                continue;
             state.Skipped = true;
             state.Message = "Not needed: " + (string.IsNullOrWhiteSpace(candidate.ConditionReason)
-                ? $"project memory {candidate.ConditionStateKey} did not meet the condition"
+                ? usesOutput
+                    ? $"run output {candidate.ConditionOutputName} did not meet the condition"
+                    : $"project memory {candidate.ConditionStateKey} did not meet the condition"
                 : candidate.ConditionReason.Trim());
             changed = true;
         }
@@ -4294,8 +4392,8 @@ public class DevWorkflowView : ContentView
                 _projectMemory = await _service.GetProjectMemoryAsync(Username, _selectedProject.Id);
                 _projectMemoryHeader = await BuildProjectMemoryHeaderAsync();
             }
-            ApplyAutomaticConditions();
         }
+        ApplyAutomaticConditions();
         var target = rejected ? step.RejectedNext : step.ApprovedNext;
         if (!wasReopened && IsFinished(step) && int.TryParse(target, out int number))
         {

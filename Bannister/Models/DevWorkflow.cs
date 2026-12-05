@@ -60,8 +60,11 @@ public class DevWorkflowStep
     public string PickGroupBadgesJson { get; set; } = "{}";
     public bool? PickAllowSourceSearch { get; set; } = false;
     public bool? PickAllowSourceCreate { get; set; } = false;
+    public bool? PickAllowEmpty { get; set; } = false;
+    public string PickEmptyHint { get; set; } = "";
     public string CompletionActionsJson { get; set; } = "[]";
     public string ConditionStateKey { get; set; } = "";
+    public string ConditionOutputName { get; set; } = "";
     public string ConditionMode { get; set; } = "";
     public string ConditionReason { get; set; } = "";
     public string ChoicePrompt { get; set; } = "";
@@ -372,6 +375,9 @@ public sealed class DevWorkflowReviewButton
     public string ApplyAllField { get; set; } = "";
     public string ApplyAllValue { get; set; } = "";
     public bool ApplyAllNegate { get; set; }
+    public bool AlsoApplyToEachGroup { get; set; }
+    public string ApplyGroupLabel { get; set; } = "";
+    public string ApplyGroupField { get; set; } = "";
     public DevWorkflowCompletionAction Action { get; set; } = new();
 }
 
