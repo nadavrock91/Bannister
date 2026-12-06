@@ -25,11 +25,9 @@ public partial class SequenceTaskPage
 
     private sealed class TaskIdeaImportRow
     {
-        public string SequenceName { get; init; } = "";
         public string Title { get; init; } = "";
         public string Brief { get; init; } = "";
         public int Priority { get; init; }
-        public SequenceTaskGroup? Target { get; set; }
     }
 
     private static string PointId(int id) => $"DP{id:0000}";
@@ -384,115 +382,132 @@ public partial class SequenceTaskPage
         await DisplayAlert("Imported", "Selected data-point changes were applied.", "OK");
     }
 
-    private async Task ExportTaskIdeasAsync()
+    private async Task ExportTaskIdeasAsync(SequenceTaskGroup target)
     {
-        var selected = await ChooseSequencesAsync("Export for task ideas");
-        if (selected == null || selected.Count == 0) return;
+        var inspiration = await ChooseInspirationSequencesAsync(target);
+        if (inspiration == null) return;
         var prompt = new StringBuilder();
-        prompt.AppendLine("Suggest new tasks that add features or improve the software described by each sequence. Borrow useful ideas across the different softwares where appropriate. Avoid duplicating existing open tasks.");
+        prompt.AppendLine($"Suggest new tasks that add features or improve the target software: {CleanPromptField(target.Name)}.");
+        prompt.AppendLine("Every returned task must be for the target software only. Other sequences, when included below, are inspiration only and must not receive tasks. Avoid duplicating existing open tasks.");
         prompt.AppendLine("Return only pipe-delimited rows in this exact format, with no header and no pipe characters or line breaks inside fields:");
-        prompt.AppendLine("TASK|target sequence name|title|short brief explaining what and why|priority number");
-        foreach (var group in selected)
+        prompt.AppendLine("TASK|title|short brief explaining what and why|priority number");
+        prompt.AppendLine().AppendLine($"TARGET SOFTWARE: {CleanPromptField(target.Name)}");
+        prompt.AppendLine("ACTIVE DATA POINTS (in priority order):");
+        var targetPoints = await _service.GetDataPointsAsync(target.Id);
+        foreach (var point in targetPoints)
+            prompt.AppendLine($"- [{CleanPromptField(point.Category)}] {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
+        if (targetPoints.Count == 0) prompt.AppendLine("- (none)");
+        prompt.AppendLine("EXISTING OPEN TASKS:");
+        var links = await _service.GetLinksAsync(target.Id);
+        var taskMap = await LoadLinkedTasksAsync(links);
+        var open = links
+            .Where(link => taskMap.TryGetValue(link.TaskItemId, out var task) && !task.IsCompleted)
+            .Select(link => taskMap[link.TaskItemId]);
+        bool any = false;
+        foreach (var task in open)
         {
-            prompt.AppendLine().AppendLine($"SEQUENCE: {CleanPromptField(group.Name)}");
-            prompt.AppendLine("ACTIVE DATA POINTS:");
-            var points = await _service.GetDataPointsAsync(group.Id);
-            foreach (var point in points) prompt.AppendLine($"- [{CleanPromptField(point.Category)}] {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
-            if (points.Count == 0) prompt.AppendLine("- (none)");
-            prompt.AppendLine("EXISTING OPEN TASKS:");
-            var links = await _service.GetLinksAsync(group.Id);
-            var taskMap = await LoadLinkedTasksAsync(links);
-            var open = links.Where(link => taskMap.TryGetValue(link.TaskItemId, out var task) && !task.IsCompleted).Select(link => taskMap[link.TaskItemId]);
-            bool any = false;
-            foreach (var task in open) { any = true; prompt.AppendLine($"- {CleanPromptField(task.Title)}" + (string.IsNullOrWhiteSpace(task.Brief) ? "" : $": {CleanPromptField(task.Brief)}")); }
-            if (!any) prompt.AppendLine("- (none)");
+            any = true;
+            prompt.AppendLine($"- {CleanPromptField(task.Title)}" +
+                (string.IsNullOrWhiteSpace(task.Brief)
+                    ? ""
+                    : $": {CleanPromptField(task.Brief)}"));
+        }
+        if (!any) prompt.AppendLine("- (none)");
+        if (inspiration.Count > 0)
+        {
+            prompt.AppendLine().AppendLine("OTHER SOFTWARES FOR INSPIRATION ONLY:");
+            foreach (var group in inspiration)
+            {
+                prompt.AppendLine($"INSPIRATION: {CleanPromptField(group.Name)}");
+                var points = await _service.GetDataPointsAsync(group.Id);
+                foreach (var point in points)
+                    prompt.AppendLine($"- [{CleanPromptField(point.Category)}] {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
+                if (points.Count == 0) prompt.AppendLine("- (none)");
+            }
         }
         await Clipboard.SetTextAsync(prompt.ToString());
         await DisplayAlert("Copied", "Task-ideas prompt copied.", "OK");
     }
 
-    private async Task ImportTaskIdeasAsync()
+    private async Task ImportTaskIdeasAsync(SequenceTaskGroup group)
     {
-        var groups = await _service.GetActiveGroupsAsync();
-        if (groups.Count == 0) { await DisplayAlert("No sequences", "Create a sequence first.", "OK"); return; }
         await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<TaskIdeaImportRow>
         {
-            BuildPrompt = _ => "Convert the task ideas I paste into exact pipe-delimited rows. Return only rows, no header. Do not use pipe characters or line breaks inside fields.\nTASK|target sequence name|title|short brief explaining what and why|priority number",
+            BuildPrompt = _ => "Convert the task ideas I paste into exact pipe-delimited rows. Return only rows, no header. Do not use pipe characters or line breaks inside fields.\nTASK|title|short brief explaining what and why|priority number",
             CopiedMessage = "The task-idea format prompt was copied. Paste an already formatted response, or use the prompt to convert it first.",
             PasteTitle = "Import task ideas",
-            PasteInstructions = "Paste TASK rows. Unknown sequence names can be resolved during review.",
-            Parse = text => ParseTaskIdeas(text, groups),
+            PasteInstructions = $"Paste TASK rows for {group.Name}. Every selected row will be added to this sequence.",
+            Parse = ParseTaskIdeas,
             ShowReview = true,
-            ReviewTitle = "Review task ideas",
-            ReviewPrimaryText = row => row.Target == null ? $"Unknown sequence: {row.SequenceName} · {row.Title}" : $"{row.Target.Name} · {row.Title}",
+            ReviewTitle = $"Review task ideas · {group.Name}",
+            ReviewPrimaryText = row => row.Title,
             ReviewLines = row =>
             [
                 new LlmTableReviewLine(row.Brief),
-                new LlmTableReviewLine($"Priority: {row.Priority}"),
-                new LlmTableReviewLine(row.Target == null ? "Pick a target sequence below before applying." : "", row.Target == null)
+                new LlmTableReviewLine($"Priority: {row.Priority}")
             ],
-            ReviewAccessoryView = row => BuildSequencePicker(row, groups),
             ApplyButtonText = "Create selected tasks",
-            ApplyAsync = rows => ApplyTaskIdeasAsync(rows)
+            ApplyAsync = rows => ApplyTaskIdeasAsync(group, rows)
         });
     }
 
-    private static LlmTableParseResult<TaskIdeaImportRow> ParseTaskIdeas(string text, IReadOnlyList<SequenceTaskGroup> groups)
+    private static LlmTableParseResult<TaskIdeaImportRow> ParseTaskIdeas(string text)
     {
         return LlmTableImportFlow.ParsePipeRows<TaskIdeaImportRow>(text.ReplaceLineEndings("\n"), (parts, line) =>
         {
             if (!string.Equals(parts[0].Trim(), "TASK", StringComparison.OrdinalIgnoreCase)) return new(false);
-            if (parts.Length != 5) return new(true, Error: $"Line {line}: TASK requires exactly five fields.");
-            if (!int.TryParse(parts[4].Trim(), out int priority) || priority < 0) return new(true, Error: $"Line {line}: priority must be a non-negative number.");
-            string sequenceName = parts[1].Trim();
-            var target = groups.FirstOrDefault(group => string.Equals(group.Name, sequenceName, StringComparison.OrdinalIgnoreCase));
-            return new(true, new TaskIdeaImportRow { SequenceName = sequenceName, Title = parts[2].Trim(), Brief = parts[3].Trim(), Priority = priority, Target = target });
+            if (parts.Length != 4) return new(true, Error: $"Line {line}: TASK requires exactly four fields.");
+            if (!int.TryParse(parts[3].Trim(), out int priority) || priority < 0) return new(true, Error: $"Line {line}: priority must be a non-negative number.");
+            return new(true, new TaskIdeaImportRow
+            {
+                Title = parts[1].Trim(),
+                Brief = parts[2].Trim(),
+                Priority = priority
+            });
         });
     }
 
-    private static View? BuildSequencePicker(TaskIdeaImportRow row, IReadOnlyList<SequenceTaskGroup> groups)
+    private async Task ApplyTaskIdeasAsync(
+        SequenceTaskGroup group,
+        IReadOnlyList<TaskIdeaImportRow> rows)
     {
-        if (row.Target != null) return null;
-        var picker = (new Picker { Title = "Choose target sequence" })
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
-        foreach (var group in groups) picker.Items.Add(group.Name);
-        picker.SelectedIndexChanged += (_, _) =>
-        {
-            if (picker.SelectedIndex >= 0 && picker.SelectedIndex < groups.Count) row.Target = groups[picker.SelectedIndex];
-        };
-        return picker;
-    }
-
-    private async Task ApplyTaskIdeasAsync(IReadOnlyList<TaskIdeaImportRow> rows)
-    {
-        if (rows.Any(row => row.Target == null))
-        {
-            await DisplayAlert("Target required", "Pick a target sequence for every selected unknown sequence row, or untick it.", "OK");
-            return;
-        }
         foreach (var row in rows)
         {
             var task = await _tasks.CreateTaskAsync(
                 _auth.CurrentUsername,
                 row.Title,
-                row.Target!.Name,
+                group.Name,
                 row.Priority,
                 brief: row.Brief);
-            await _service.AddTaskItemAsync(row.Target.Id, task.Id);
+            await _service.AddTaskItemAsync(group.Id, task.Id);
         }
         await DisplayAlert("Imported", $"Created {rows.Count} sequenced task{(rows.Count == 1 ? "" : "s")}.", "OK");
         await RefreshAsync();
     }
 
-    private async Task<List<SequenceTaskGroup>?> ChooseSequencesAsync(string title)
+    private async Task<List<SequenceTaskGroup>?> ChooseInspirationSequencesAsync(
+        SequenceTaskGroup target)
     {
-        var groups = await _service.GetActiveGroupsAsync();
-        if (groups.Count == 0) { await DisplayAlert("No sequences", "Create a sequence first.", "OK"); return null; }
+        var groups = (await _service.GetActiveGroupsAsync())
+            .Where(group => group.Id != target.Id)
+            .ToList();
+        if (groups.Count == 0) return [];
         var completion = new TaskCompletionSource<List<SequenceTaskGroup>?>();
         ViewportPopupHandle? popup = null;
         var checks = groups.Select(group => (Group: group, Check: new CheckBox())).ToList();
-        var body = new VerticalStackLayout { Spacing = 6 };
+        var body = new VerticalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                (new Label
+                {
+                    Text = "Optional. Leave everything unticked to use only the current sequence.",
+                    FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2)
+            }
+        };
         foreach (var item in checks)
             body.Children.Add(new HorizontalStackLayout
             {
@@ -509,7 +524,13 @@ public partial class SequenceTaskPage
         void Finish(List<SequenceTaskGroup>? result) { popup?.Close(); completion.TrySetResult(result); }
         cancel.Clicked += (_, _) => Finish(null);
         apply.Clicked += (_, _) => Finish(checks.Where(item => item.Check.IsChecked).Select(item => item.Group).ToList());
-        var header = (new Label { Text = title, FontSize = 18, FontAttributes = FontAttributes.Bold })
+        var header = (new Label
+        {
+            Text = "Also include other sequences for inspiration",
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         popup = ViewportPopup.Show(this, body, new HorizontalStackLayout { Spacing = 7, Children = { cancel, apply } }, header, 600, 700);
         return await completion.Task;
