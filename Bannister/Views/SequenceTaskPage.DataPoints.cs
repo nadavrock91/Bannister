@@ -6,12 +6,6 @@ namespace Bannister.Views;
 
 public partial class SequenceTaskPage
 {
-    private const string DataPointFormat =
-        "[NEW]\nNEW|N001|category|title|description\n" +
-        "[REWRITES]\nREWRITE|DP0001|category|title|description\n" +
-        "[ARCHIVE]\nARCHIVE|DP0001|reason\n" +
-        "[ORDER]\nORDER|DP0001,N001";
-
     private sealed class DataPointImportAction
     {
         public string Kind { get; init; } = "";
@@ -21,6 +15,9 @@ public partial class SequenceTaskPage
         public string Description { get; init; } = "";
         public string Reason { get; init; } = "";
         public IReadOnlyList<string> OrderTokens { get; init; } = [];
+        public bool IsSkipped { get; init; }
+        public string SkipReason { get; init; } = "";
+        public string RawLine { get; init; } = "";
     }
 
     private sealed class TaskIdeaImportRow
@@ -28,6 +25,9 @@ public partial class SequenceTaskPage
         public string Title { get; init; } = "";
         public string Brief { get; init; } = "";
         public int Priority { get; init; }
+        public bool IsSkipped { get; init; }
+        public string SkipReason { get; init; } = "";
+        public string RawLine { get; init; } = "";
     }
 
     private static string PointId(int id) => $"DP{id:0000}";
@@ -137,12 +137,8 @@ public partial class SequenceTaskPage
             await Clipboard.SetTextAsync(await BuildExplorationPromptAsync(group));
             await DisplayAlert("Copied", "Exploration prompt copied.", "OK");
         };
-        var convert = MakeButton("Copy format-conversion prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
-        convert.Clicked += async (_, _) =>
-        {
-            await Clipboard.SetTextAsync(BuildDataPointConversionPrompt());
-            await DisplayAlert("Copied", "Format-conversion prompt copied.", "OK");
-        };
+        var convert = MakeButton("Convert agent answer", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        convert.Clicked += async (_, _) => await ShowDataPointConversionAsync(group);
         var import = MakeButton("Import data points", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
         import.Clicked += async (_, _) => { await ImportDataPointsAsync(group); await RebuildAsync(); };
         var close = MakeButton("Close", ThemeKey.DisabledButtonBackground, ThemeKey.ButtonPrimaryText);
@@ -243,42 +239,138 @@ public partial class SequenceTaskPage
     private async Task<string> BuildExplorationPromptAsync(SequenceTaskGroup group)
     {
         var points = await _service.GetDataPointsAsync(group.Id);
-        var current = points.Count == 0
-            ? "(none)"
-            : string.Join("\n", points.Select(point =>
-                $"{PointId(point.Id)} | {CleanPromptField(point.Category)} | {CleanPromptField(point.Title)} | {CleanPromptField(point.Description)}"));
-        return
+        var prompt = new StringBuilder(
             "Explore the software repository read-only. Change nothing: do not edit files, run formatters, install packages, commit, or write generated reports. " +
-            "Inspect enough code to describe what the software does, its main features, pages or screens, workflows, stored data, integrations, notable limitations or gaps, and tech stack. " +
-            "Each data point must be concise, factual, and useful to someone suggesting new features.\n\n" +
-            "Verify every current point against the code. Suggest archiving points that are outdated, duplicate, or too vague and give a reason. " +
-            "Suggest rewrites by stable ID, and recommend the order of all retained and new points with the most important first.\n\n" +
-            "CURRENT ACTIVE DATA POINTS\n" + current + "\n\n" +
-            "Return only this exact pipe-delimited format. Do not use pipe characters or line breaks inside fields. " +
-            "Use N001, N002, and so on as stable IDs for new rows, and include every retained or new ID in the single ORDER row. Empty sections still require their heading.\n\n" +
-            DataPointFormat;
+            "Inspect enough code to describe the software in plain language: its overview, main features, screens, workflows, data it stores, integrations, notable limitations or gaps, and tech stack. " +
+            "Keep the answer concise, factual, and useful to someone suggesting new features.");
+        if (points.Count > 0)
+        {
+            prompt.AppendLine().AppendLine();
+            prompt.AppendLine("The sequence already has these active data points:");
+            foreach (var point in points)
+                prompt.AppendLine($"- {PointId(point.Id)} — {CleanPromptField(point.Category)} — {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
+            prompt.AppendLine();
+            prompt.Append("Check these against the code. Explain which are outdated, duplicated, or too vague and should be archived, including why; which should be reworded and how; and their recommended order of importance. Refer to each existing point by its ID.");
+        }
+        return prompt.ToString();
     }
 
-    private static string BuildDataPointConversionPrompt() =>
-        "Convert the free-form software description and advice I paste after this instruction into the exact format below. " +
-        "Preserve factual meaning; do not invent facts. Use existing DP IDs exactly when present. Use N001, N002, and so on for new points. " +
-        "Do not put pipe characters or line breaks inside fields. Return only the formatted sections and rows.\n\n" + DataPointFormat;
+    private async Task ShowDataPointConversionAsync(SequenceTaskGroup group)
+    {
+        var completion = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        var answer = (new Editor
+        {
+            Placeholder = "Paste the coding agent's free-text answer here...",
+            HeightRequest = 340,
+            AutoSize = EditorAutoSizeOption.Disabled
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+          .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+          .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
+        var copy = MakeButton("Copy conversion prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        var cancel = MakeButton("Cancel", ThemeKey.DisabledButtonBackground, ThemeKey.ButtonPrimaryText);
+        void Finish() { popup?.Close(); completion.TrySetResult(); }
+        cancel.Clicked += (_, _) => Finish();
+        copy.Clicked += async (_, _) =>
+        {
+            string normalized = (answer.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (normalized.Length == 0)
+            {
+                await DisplayAlert("Missing answer", "Paste the agent's answer first.", "OK");
+                return;
+            }
+            await Clipboard.SetTextAsync(await BuildDataPointConversionPromptAsync(group, normalized));
+            Finish();
+            await DisplayAlert("Copied", "Conversion prompt copied. Paste the LLM's converted response into Import data points.", "OK");
+        };
+        var header = new VerticalStackLayout
+        {
+            Spacing = 6,
+            Children =
+            {
+                (new Label { Text = "Convert agent answer", FontSize = 18, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                (new Label
+                {
+                    Text = "Paste the free-text exploration answer. The copied prompt will include the current IDs and strict import rules.",
+                    FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2)
+            }
+        };
+        popup = ViewportPopup.Show(
+            this,
+            answer,
+            new HorizontalStackLayout { Spacing = 7, Children = { cancel, copy } },
+            header,
+            760,
+            720);
+        await completion.Task;
+    }
+
+    private async Task<string> BuildDataPointConversionPromptAsync(
+        SequenceTaskGroup group,
+        string agentAnswer)
+    {
+        var points = await _service.GetDataPointsAsync(group.Id);
+        var prompt = new StringBuilder();
+        prompt.AppendLine("Convert the agent answer below into the strict import format. Preserve factual meaning and do not invent facts. Output only the importable text: no commentary, Markdown fences, or extra lines.");
+        prompt.AppendLine("Rules:");
+        prompt.AppendLine("- Include the four section headings exactly as shown.");
+        prompt.AppendLine("- New points use unique IDs N001, N002, and so on.");
+        prompt.AppendLine("- REWRITE and ARCHIVE rows may use only DP IDs listed under CURRENT ACTIVE DATA POINTS. If no DP IDs are listed, output no REWRITE or ARCHIVE rows.");
+        prompt.AppendLine("- The ORDER row contains retained current DP IDs and new N IDs, most important first. Do not include archived IDs.");
+        prompt.AppendLine("- Do not put pipe characters or line breaks inside a field.");
+        prompt.AppendLine("- Category is concise free text. Description is a short factual statement.");
+        prompt.AppendLine("- The rows under FORMAT demonstrate syntax only. Include a row only when the agent answer supports that change; otherwise leave that section empty.");
+        prompt.AppendLine();
+        prompt.AppendLine("FORMAT (replace the descriptive field names with real content):");
+        prompt.AppendLine("[NEW]");
+        prompt.AppendLine("NEW|N001|category|title|description");
+        prompt.AppendLine("[REWRITES]");
+        if (points.Count > 0)
+            prompt.AppendLine($"REWRITE|{PointId(points[0].Id)}|category|title|description");
+        prompt.AppendLine("[ARCHIVE]");
+        if (points.Count > 0)
+            prompt.AppendLine($"ARCHIVE|{PointId(points[0].Id)}|reason");
+        prompt.AppendLine("[ORDER]");
+        prompt.AppendLine(points.Count > 0
+            ? $"ORDER|{PointId(points[0].Id)},N001"
+            : "ORDER|N001");
+        prompt.AppendLine();
+        prompt.AppendLine("CURRENT ACTIVE DATA POINTS:");
+        if (points.Count == 0)
+        {
+            prompt.AppendLine("(none; therefore no REWRITE or ARCHIVE rows are allowed)");
+        }
+        else
+        {
+            foreach (var point in points)
+                prompt.AppendLine($"- {PointId(point.Id)} — {CleanPromptField(point.Category)} — {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
+        }
+        prompt.AppendLine();
+        prompt.AppendLine("AGENT ANSWER:");
+        prompt.AppendLine(agentAnswer.ReplaceLineEndings("\n"));
+        return prompt.ToString();
+    }
 
     private async Task ImportDataPointsAsync(SequenceTaskGroup group)
     {
-        var existing = await _service.GetDataPointsAsync(group.Id, includeArchived: true);
+        var existing = await _service.GetDataPointsAsync(group.Id);
         var byToken = existing.ToDictionary(point => PointId(point.Id), StringComparer.OrdinalIgnoreCase);
         await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<DataPointImportAction>
         {
-            BuildPrompt = _ => BuildDataPointConversionPrompt(),
-            CopiedMessage = "The format-conversion prompt was copied. Paste an already formatted response, or use the prompt to convert a free-form response first.",
+            BuildPrompt = _ => "",
+            SkipPromptStep = true,
+            CopiedMessage = "",
             PasteTitle = "Import data points",
-            PasteInstructions = "Paste the complete response with NEW, REWRITES, ARCHIVE and ORDER sections.",
+            PasteInstructions = "Paste the converted response. Invalid or unknown-ID lines will be shown as skipped during review instead of rejecting valid changes.",
             Parse = text => ParseDataPointActions(text, byToken),
             ShowReview = true,
             ReviewTitle = "Review data-point changes",
             ReviewPrimaryText = action => action.Kind switch
             {
+                "SKIPPED" => "Skipped line",
                 "NEW" => $"New · {action.Category} · {action.Title}",
                 "REWRITE" => $"Rewrite {action.Token} · {action.Title}",
                 "ARCHIVE" => $"Archive {action.Token}",
@@ -286,6 +378,7 @@ public partial class SequenceTaskPage
             },
             ReviewSecondaryText = action => action.Kind switch
             {
+                "SKIPPED" => $"{action.SkipReason}\n{action.RawLine}",
                 "NEW" or "REWRITE" => action.Description,
                 "ARCHIVE" => $"Reason: {action.Reason}",
                 _ => string.Join(", ", action.OrderTokens)
@@ -300,57 +393,113 @@ public partial class SequenceTaskPage
         IReadOnlyDictionary<string, SequenceDataPoint> existing)
     {
         var rows = new List<DataPointImportAction>();
-        var errors = new List<string>();
         var newTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string normalized = text.ReplaceLineEndings("\n");
+        var lines = normalized.Split('\n');
+        foreach (string raw in lines)
+        {
+            string[] candidate = raw.Trim().Split('|');
+            if (candidate.Length == 5 &&
+                string.Equals(candidate[0].Trim(), "NEW", StringComparison.OrdinalIgnoreCase) &&
+                IsNewPointToken(candidate[1].Trim()) &&
+                candidate.Skip(2).All(part => !string.IsNullOrWhiteSpace(part)))
+                newTokens.Add(candidate[1].Trim());
+        }
+
         int lineNumber = 0;
-        foreach (string raw in normalized.Split('\n'))
+        var acceptedNewTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in lines)
         {
             lineNumber++;
             string line = raw.Trim();
-            if (line.Length == 0 || (line.StartsWith('[') && line.EndsWith(']'))) continue;
+            if (line.Length == 0 || IsDataPointSectionHeader(line)) continue;
             string[] parts = line.Split('|');
             string kind = parts[0].Trim().ToUpperInvariant();
             if (kind == "NEW" && parts.Length == 5)
             {
                 string token = parts[1].Trim();
-                if (!token.StartsWith('N') || !newTokens.Add(token)) errors.Add($"Line {lineNumber}: NEW ID must be a unique N-number.");
-                else rows.Add(new DataPointImportAction { Kind = kind, Token = token, Category = parts[2].Trim(), Title = parts[3].Trim(), Description = parts[4].Trim() });
+                if (!IsNewPointToken(token))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, "NEW ID must be an N-number such as N001."));
+                else if (!acceptedNewTokens.Add(token))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, $"Duplicate NEW ID {token}."));
+                else if (parts.Skip(2).Any(string.IsNullOrWhiteSpace))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, "NEW category, title and description are required."));
+                else
+                    rows.Add(new DataPointImportAction { Kind = kind, Token = token, Category = parts[2].Trim(), Title = parts[3].Trim(), Description = parts[4].Trim() });
             }
             else if (kind == "REWRITE" && parts.Length == 5)
             {
                 string token = parts[1].Trim();
-                if (!existing.ContainsKey(token)) errors.Add($"Line {lineNumber}: unknown rewrite ID {token}.");
-                else rows.Add(new DataPointImportAction { Kind = kind, Token = token, Category = parts[2].Trim(), Title = parts[3].Trim(), Description = parts[4].Trim() });
+                if (!existing.ContainsKey(token))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, $"Unknown rewrite ID {token}; only current active IDs can be rewritten."));
+                else if (parts.Skip(2).Any(string.IsNullOrWhiteSpace))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, "REWRITE category, title and description are required."));
+                else
+                    rows.Add(new DataPointImportAction { Kind = kind, Token = token, Category = parts[2].Trim(), Title = parts[3].Trim(), Description = parts[4].Trim() });
             }
             else if (kind == "ARCHIVE" && parts.Length == 3)
             {
                 string token = parts[1].Trim();
-                if (!existing.ContainsKey(token)) errors.Add($"Line {lineNumber}: unknown archive ID {token}.");
-                else rows.Add(new DataPointImportAction { Kind = kind, Token = token, Reason = parts[2].Trim() });
+                if (!existing.ContainsKey(token))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, $"Unknown archive ID {token}; only current active IDs can be archived."));
+                else if (string.IsNullOrWhiteSpace(parts[2]))
+                    rows.Add(SkippedDataPointLine(line, lineNumber, "ARCHIVE requires a reason."));
+                else
+                    rows.Add(new DataPointImportAction { Kind = kind, Token = token, Reason = parts[2].Trim() });
             }
             else if (kind == "ORDER" && parts.Length == 2)
             {
-                rows.Add(new DataPointImportAction { Kind = kind, OrderTokens = parts[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) });
+                var requested = parts[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var known = new List<string>();
+                foreach (string token in requested)
+                {
+                    if (existing.ContainsKey(token) || newTokens.Contains(token))
+                        known.Add(token);
+                    else
+                        rows.Add(SkippedDataPointLine(line, lineNumber, $"ORDER reference {token} is unknown and was dropped."));
+                }
+                if (known.Count > 0)
+                    rows.Add(new DataPointImportAction { Kind = kind, OrderTokens = known });
+                else
+                    rows.Add(SkippedDataPointLine(line, lineNumber, "ORDER contained no known IDs."));
             }
             else
             {
-                errors.Add($"Line {lineNumber}: invalid row or field count.");
+                rows.Add(SkippedDataPointLine(line, lineNumber, "Invalid row type or field count."));
             }
         }
-        foreach (var order in rows.Where(row => row.Kind == "ORDER"))
-            foreach (string token in order.OrderTokens)
-                if (!existing.ContainsKey(token) && !newTokens.Contains(token)) errors.Add($"ORDER references unknown ID {token}.");
-        return new(rows, errors);
+        return new(rows, []);
     }
+
+    private static bool IsNewPointToken(string token) =>
+        token.Length > 1 && token[0] == 'N' && token[1..].All(char.IsDigit);
+
+    private static bool IsDataPointSectionHeader(string line)
+    {
+        string header = line.Trim().Trim('[', ']').TrimEnd(':').Trim().ToUpperInvariant();
+        return header is "NEW" or "NEW POINTS" or "REWRITES" or "REWRITE" or
+            "ARCHIVE" or "ARCHIVES" or "ARCHIVE SUGGESTIONS" or "ORDER";
+    }
+
+    private static DataPointImportAction SkippedDataPointLine(
+        string line,
+        int lineNumber,
+        string reason) => new()
+        {
+            Kind = "SKIPPED",
+            IsSkipped = true,
+            SkipReason = $"Line {lineNumber}: {reason}",
+            RawLine = line
+        };
 
     private async Task ApplyDataPointActionsAsync(
         SequenceTaskGroup group,
         IReadOnlyList<DataPointImportAction> selected,
         IReadOnlyDictionary<string, SequenceDataPoint> existing)
     {
+        var applicable = selected.Where(action => !action.IsSkipped).ToList();
         var resolved = existing.ToDictionary(pair => pair.Key, pair => pair.Value.Id, StringComparer.OrdinalIgnoreCase);
-        foreach (var action in selected.Where(action => action.Kind == "NEW"))
+        foreach (var action in applicable.Where(action => action.Kind == "NEW"))
         {
             var point = new SequenceDataPoint
             {
@@ -363,7 +512,7 @@ public partial class SequenceTaskPage
             await _service.SaveDataPointAsync(point);
             resolved[action.Token] = point.Id;
         }
-        foreach (var action in selected.Where(action => action.Kind == "REWRITE"))
+        foreach (var action in applicable.Where(action => action.Kind == "REWRITE"))
         {
             if (!existing.TryGetValue(action.Token, out var point)) continue;
             point.Category = action.Category;
@@ -371,9 +520,9 @@ public partial class SequenceTaskPage
             point.Description = action.Description;
             await _service.SaveDataPointAsync(point);
         }
-        foreach (var action in selected.Where(action => action.Kind == "ARCHIVE"))
+        foreach (var action in applicable.Where(action => action.Kind == "ARCHIVE"))
             if (resolved.TryGetValue(action.Token, out int id)) await _service.SetDataPointArchivedAsync(id, true);
-        var order = selected.LastOrDefault(action => action.Kind == "ORDER");
+        var order = applicable.LastOrDefault(action => action.Kind == "ORDER");
         if (order != null)
         {
             var ids = order.OrderTokens.Where(resolved.ContainsKey).Select(token => resolved[token]).ToList();
@@ -440,12 +589,18 @@ public partial class SequenceTaskPage
             Parse = ParseTaskIdeas,
             ShowReview = true,
             ReviewTitle = $"Review task ideas · {group.Name}",
-            ReviewPrimaryText = row => row.Title,
-            ReviewLines = row =>
-            [
-                new LlmTableReviewLine(row.Brief),
-                new LlmTableReviewLine($"Priority: {row.Priority}")
-            ],
+            ReviewPrimaryText = row => row.IsSkipped ? "Skipped line" : row.Title,
+            ReviewLines = row => row.IsSkipped
+                ?
+                [
+                    new LlmTableReviewLine(row.SkipReason, true),
+                    new LlmTableReviewLine(row.RawLine)
+                ]
+                :
+                [
+                    new LlmTableReviewLine(row.Brief),
+                    new LlmTableReviewLine($"Priority: {row.Priority}")
+                ],
             ApplyButtonText = "Create selected tasks",
             ApplyAsync = rows => ApplyTaskIdeasAsync(group, rows)
         });
@@ -453,25 +608,67 @@ public partial class SequenceTaskPage
 
     private static LlmTableParseResult<TaskIdeaImportRow> ParseTaskIdeas(string text)
     {
-        return LlmTableImportFlow.ParsePipeRows<TaskIdeaImportRow>(text.ReplaceLineEndings("\n"), (parts, line) =>
+        var rows = new List<TaskIdeaImportRow>();
+        string normalized = text.ReplaceLineEndings("\n");
+        int lineNumber = 0;
+        foreach (string raw in normalized.Split('\n'))
         {
-            if (!string.Equals(parts[0].Trim(), "TASK", StringComparison.OrdinalIgnoreCase)) return new(false);
-            if (parts.Length != 4) return new(true, Error: $"Line {line}: TASK requires exactly four fields.");
-            if (!int.TryParse(parts[3].Trim(), out int priority) || priority < 0) return new(true, Error: $"Line {line}: priority must be a non-negative number.");
-            return new(true, new TaskIdeaImportRow
+            lineNumber++;
+            string line = raw.Trim();
+            if (line.Length == 0 || IsTaskSectionHeader(line)) continue;
+            string[] parts = line.Split('|');
+            if (!string.Equals(parts[0].Trim(), "TASK", StringComparison.OrdinalIgnoreCase))
+            {
+                rows.Add(SkippedTaskIdeaLine(line, lineNumber, "Expected a TASK row."));
+                continue;
+            }
+            if (parts.Length != 4)
+            {
+                rows.Add(SkippedTaskIdeaLine(line, lineNumber, "TASK requires exactly four fields."));
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(parts[1]) || string.IsNullOrWhiteSpace(parts[2]))
+            {
+                rows.Add(SkippedTaskIdeaLine(line, lineNumber, "TASK title and brief are required."));
+                continue;
+            }
+            if (!int.TryParse(parts[3].Trim(), out int priority) || priority < 0)
+            {
+                rows.Add(SkippedTaskIdeaLine(line, lineNumber, "Priority must be a non-negative number."));
+                continue;
+            }
+            rows.Add(new TaskIdeaImportRow
             {
                 Title = parts[1].Trim(),
                 Brief = parts[2].Trim(),
                 Priority = priority
             });
-        });
+        }
+        return new(rows, []);
     }
+
+    private static bool IsTaskSectionHeader(string line)
+    {
+        string header = line.Trim().Trim('[', ']').TrimEnd(':').Trim().ToUpperInvariant();
+        return header is "TASK" or "TASKS" or "TASK IDEAS";
+    }
+
+    private static TaskIdeaImportRow SkippedTaskIdeaLine(
+        string line,
+        int lineNumber,
+        string reason) => new()
+        {
+            IsSkipped = true,
+            SkipReason = $"Line {lineNumber}: {reason}",
+            RawLine = line
+        };
 
     private async Task ApplyTaskIdeasAsync(
         SequenceTaskGroup group,
         IReadOnlyList<TaskIdeaImportRow> rows)
     {
-        foreach (var row in rows)
+        var applicable = rows.Where(row => !row.IsSkipped).ToList();
+        foreach (var row in applicable)
         {
             var task = await _tasks.CreateTaskAsync(
                 _auth.CurrentUsername,
@@ -481,7 +678,7 @@ public partial class SequenceTaskPage
                 brief: row.Brief);
             await _service.AddTaskItemAsync(group.Id, task.Id);
         }
-        await DisplayAlert("Imported", $"Created {rows.Count} sequenced task{(rows.Count == 1 ? "" : "s")}.", "OK");
+        await DisplayAlert("Imported", $"Created {applicable.Count} sequenced task{(applicable.Count == 1 ? "" : "s")}.", "OK");
         await RefreshAsync();
     }
 

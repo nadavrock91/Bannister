@@ -15,6 +15,7 @@ public sealed record LlmTableReviewSort<T>(
 public sealed class LlmTableImportRequest<T>
 {
     public required Func<string, string> BuildPrompt { get; init; }
+    public bool SkipPromptStep { get; init; }
     public string? ContextTitle { get; init; }
     public string? ContextInstructions { get; init; }
     public string ContextPlaceholder { get; init; } = "Paste or type context here...";
@@ -64,14 +65,17 @@ public static class LlmTableImportFlow
             context = entered.ReplaceLineEndings("\n");
         }
 
-        string prompt = request.BuildPrompt(context);
-        await Clipboard.SetTextAsync(prompt);
-        bool paste = await page.DisplayAlert(
-            "Prompt Copied",
-            request.CopiedMessage,
-            "Paste Result",
-            "Done");
-        if (!paste) return false;
+        if (!request.SkipPromptStep)
+        {
+            string prompt = request.BuildPrompt(context);
+            await Clipboard.SetTextAsync(prompt);
+            bool paste = await page.DisplayAlert(
+                "Prompt Copied",
+                request.CopiedMessage,
+                "Paste Result",
+                "Done");
+            if (!paste) return false;
+        }
 
         string? response = await ShowEditorAsync(
             page,
