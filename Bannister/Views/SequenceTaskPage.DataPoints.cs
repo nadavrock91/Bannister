@@ -31,6 +31,9 @@ public partial class SequenceTaskPage
     }
 
     private static string PointId(int id) => $"DP{id:0000}";
+    private static string SequenceKey(SequenceTaskGroup group) => $"S{group.Id}";
+    private static string SequenceHeader(SequenceTaskGroup group) =>
+        $"SEQUENCE|{SequenceKey(group)}|{CleanPromptField(group.Name)}";
 
     private async Task ShowDataPointsAsync(SequenceTaskGroup group)
     {
@@ -315,6 +318,7 @@ public partial class SequenceTaskPage
         var points = await _service.GetDataPointsAsync(group.Id);
         var prompt = new StringBuilder();
         prompt.AppendLine("Convert the agent answer below into the strict import format. Preserve factual meaning and do not invent facts. Output only the importable text: no commentary, Markdown fences, or extra lines.");
+        prompt.AppendLine($"The very first line of your output must be exactly: {SequenceHeader(group)}");
         prompt.AppendLine("Rules:");
         prompt.AppendLine("- Include the four section headings exactly as shown.");
         prompt.AppendLine("- New points use unique IDs N001, N002, and so on.");
@@ -365,9 +369,10 @@ public partial class SequenceTaskPage
             CopiedMessage = "",
             PasteTitle = "Import data points",
             PasteInstructions = "Paste the converted response. Invalid or unknown-ID lines will be shown as skipped during review instead of rejecting valid changes.",
+            ValidateBeforeReviewAsync = text => ValidateSequenceHeaderAsync(group, text),
             Parse = text => ParseDataPointActions(text, byToken),
             ShowReview = true,
-            ReviewTitle = "Review data-point changes",
+            ReviewTitle = $"Review data-point changes · {group.Name}",
             ReviewPrimaryText = action => action.Kind switch
             {
                 "SKIPPED" => "Skipped line",
@@ -412,7 +417,10 @@ public partial class SequenceTaskPage
         {
             lineNumber++;
             string line = raw.Trim();
-            if (line.Length == 0 || IsDataPointSectionHeader(line)) continue;
+            if (line.Length == 0 ||
+                IsMarkdownFenceLine(CleanCopiedHeaderLine(line)) ||
+                IsSequenceHeaderLine(line) ||
+                IsDataPointSectionHeader(line)) continue;
             string[] parts = line.Split('|');
             string kind = parts[0].Trim().ToUpperInvariant();
             if (kind == "NEW" && parts.Length == 5)
@@ -473,6 +481,16 @@ public partial class SequenceTaskPage
 
     private static bool IsNewPointToken(string token) =>
         token.Length > 1 && token[0] == 'N' && token[1..].All(char.IsDigit);
+
+    private static bool IsSequenceHeaderLine(string line)
+    {
+        string cleaned = CleanCopiedHeaderLine(line);
+        string[] parts = cleaned.Split('|');
+        return parts.Length > 0 && string.Equals(
+            StripMarkdownWrapper(parts[0]).Trim(),
+            "SEQUENCE",
+            StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool IsDataPointSectionHeader(string line)
     {
@@ -536,7 +554,8 @@ public partial class SequenceTaskPage
         var prompt = new StringBuilder();
         prompt.AppendLine($"Suggest new tasks that add features or improve the target software: {CleanPromptField(target.Name)}.");
         prompt.AppendLine("Avoid duplicating existing open tasks.");
-        prompt.AppendLine("Return only pipe-delimited rows in this exact format, with no header and no pipe characters or line breaks inside fields:");
+        prompt.AppendLine($"The very first line of your output must be exactly: {SequenceHeader(target)}");
+        prompt.AppendLine("After that header, return only pipe-delimited rows in this exact format, with no additional header and no pipe characters or line breaks inside fields:");
         prompt.AppendLine("TASK|title|short brief explaining what and why|priority number");
         prompt.AppendLine().AppendLine($"TARGET SOFTWARE: {CleanPromptField(target.Name)}");
         prompt.AppendLine("ACTIVE DATA POINTS (in priority order):");
@@ -568,10 +587,15 @@ public partial class SequenceTaskPage
     {
         await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<TaskIdeaImportRow>
         {
-            BuildPrompt = _ => "Convert the task ideas I paste into exact pipe-delimited rows. Return only rows, no header. Do not use pipe characters or line breaks inside fields.\nTASK|title|short brief explaining what and why|priority number",
+            BuildPrompt = _ =>
+                "Convert the task ideas I paste into exact pipe-delimited rows. " +
+                $"The very first line must be exactly: {SequenceHeader(group)}\n" +
+                "After that header, return only rows with no extra header. Do not use pipe characters or line breaks inside fields.\n" +
+                "TASK|title|short brief explaining what and why|priority number",
             CopiedMessage = "The task-idea format prompt was copied. Paste an already formatted response, or use the prompt to convert it first.",
             PasteTitle = "Import task ideas",
             PasteInstructions = $"Paste TASK rows for {group.Name}. Every selected row will be added to this sequence.",
+            ValidateBeforeReviewAsync = text => ValidateSequenceHeaderAsync(group, text),
             Parse = ParseTaskIdeas,
             ShowReview = true,
             ReviewTitle = $"Review task ideas · {group.Name}",
@@ -601,7 +625,10 @@ public partial class SequenceTaskPage
         {
             lineNumber++;
             string line = raw.Trim();
-            if (line.Length == 0 || IsTaskSectionHeader(line)) continue;
+            if (line.Length == 0 ||
+                IsMarkdownFenceLine(CleanCopiedHeaderLine(line)) ||
+                IsSequenceHeaderLine(line) ||
+                IsTaskSectionHeader(line)) continue;
             string[] parts = line.Split('|');
             if (!string.Equals(parts[0].Trim(), "TASK", StringComparison.OrdinalIgnoreCase))
             {
@@ -666,6 +693,152 @@ public partial class SequenceTaskPage
         }
         await DisplayAlert("Imported", $"Created {applicable.Count} sequenced task{(applicable.Count == 1 ? "" : "s")}.", "OK");
         await RefreshAsync();
+    }
+
+    private async Task<bool> ValidateSequenceHeaderAsync(
+        SequenceTaskGroup current,
+        string text)
+    {
+        string normalized = text.ReplaceLineEndings("\n");
+        TryReadSequenceHeader(normalized, out string? key);
+
+        if (string.Equals(key, SequenceKey(current), StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        string title;
+        string message;
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            var groups = await _service.GetAllGroupsAsync();
+            var other = groups.FirstOrDefault(group =>
+                string.Equals(SequenceKey(group), key, StringComparison.OrdinalIgnoreCase));
+            if (other != null)
+            {
+                title = "Sequence mismatch";
+                message = $"This answer is for {other.Name}, but you're importing into {current.Name}.";
+                return await ConfirmSequenceOverrideAsync(current, title, message);
+            }
+        }
+
+        title = "Unverified sequence";
+        message = $"This answer can't be verified as belonging to {current.Name}.";
+        return await ConfirmSequenceOverrideAsync(current, title, message);
+    }
+
+    private static bool TryReadSequenceHeader(string normalizedText, out string? key)
+    {
+        key = null;
+        foreach (string rawLine in normalizedText.Split('\n'))
+        {
+            string line = CleanCopiedHeaderLine(rawLine);
+            if (line.Length == 0 || IsMarkdownFenceLine(line)) continue;
+            if (!IsSequenceHeaderLine(line)) return false;
+
+            string[] parts = line.Split('|');
+            if (parts.Length != 3) return false;
+            string candidate = RemoveCopyArtifacts(
+                StripMarkdownWrapper(parts[1])).Trim();
+            candidate = string.Concat(candidate.Where(character =>
+                !char.IsWhiteSpace(character)));
+            if (candidate.Length == 0) return false;
+            key = candidate;
+            return true;
+        }
+        return false;
+    }
+
+    private static string CleanCopiedHeaderLine(string value)
+    {
+        string cleaned = RemoveCopyArtifacts(value)
+            .Replace('\u00A0', ' ')
+            .Trim();
+        if (cleaned.StartsWith('>'))
+            cleaned = cleaned[1..].TrimStart();
+        if (cleaned.Length > 6 &&
+            ((cleaned.StartsWith("```", StringComparison.Ordinal) &&
+              cleaned.EndsWith("```", StringComparison.Ordinal)) ||
+             (cleaned.StartsWith("~~~", StringComparison.Ordinal) &&
+              cleaned.EndsWith("~~~", StringComparison.Ordinal))))
+            cleaned = cleaned[3..^3].Trim();
+        return StripMarkdownWrapper(cleaned).Trim();
+    }
+
+    private static string RemoveCopyArtifacts(string value) =>
+        string.Concat(value.Where(character => character is not
+            ('\uFEFF' or '\u200B' or '\u200C' or '\u200D' or '\u2060')));
+
+    private static bool IsMarkdownFenceLine(string line) =>
+        line.StartsWith("```", StringComparison.Ordinal) ||
+        line.StartsWith("~~~", StringComparison.Ordinal) ||
+        line.All(character => character == '`' || character == '~');
+
+    private static string StripMarkdownWrapper(string value)
+    {
+        string result = value.Trim();
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach ((string start, string end) in new[]
+            {
+                ("**", "**"), ("__", "__"), ("~~", "~~"),
+                ("`", "`"), ("*", "*"), ("_", "_")
+            })
+            {
+                if (result.Length <= start.Length + end.Length ||
+                    !result.StartsWith(start, StringComparison.Ordinal) ||
+                    !result.EndsWith(end, StringComparison.Ordinal) ||
+                    result.IndexOf(end, start.Length, StringComparison.Ordinal) !=
+                        result.Length - end.Length)
+                    continue;
+                result = result[start.Length..^end.Length].Trim();
+                changed = true;
+                break;
+            }
+        } while (changed);
+        return result;
+    }
+
+    private async Task<bool> ConfirmSequenceOverrideAsync(
+        SequenceTaskGroup current,
+        string title,
+        string message)
+    {
+        var completion = new TaskCompletionSource<bool>();
+        ViewportPopupHandle? popup = null;
+        var cancel = MakeButton("Cancel", ThemeKey.DisabledButtonBackground, ThemeKey.ButtonPrimaryText);
+        var importAnyway = MakeButton(
+            $"Import into {current.Name} anyway",
+            ThemeKey.WarningBackground,
+            ThemeKey.WarningText);
+        void Finish(bool result)
+        {
+            popup?.Close();
+            completion.TrySetResult(result);
+        }
+        cancel.Clicked += (_, _) => Finish(false);
+        importAnyway.Clicked += (_, _) => Finish(true);
+        var header = (new Label
+        {
+            Text = title,
+            FontSize = 18,
+            FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var body = (new Label
+        {
+            Text = message,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancel, importAnyway }
+        };
+        popup = ViewportPopup.Show(this, body, actions, header, 680, 420);
+        cancel.Focus();
+        return await completion.Task;
     }
 
     private static string CleanPromptField(string? value) =>
