@@ -587,12 +587,9 @@ public partial class SequenceTaskPage
     {
         await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<TaskIdeaImportRow>
         {
-            BuildPrompt = _ =>
-                "Convert the task ideas I paste into exact pipe-delimited rows. " +
-                $"The very first line must be exactly: {SequenceHeader(group)}\n" +
-                "After that header, return only rows with no extra header. Do not use pipe characters or line breaks inside fields.\n" +
-                "TASK|title|short brief explaining what and why|priority number",
-            CopiedMessage = "The task-idea format prompt was copied. Paste an already formatted response, or use the prompt to convert it first.",
+            BuildPrompt = _ => "",
+            SkipPromptStep = true,
+            CopiedMessage = "",
             PasteTitle = "Import task ideas",
             PasteInstructions = $"Paste TASK rows for {group.Name}. Every selected row will be added to this sequence.",
             ValidateBeforeReviewAsync = text => ValidateSequenceHeaderAsync(group, text),
