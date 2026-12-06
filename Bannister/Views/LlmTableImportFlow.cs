@@ -30,6 +30,8 @@ public sealed class LlmTableImportRequest<T>
     public Func<T, string>? ReviewSecondaryText { get; init; }
     public Func<T, IReadOnlyList<LlmTableReviewLine>>? ReviewLines { get; init; }
     public Func<T, IReadOnlyList<T>, IReadOnlyList<LlmTableReviewLine>>? ReviewLinesForSelection { get; init; }
+    /// <summary>Optional feature-supplied control for editing or resolving a review row.</summary>
+    public Func<T, View?>? ReviewAccessoryView { get; init; }
     public IReadOnlyList<LlmTableReviewSort<T>> ReviewSorts { get; init; } = [];
     public string ApplyButtonText { get; init; } = "Apply selected";
     public required Func<IReadOnlyList<T>, Task> ApplyAsync { get; init; }
@@ -312,6 +314,9 @@ public static class LlmTableImportFlow
                             HorizontalOptions = LayoutOptions.Fill
                         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 }
+
+                var accessory = request.ReviewAccessoryView?.Invoke(row);
+                if (accessory != null) text.Children.Add(accessory);
 
                 var rowLayout = new Grid
                 {

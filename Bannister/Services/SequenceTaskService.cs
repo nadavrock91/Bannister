@@ -13,14 +13,21 @@ public class SequenceTaskService
     {
         if (_initialized) return;
         var conn = await _db.GetConnectionAsync();
-        await conn.CreateTableAsync<SequenceTaskGroup>();
-        await conn.CreateTableAsync<SequenceTaskItem>();
-        await conn.CreateTableAsync<SequenceTaskException>();
-        await conn.CreateTableAsync<SequenceTaskCandidate>();
-        try { await conn.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN IsPendingTemplate INTEGER NOT NULL DEFAULT 0"); } catch { }
-        try { await conn.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN PendingTemplateAt TEXT"); } catch { }
-        try { await conn.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN PendingTemplatePrompt TEXT NOT NULL DEFAULT ''"); } catch { }
-        try { await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_seq_candidate_group_task ON sequence_task_candidates (GroupId, TaskItemId)"); } catch { }
+        await _db.EnsureTableAsync<SequenceTaskGroup>();
+        await _db.EnsureTableAsync<SequenceTaskItem>();
+        await _db.EnsureTableAsync<SequenceTaskException>();
+        await _db.EnsureTableAsync<SequenceTaskCandidate>();
+        await _db.EnsureTableAsync<SequenceDataPoint>();
+        if (!_db.IsReadOnly)
+        {
+            try { await conn.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN IsPendingTemplate INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await conn.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN PendingTemplateAt TEXT"); } catch { }
+            try { await conn.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN PendingTemplatePrompt TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await conn.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_seq_candidate_group_task ON sequence_task_candidates (GroupId, TaskItemId)"); } catch { }
+            // Defensive backfills keep old/partially migrated databases NULL-safe.
+            try { await conn.ExecuteAsync("UPDATE sequence_data_points SET SortOrder = 0 WHERE SortOrder IS NULL"); } catch { }
+            try { await conn.ExecuteAsync("UPDATE sequence_data_points SET IsArchived = 0 WHERE IsArchived IS NULL"); } catch { }
+        }
         _initialized = true;
     }
 
@@ -303,5 +310,82 @@ public class SequenceTaskService
             .Where(c => c.GroupId == groupId && c.TaskItemId == taskItemId)
             .FirstOrDefaultAsync();
         if (row != null) await conn.DeleteAsync(row);
+    }
+
+    public async Task<List<SequenceDataPoint>> GetDataPointsAsync(int groupId, bool includeArchived = false)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var points = await conn.Table<SequenceDataPoint>()
+            .Where(point => point.GroupId == groupId)
+            .OrderBy(point => point.SortOrder)
+            .ThenBy(point => point.Id)
+            .ToListAsync();
+        return includeArchived ? points : points.Where(point => !point.IsArchived).ToList();
+    }
+
+    public async Task SaveDataPointAsync(SequenceDataPoint point)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        point.UpdatedAt = DateTime.UtcNow;
+        if (point.Id == 0)
+        {
+            var points = await GetDataPointsAsync(point.GroupId, includeArchived: true);
+            point.SortOrder = points.Count == 0 ? 0 : points.Max(item => item.SortOrder) + 1;
+            point.CreatedAt = point.UpdatedAt;
+            await conn.InsertAsync(point);
+        }
+        else
+        {
+            await conn.UpdateAsync(point);
+        }
+    }
+
+    public async Task SetDataPointArchivedAsync(int id, bool archived)
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var point = await conn.FindAsync<SequenceDataPoint>(id);
+        if (point == null) return;
+        point.IsArchived = archived;
+        point.UpdatedAt = DateTime.UtcNow;
+        await conn.UpdateAsync(point);
+    }
+
+    public async Task MoveDataPointAsync(int groupId, int id, int direction)
+    {
+        var active = await GetDataPointsAsync(groupId);
+        int index = active.FindIndex(point => point.Id == id);
+        int otherIndex = index + direction;
+        if (index < 0 || otherIndex < 0 || otherIndex >= active.Count) return;
+        (active[index].SortOrder, active[otherIndex].SortOrder) =
+            (active[otherIndex].SortOrder, active[index].SortOrder);
+        active[index].UpdatedAt = DateTime.UtcNow;
+        active[otherIndex].UpdatedAt = DateTime.UtcNow;
+        var conn = await _db.GetConnectionAsync();
+        await conn.UpdateAsync(active[index]);
+        await conn.UpdateAsync(active[otherIndex]);
+    }
+
+    public async Task ApplyDataPointOrderAsync(int groupId, IReadOnlyList<int> orderedIds)
+    {
+        var points = await GetDataPointsAsync(groupId, includeArchived: true);
+        var byId = points.ToDictionary(point => point.Id);
+        int order = 0;
+        foreach (int id in orderedIds)
+        {
+            if (!byId.TryGetValue(id, out var point) || point.IsArchived) continue;
+            point.SortOrder = order++;
+            point.UpdatedAt = DateTime.UtcNow;
+        }
+        foreach (var point in points.Where(point => !point.IsArchived && !orderedIds.Contains(point.Id)))
+        {
+            point.SortOrder = order++;
+            point.UpdatedAt = DateTime.UtcNow;
+        }
+        var conn = await _db.GetConnectionAsync();
+        foreach (var point in points.Where(point => !point.IsArchived))
+            await conn.UpdateAsync(point);
     }
 }

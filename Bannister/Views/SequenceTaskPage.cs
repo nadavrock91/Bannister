@@ -3,7 +3,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public class SequenceTaskPage : Bannister.Views.ModeThemedPage
+public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
 {
     private const string TutorialTemplate =
         "I just completed the following development task:\n\n{task}\n\n" +
@@ -62,6 +62,18 @@ public class SequenceTaskPage : Bannister.Views.ModeThemedPage
             _openGroup = null;
         }
         _content.Children.Add((new Label { Text = "Active Groups", FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        var ideaActions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children =
+            {
+                MakeButton("Export for task ideas", ThemeKey.HighlightIndigo, ThemeKey.HighlightIndigoText),
+                MakeButton("Import task ideas", ThemeKey.SuccessBackground, ThemeKey.SuccessText)
+            }
+        };
+        ((Button)ideaActions.Children[0]).Clicked += async (_, _) => await ExportTaskIdeasAsync();
+        ((Button)ideaActions.Children[1]).Clicked += async (_, _) => await ImportTaskIdeasAsync();
+        _content.Children.Add(ideaActions);
         foreach (var group in await _service.GetActiveGroupsAsync()) _content.Children.Add(await BuildGroupCardAsync(group));
         _content.Children.Add(BuildCreateForm());
     }
@@ -308,6 +320,9 @@ public class SequenceTaskPage : Bannister.Views.ModeThemedPage
         headingRow.Children.Add((new Label { Text = group.Name, FontSize = 22, FontAttributes = FontAttributes.Bold, VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         var editTemplate = MakeButton("Edit Template", ThemeKey.HighlightIndigo, ThemeKey.HighlightIndigoText);
         headingRow.Children.Add(editTemplate);
+        var dataPoints = MakeButton("Data points", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        dataPoints.Clicked += async (_, _) => await ShowDataPointsAsync(group);
+        headingRow.Children.Add(dataPoints);
         var editCap = MakeButton(group.TaskCap > 0 ? $"Cap: {group.TaskCap}" : "Set Cap", ThemeKey.WarningBackground, ThemeKey.WarningText);
         var capPanel = new VerticalStackLayout { Spacing = 6, IsVisible = false };
         var capEditEntry = (new Entry

@@ -86,7 +86,8 @@ public class TaskService
         DateTime? dueDate = null,
         string notes = "",
         string impact = "",
-        bool isPrivate = false)
+        bool isPrivate = false,
+        string brief = "")
     {
         await EnsureInitializedAsync();
         var task = new TaskItem
@@ -98,6 +99,8 @@ public class TaskService
             DueDate = dueDate,
             Notes = notes,
             Impact = impact,
+            Brief = brief,
+            BriefUpdatedAt = string.IsNullOrWhiteSpace(brief) ? null : DateTime.UtcNow,
             IsPrivate = isPrivate,
             CreatedAt = DateTime.UtcNow
         };

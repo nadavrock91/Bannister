@@ -51,3 +51,21 @@ public class SequenceTaskCandidate
     public int GroupId { get; set; }
     public int TaskItemId { get; set; }
 }
+
+[Table("sequence_data_points")]
+public class SequenceDataPoint
+{
+    [PrimaryKey, AutoIncrement]
+    public int Id { get; set; }
+
+    [Indexed]
+    public int GroupId { get; set; }
+    public string Category { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public int SortOrder { get; set; }
+    public bool IsArchived { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public string Source { get; set; } = "Manual";
+}
