@@ -533,11 +533,9 @@ public partial class SequenceTaskPage
 
     private async Task ExportTaskIdeasAsync(SequenceTaskGroup target)
     {
-        var inspiration = await ChooseInspirationSequencesAsync(target);
-        if (inspiration == null) return;
         var prompt = new StringBuilder();
         prompt.AppendLine($"Suggest new tasks that add features or improve the target software: {CleanPromptField(target.Name)}.");
-        prompt.AppendLine("Every returned task must be for the target software only. Other sequences, when included below, are inspiration only and must not receive tasks. Avoid duplicating existing open tasks.");
+        prompt.AppendLine("Avoid duplicating existing open tasks.");
         prompt.AppendLine("Return only pipe-delimited rows in this exact format, with no header and no pipe characters or line breaks inside fields:");
         prompt.AppendLine("TASK|title|short brief explaining what and why|priority number");
         prompt.AppendLine().AppendLine($"TARGET SOFTWARE: {CleanPromptField(target.Name)}");
@@ -562,18 +560,6 @@ public partial class SequenceTaskPage
                     : $": {CleanPromptField(task.Brief)}"));
         }
         if (!any) prompt.AppendLine("- (none)");
-        if (inspiration.Count > 0)
-        {
-            prompt.AppendLine().AppendLine("OTHER SOFTWARES FOR INSPIRATION ONLY:");
-            foreach (var group in inspiration)
-            {
-                prompt.AppendLine($"INSPIRATION: {CleanPromptField(group.Name)}");
-                var points = await _service.GetDataPointsAsync(group.Id);
-                foreach (var point in points)
-                    prompt.AppendLine($"- [{CleanPromptField(point.Category)}] {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
-                if (points.Count == 0) prompt.AppendLine("- (none)");
-            }
-        }
         await Clipboard.SetTextAsync(prompt.ToString());
         await DisplayAlert("Copied", "Task-ideas prompt copied.", "OK");
     }
@@ -680,57 +666,6 @@ public partial class SequenceTaskPage
         }
         await DisplayAlert("Imported", $"Created {applicable.Count} sequenced task{(applicable.Count == 1 ? "" : "s")}.", "OK");
         await RefreshAsync();
-    }
-
-    private async Task<List<SequenceTaskGroup>?> ChooseInspirationSequencesAsync(
-        SequenceTaskGroup target)
-    {
-        var groups = (await _service.GetActiveGroupsAsync())
-            .Where(group => group.Id != target.Id)
-            .ToList();
-        if (groups.Count == 0) return [];
-        var completion = new TaskCompletionSource<List<SequenceTaskGroup>?>();
-        ViewportPopupHandle? popup = null;
-        var checks = groups.Select(group => (Group: group, Check: new CheckBox())).ToList();
-        var body = new VerticalStackLayout
-        {
-            Spacing = 6,
-            Children =
-            {
-                (new Label
-                {
-                    Text = "Optional. Leave everything unticked to use only the current sequence.",
-                    FontSize = 12,
-                    LineBreakMode = LineBreakMode.WordWrap
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2)
-            }
-        };
-        foreach (var item in checks)
-            body.Children.Add(new HorizontalStackLayout
-            {
-                Spacing = 6,
-                Children =
-                {
-                    item.Check,
-                    (new Label { Text = item.Group.Name, VerticalOptions = LayoutOptions.Center })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
-                }
-            });
-        var apply = MakeButton("Build prompt", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
-        var cancel = MakeButton("Cancel", ThemeKey.DisabledButtonBackground, ThemeKey.ButtonPrimaryText);
-        void Finish(List<SequenceTaskGroup>? result) { popup?.Close(); completion.TrySetResult(result); }
-        cancel.Clicked += (_, _) => Finish(null);
-        apply.Clicked += (_, _) => Finish(checks.Where(item => item.Check.IsChecked).Select(item => item.Group).ToList());
-        var header = (new Label
-        {
-            Text = "Also include other sequences for inspiration",
-            FontSize = 18,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap
-        })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-        popup = ViewportPopup.Show(this, body, new HorizontalStackLayout { Spacing = 7, Children = { cancel, apply } }, header, 600, 700);
-        return await completion.Task;
     }
 
     private static string CleanPromptField(string? value) =>
