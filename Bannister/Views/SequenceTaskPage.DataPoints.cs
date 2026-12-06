@@ -553,7 +553,7 @@ public partial class SequenceTaskPage
     {
         var prompt = new StringBuilder();
         prompt.AppendLine($"Suggest new tasks that add features or improve the target software: {CleanPromptField(target.Name)}.");
-        prompt.AppendLine("Avoid duplicating existing open tasks.");
+        prompt.AppendLine("Avoid duplicating existing open tasks or candidates.");
         prompt.AppendLine($"The very first line of your output must be exactly: {SequenceHeader(target)}");
         prompt.AppendLine("After that header, return only pipe-delimited rows in this exact format, with no additional header and no pipe characters or line breaks inside fields:");
         prompt.AppendLine("TASK|title|short brief explaining what and why|priority number");
@@ -579,6 +579,24 @@ public partial class SequenceTaskPage
                     : $": {CleanPromptField(task.Brief)}"));
         }
         if (!any) prompt.AppendLine("- (none)");
+        prompt.AppendLine("EXISTING CANDIDATES:");
+        var candidateLinks = await _service.GetCandidatesAsync(target.Id);
+        var activeTasks = await _tasks.GetActiveTasksAsync(_auth.CurrentUsername);
+        var linkedTaskIds = links.Select(link => link.TaskItemId).ToHashSet();
+        var candidateTasks = candidateLinks
+            .Select(candidate => activeTasks.FirstOrDefault(task =>
+                task.Id == candidate.TaskItemId))
+            .Where(task => task != null && !linkedTaskIds.Contains(task.Id))
+            .Cast<TaskItem>()
+            .ToList();
+        foreach (var candidate in candidateTasks)
+        {
+            prompt.AppendLine($"- {CleanPromptField(candidate.Title)}" +
+                (string.IsNullOrWhiteSpace(candidate.Brief)
+                    ? ""
+                    : $": {CleanPromptField(candidate.Brief)}"));
+        }
+        if (candidateTasks.Count == 0) prompt.AppendLine("- (none)");
         await Clipboard.SetTextAsync(prompt.ToString());
         await DisplayAlert("Copied", "Task-ideas prompt copied.", "OK");
     }
@@ -591,11 +609,11 @@ public partial class SequenceTaskPage
             SkipPromptStep = true,
             CopiedMessage = "",
             PasteTitle = "Import task ideas",
-            PasteInstructions = $"Paste TASK rows for {group.Name}. Every selected row will be added to this sequence.",
+            PasteInstructions = $"Paste TASK rows for {group.Name}. Every selected row will be added to this sequence's candidates.",
             ValidateBeforeReviewAsync = text => ValidateSequenceHeaderAsync(group, text),
             Parse = ParseTaskIdeas,
             ShowReview = true,
-            ReviewTitle = $"Review task ideas · {group.Name}",
+            ReviewTitle = $"Review candidate ideas · {group.Name}",
             ReviewPrimaryText = row => row.IsSkipped ? "Skipped line" : row.Title,
             ReviewLines = row => row.IsSkipped
                 ?
@@ -606,10 +624,10 @@ public partial class SequenceTaskPage
                 :
                 [
                     new LlmTableReviewLine(row.Brief),
-                    new LlmTableReviewLine($"Priority: {row.Priority}")
+                    new LlmTableReviewLine($"Suggested priority: {row.Priority} (not stored; candidate ratings use a different scale)")
                 ],
-            ApplyButtonText = "Create selected tasks",
-            ApplyAsync = rows => ApplyTaskIdeasAsync(group, rows)
+            ApplyButtonText = "Add selected candidates",
+            ApplyAsync = rows => ApplyTaskIdeasAsCandidatesAsync(group, rows)
         });
     }
 
@@ -673,7 +691,7 @@ public partial class SequenceTaskPage
             RawLine = line
         };
 
-    private async Task ApplyTaskIdeasAsync(
+    private async Task ApplyTaskIdeasAsCandidatesAsync(
         SequenceTaskGroup group,
         IReadOnlyList<TaskIdeaImportRow> rows)
     {
@@ -684,11 +702,14 @@ public partial class SequenceTaskPage
                 _auth.CurrentUsername,
                 row.Title,
                 group.Name,
-                row.Priority,
+                priority: 0,
                 brief: row.Brief);
-            await _service.AddTaskItemAsync(group.Id, task.Id);
+            await _service.AddCandidateAsync(group.Id, task.Id);
         }
-        await DisplayAlert("Imported", $"Created {applicable.Count} sequenced task{(applicable.Count == 1 ? "" : "s")}.", "OK");
+        await DisplayAlert(
+            "Imported",
+            $"Added {applicable.Count} idea{(applicable.Count == 1 ? "" : "s")} to candidates.",
+            "OK");
         await RefreshAsync();
     }
 
