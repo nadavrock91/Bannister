@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text;
 using Bannister.Models;
 
@@ -7,15 +6,10 @@ namespace Bannister.Services;
 
 public sealed record AgentBatchInputFile(string FileName, Func<Task<Stream>> OpenReadAsync);
 public sealed record AgentBatchExport(string ZipPath, string Message, int ImageCount, int PromptCount, int TargetPerImage);
-public sealed record AgentPromptStatistics(string Title, string Prompt, string PromptHash, int Tried, int Done, int Moderated, int Failed, bool IsModerationProne)
-{
-    public double ModerationRate => Tried == 0 ? 0 : Moderated * 100d / Tried;
-}
-
 public class AgentBatchService
 {
     public const string DefaultInstructionTemplate =
-        "For each image in the zip, in prompts.csv file-and-row order: generate {settings} using that row's prompt, skipping any that are moderated or fail, until {target} per image. Refer to every item by its file and row. Never include: {do-nots}. After each image, list what was generated and what was blocked. If you stop before finishing, end with RESUME AT <file> row <n> and continue from there when I say continue. At the end, return prompts.csv with the status column filled in (done / moderated / failed).";
+        "For each image in the zip, work down the prompts.csv sheet in file-and-row order and generate {settings} using each row's prompt. Skip prompts that are moderated or fail, and stop when you reach {target} successful generations per image. Refer to every item by its file and row. Never include: {do-nots}. After each image, report what was generated and what was blocked. If you stop before finishing, end with RESUME AT <file> row <n> and continue from there when I say continue.";
 
     private const string StorageFolder = "AgentBatches";
     private readonly DatabaseService _db;
@@ -31,8 +25,8 @@ public class AgentBatchService
             await _db.EnsureTableAsync<AgentBatch>();
             await _db.EnsureTableAsync<AgentBatchImage>();
             await _db.EnsureTableAsync<AgentBatchPromptRow>();
-            await _db.EnsureTableAsync<AgentPromptProfile>();
             await _db.EnsureTableAsync<AgentBatchPreference>();
+            await ResetLegacyInstructionTemplatesAsync();
         }
         _initialized = true;
     }
@@ -214,18 +208,12 @@ public class AgentBatchService
         var existing = await conn.Table<AgentBatchPromptRow>()
             .Where(row => row.BatchId == batchId)
             .ToListAsync();
-        var statusByKey = existing.ToDictionary(
-            row => $"{row.BatchImageId}:{row.RowNumber}:{row.PromptHash}",
-            row => row.Status,
-            StringComparer.Ordinal);
         foreach (var row in existing) await conn.DeleteAsync(row);
         foreach (var image in images)
         {
             var prompts = ParsePromptItems(image.PromptsText);
             for (int index = 0; index < prompts.Count; index++)
             {
-                string hash = PromptHash(prompts[index].Prompt);
-                string key = $"{image.Id}:{index + 1}:{hash}";
                 await conn.InsertAsync(new AgentBatchPromptRow
                 {
                     BatchId = batchId,
@@ -234,9 +222,7 @@ public class AgentBatchService
                     RowNumber = index + 1,
                     Title = prompts[index].Title,
                     Hook = prompts[index].Hook,
-                    Prompt = prompts[index].Prompt,
-                    PromptHash = hash,
-                    Status = statusByKey.GetValueOrDefault(key, "")
+                    Prompt = prompts[index].Prompt
                 });
             }
         }
@@ -255,23 +241,6 @@ public class AgentBatchService
         return rows.OrderBy(row => imageOrder.GetValueOrDefault(row.BatchImageId, int.MaxValue))
             .ThenBy(row => row.RowNumber)
             .ToList();
-    }
-
-    public async Task ApplyStatusesAsync(int batchId, IReadOnlyList<(string File, int Row, string Prompt, string Status)> results)
-    {
-        var rows = await GetRowsAsync(batchId);
-        var conn = await _db.GetConnectionAsync();
-        foreach (var result in results)
-        {
-            var row = rows.FirstOrDefault(candidate =>
-                string.Equals(candidate.FileName, result.File, StringComparison.OrdinalIgnoreCase) &&
-                candidate.RowNumber == result.Row);
-            if (row == null) continue;
-            row.Prompt = result.Prompt.Trim();
-            row.PromptHash = PromptHash(row.Prompt);
-            row.Status = NormalizeStatus(result.Status);
-            await conn.UpdateAsync(row);
-        }
     }
 
     public async Task<AgentBatchExport> ExportAsync(AgentBatch batch, IReadOnlyList<string> doNots)
@@ -300,76 +269,6 @@ public class AgentBatchService
         return new(zipPath, message, images.Count, rows.Count, batch.TargetPerImage);
     }
 
-    public async Task<List<AgentPromptStatistics>> GetStatisticsAsync(string username, string contextKey)
-    {
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        var batches = await conn.Table<AgentBatch>()
-            .Where(batch => batch.Username == username && batch.ContextKey == contextKey)
-            .ToListAsync();
-        var batchIds = batches.Select(batch => batch.Id).ToHashSet();
-        var rows = (await conn.Table<AgentBatchPromptRow>().ToListAsync())
-            .Where(row => batchIds.Contains(row.BatchId))
-            .ToList();
-        var profiles = await conn.Table<AgentPromptProfile>()
-            .Where(profile => profile.Username == username && profile.ContextKey == contextKey)
-            .ToListAsync();
-        var flagged = profiles.Where(profile => profile.IsModerationProne)
-            .Select(profile => profile.PromptHash).ToHashSet(StringComparer.Ordinal);
-        return rows.GroupBy(row => row.PromptHash, StringComparer.Ordinal)
-            .Select(group => new AgentPromptStatistics(
-                group.Select(row => row.Title).FirstOrDefault(title => !string.IsNullOrWhiteSpace(title)) ?? "",
-                group.First().Prompt,
-                group.Key,
-                group.Count(row => row.Status.Length > 0),
-                group.Count(row => row.Status == "done"),
-                group.Count(row => row.Status == "moderated"),
-                group.Count(row => row.Status == "failed"),
-                flagged.Contains(group.Key)))
-            .OrderByDescending(stat => stat.ModerationRate)
-            .ThenByDescending(stat => stat.Tried)
-            .ToList();
-    }
-
-    public async Task SetModerationProneAsync(string username, string contextKey, string prompt, bool flagged)
-    {
-        await InitAsync();
-        string hash = PromptHash(prompt);
-        var conn = await _db.GetConnectionAsync();
-        var profile = await conn.Table<AgentPromptProfile>()
-            .Where(item => item.Username == username && item.ContextKey == contextKey && item.PromptHash == hash)
-            .FirstOrDefaultAsync();
-        if (profile == null)
-        {
-            profile = new AgentPromptProfile
-            {
-                Username = username,
-                ContextKey = contextKey,
-                PromptHash = hash,
-                Prompt = prompt,
-                IsModerationProne = flagged,
-                UpdatedAt = DateTime.UtcNow
-            };
-            await conn.InsertAsync(profile);
-        }
-        else
-        {
-            profile.IsModerationProne = flagged;
-            profile.UpdatedAt = DateTime.UtcNow;
-            await conn.UpdateAsync(profile);
-        }
-    }
-
-    public async Task<HashSet<string>> GetFlaggedHashesAsync(string username, string contextKey)
-    {
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        var profiles = await conn.Table<AgentPromptProfile>()
-            .Where(item => item.Username == username && item.ContextKey == contextKey && item.IsModerationProne)
-            .ToListAsync();
-        return profiles.Select(item => item.PromptHash).ToHashSet(StringComparer.Ordinal);
-    }
-
     private async Task<string> GetRememberedTemplateAsync(string username, string contextKey)
     {
         var conn = await _db.GetConnectionAsync();
@@ -380,6 +279,30 @@ public class AgentBatchService
             ? DefaultInstructionTemplate
             : preference.InstructionTemplate;
     }
+
+    private async Task ResetLegacyInstructionTemplatesAsync()
+    {
+        var conn = await _db.GetConnectionAsync();
+        var preferences = await conn.Table<AgentBatchPreference>().ToListAsync();
+        foreach (var preference in preferences.Where(item =>
+                     IsLegacyInstructionTemplate(item.InstructionTemplate)))
+        {
+            preference.InstructionTemplate = DefaultInstructionTemplate;
+            await conn.UpdateAsync(preference);
+        }
+
+        var batches = await conn.Table<AgentBatch>().ToListAsync();
+        foreach (var batch in batches.Where(item =>
+                     IsLegacyInstructionTemplate(item.InstructionTemplate)))
+        {
+            batch.InstructionTemplate = DefaultInstructionTemplate;
+            await conn.UpdateAsync(batch);
+        }
+    }
+
+    private static bool IsLegacyInstructionTemplate(string template) =>
+        (template ?? "").Contains("return prompts.csv", StringComparison.OrdinalIgnoreCase) ||
+        (template ?? "").Contains("status column filled", StringComparison.OrdinalIgnoreCase);
 
     private async Task RememberTemplateAsync(string username, string contextKey, string template)
     {
@@ -407,22 +330,10 @@ public class AgentBatchService
     public static List<PromptListItem> ParsePromptItems(string text) =>
         PromptListTextParser.ParseStored((text ?? "").ReplaceLineEndings("\n")).ToList();
 
-    public static List<string> ParsePromptLines(string text) =>
-        ParsePromptItems(text).Select(item => item.Prompt).ToList();
-
-    public static string PromptHash(string prompt) => Convert.ToHexString(
-        SHA256.HashData(Encoding.UTF8.GetBytes((prompt ?? "").ReplaceLineEndings("\n").Trim())));
-
     public static string ResolvePath(string relativePath) =>
         string.IsNullOrWhiteSpace(relativePath) ? "" :
         Path.IsPathRooted(relativePath) ? relativePath :
         Path.Combine(FileSystem.AppDataDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar));
-
-    public static string NormalizeStatus(string status)
-    {
-        string normalized = (status ?? "").ReplaceLineEndings(" ").Trim().ToLowerInvariant();
-        return normalized is "done" or "moderated" or "failed" ? normalized : "";
-    }
 
     private static string FillInstruction(AgentBatch batch, IReadOnlyList<string> doNots)
     {
@@ -440,11 +351,10 @@ public class AgentBatchService
 
     private static string BuildCsv(IEnumerable<AgentBatchPromptRow> rows)
     {
-        var text = new StringBuilder("file,row,title,prompt,status\r\n");
+        var text = new StringBuilder("file,row,title,prompt\r\n");
         foreach (var row in rows)
             text.Append(Csv(row.FileName)).Append(',').Append(row.RowNumber).Append(',')
-                .Append(Csv(row.Title)).Append(',').Append(Csv(row.Prompt)).Append(',')
-                .Append(Csv("")).Append("\r\n");
+                .Append(Csv(row.Title)).Append(',').Append(Csv(row.Prompt)).Append("\r\n");
         return text.ToString();
     }
 

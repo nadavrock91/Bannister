@@ -21,20 +21,6 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
     public Task<IReadOnlyList<AgentBatchInputFile>> PickImageFolderAsync() =>
         Task.FromResult<IReadOnlyList<AgentBatchInputFile>>([]);
 
-    public async Task<AgentBatchInputFile?> PickCsvAsync()
-    {
-        var types = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
-        {
-            [DevicePlatform.Android] = ["text/csv", "text/comma-separated-values", "text/plain"]
-        });
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Pick returned prompts.csv",
-            FileTypes = types
-        });
-        return file == null ? null : ToInput(file);
-    }
-
     public async Task<string?> SaveFileAsync(string sourcePath, string suggestedName)
     {
         await using var stream = File.OpenRead(sourcePath);

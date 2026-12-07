@@ -45,20 +45,6 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
             }).ToList();
     }
 
-    public async Task<AgentBatchInputFile?> PickCsvAsync()
-    {
-        var types = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
-        {
-            [DevicePlatform.WinUI] = [".csv"]
-        });
-        var file = await FilePicker.Default.PickAsync(new PickOptions
-        {
-            PickerTitle = "Pick returned prompts.csv",
-            FileTypes = types
-        });
-        return file == null ? null : ToInput(file);
-    }
-
     public async Task<string?> SaveFileAsync(string sourcePath, string suggestedName)
     {
         await using var stream = File.OpenRead(sourcePath);

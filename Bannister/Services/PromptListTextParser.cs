@@ -6,43 +6,66 @@ using Bannister.Models;
 namespace Bannister.Services;
 
 public sealed record IndexedPromptFields(string Prompt, string? Title = null, string? Hook = null);
+public enum PromptListTextFormat
+{
+    None,
+    IndexedAssignments,
+    NumberedList,
+    BlankLineBlocks,
+    Lines
+}
+
+public sealed record PromptListParseResult(
+    IReadOnlyList<PromptListItem> Items,
+    PromptListTextFormat Format);
 
 public static partial class PromptListTextParser
 {
     public static IReadOnlyList<PromptListItem> Parse(
         string? text,
+        IndexedPromptFields? indexedFields = null) =>
+        ParseDetailed(text, indexedFields).Items;
+
+    public static PromptListParseResult ParseDetailed(
+        string? text,
         IndexedPromptFields? indexedFields = null)
     {
         string normalized = (text ?? "").ReplaceLineEndings("\n").Trim();
-        if (normalized.Length == 0) return [];
+        if (normalized.Length == 0) return new([], PromptListTextFormat.None);
 
         if (indexedFields != null)
         {
             var indexed = ParseIndexed(normalized, indexedFields);
-            if (indexed.Count > 0) return indexed;
+            if (indexed.Count > 0)
+                return new(indexed, PromptListTextFormat.IndexedAssignments);
+            if (LooksLikeIndexedAssignments(normalized, indexedFields))
+                return new([], PromptListTextFormat.IndexedAssignments);
         }
 
         var numbered = ParseNumbered(normalized);
-        if (numbered.Count > 0) return numbered;
+        if (numbered.Count > 0)
+            return new(numbered, PromptListTextFormat.NumberedList);
 
         if (BlankLineRegex().IsMatch(normalized))
-            return BlankLineRegex().Split(normalized)
+            return new(BlankLineRegex().Split(normalized)
                 .Select(block => block.Trim())
                 .Where(block => block.Length > 0)
                 .Select(block => new PromptListItem(block))
-                .ToList();
+                .ToList(), PromptListTextFormat.BlankLineBlocks);
 
-        return normalized.Split('\n')
+        return new(normalized.Split('\n')
             .Select(line => line.Trim())
             .Where(line => line.Length > 0)
             .Select(line => new PromptListItem(line))
-            .ToList();
+            .ToList(), PromptListTextFormat.Lines);
     }
 
     public static IReadOnlyList<PromptListItem> ParseStored(string? text) =>
         Parse(text, new IndexedPromptFields("promptText", "promptTitle", "promptHook"));
 
-    public static string Serialize(IEnumerable<PromptListItem> items)
+    public static string Serialize(
+        IEnumerable<PromptListItem> items,
+        IndexedPromptFields? fields = null)
     {
         var prompts = items.Where(item => !string.IsNullOrWhiteSpace(item.Prompt)).ToList();
         if (prompts.All(item => string.IsNullOrWhiteSpace(item.Title) &&
@@ -50,15 +73,16 @@ public static partial class PromptListTextParser
                                 !item.Prompt.Contains('\n')))
             return string.Join("\n", prompts.Select(item => item.Prompt.Trim()));
 
+        fields ??= new IndexedPromptFields("promptText", "promptTitle", "promptHook");
         var text = new StringBuilder();
         for (int index = 0; index < prompts.Count; index++)
         {
             int number = index + 1;
             if (!string.IsNullOrWhiteSpace(prompts[index].Title))
-                AppendAssignment(text, "promptTitle", number, prompts[index].Title);
+                AppendAssignment(text, fields.Title ?? "promptTitle", number, prompts[index].Title);
             if (!string.IsNullOrWhiteSpace(prompts[index].Hook))
-                AppendAssignment(text, "promptHook", number, prompts[index].Hook);
-            AppendAssignment(text, "promptText", number, prompts[index].Prompt);
+                AppendAssignment(text, fields.Hook ?? "promptHook", number, prompts[index].Hook);
+            AppendAssignment(text, fields.Prompt, number, prompts[index].Prompt);
             if (index + 1 < prompts.Count) text.AppendLine();
         }
         return text.ToString().TrimEnd();
@@ -111,6 +135,14 @@ public static partial class PromptListTextParser
             values[number] = value.ToString().ReplaceLineEndings("\n").Trim();
         }
         return values;
+    }
+
+    private static bool LooksLikeIndexedAssignments(string text, IndexedPromptFields fields)
+    {
+        var names = new[] { fields.Prompt, fields.Title, fields.Hook }
+            .Where(name => !string.IsNullOrWhiteSpace(name));
+        return names.Any(name => Regex.IsMatch(text,
+            $"(?im)^\\s*{Regex.Escape(name!)}\\s*\\[\\s*\\d+\\s*\\]"));
     }
 
     private static List<PromptListItem> ParseNumbered(string text)

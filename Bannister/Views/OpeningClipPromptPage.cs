@@ -1016,9 +1016,20 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             Title = "Batch prompt executions for agent",
             DefaultSettings = "10-second 9:16 480p clips",
             DefaultTargetPerImage = 10,
-            ParsePromptList = text => PromptListTextParser.Parse(
+            ParsePromptList = text => PromptListTextParser.ParseDetailed(
                 text.ReplaceLineEndings("\n"),
                 new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook")),
+            PromptFormatName = format => format switch
+            {
+                PromptListTextFormat.IndexedAssignments => "clip format",
+                PromptListTextFormat.NumberedList => "numbered list",
+                PromptListTextFormat.BlankLineBlocks => "blank-line-separated blocks",
+                PromptListTextFormat.Lines => "one prompt per line",
+                _ => "unknown format"
+            },
+            FormatPromptListForEditing = items => PromptListTextParser.Serialize(items,
+                new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook")),
+            NoPromptsMessage = "No prompts found: expected clipPrompts[n] lines, a numbered list, blank-line-separated blocks or one prompt per line",
             GetPromptOptionsAsync = async () =>
             {
                 var generations = await _generationService.GetAllAsync(_auth.CurrentUsername);

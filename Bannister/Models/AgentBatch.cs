@@ -44,18 +44,6 @@ public class AgentBatchPromptRow
     public string Status { get; set; } = "";
 }
 
-[Table("agent_prompt_profiles")]
-public class AgentPromptProfile
-{
-    [PrimaryKey, AutoIncrement] public int Id { get; set; }
-    [Indexed] public string Username { get; set; } = "";
-    [Indexed] public string ContextKey { get; set; } = "";
-    [Indexed] public string PromptHash { get; set; } = "";
-    public string Prompt { get; set; } = "";
-    public bool IsModerationProne { get; set; }
-    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
-}
-
 [Table("agent_batch_preferences")]
 public class AgentBatchPreference
 {

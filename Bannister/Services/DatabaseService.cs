@@ -505,7 +505,6 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<AgentBatch>();
             await _db!.CreateTableAsync<AgentBatchImage>();
             await _db!.CreateTableAsync<AgentBatchPromptRow>();
-            await _db!.CreateTableAsync<AgentPromptProfile>();
             await _db!.CreateTableAsync<AgentBatchPreference>();
             await _db!.CreateTableAsync<Companion>();
             await _db!.CreateTableAsync<CompanionLevelImage>();
