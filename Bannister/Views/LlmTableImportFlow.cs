@@ -23,6 +23,7 @@ public sealed class LlmTableImportRequest<T>
     public required string PasteTitle { get; init; }
     public required string PasteInstructions { get; init; }
     public string PasteAcceptText { get; init; } = "Review";
+    public string? InitialResponse { get; init; }
     public string NoRowsMessage { get; init; } = "No valid table rows were found.";
     public Func<string, Task<bool>>? ValidateBeforeReviewAsync { get; init; }
     public required Func<string, LlmTableParseResult<T>> Parse { get; init; }
@@ -78,12 +79,14 @@ public static class LlmTableImportFlow
             if (!paste) return false;
         }
 
-        string? response = await ShowEditorAsync(
-            page,
-            request.PasteTitle,
-            request.PasteInstructions,
-            "Paste the full LLM response here...",
-            request.PasteAcceptText);
+        string? response = request.InitialResponse;
+        if (response == null)
+            response = await ShowEditorAsync(
+                page,
+                request.PasteTitle,
+                request.PasteInstructions,
+                "Paste the full LLM response here...",
+                request.PasteAcceptText);
         if (string.IsNullOrWhiteSpace(response)) return false;
 
         string normalized = response.ReplaceLineEndings("\n");

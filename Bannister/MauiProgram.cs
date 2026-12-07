@@ -263,6 +263,13 @@ public static class MauiProgram
         builder.Services.AddSingleton<DoNotService>();
         builder.Services.AddSingleton<ClipPromptTemplateService>();
         builder.Services.AddSingleton<OpeningClipImageSessionService>();
+        builder.Services.AddSingleton<OpeningClipPromptGenerationService>();
+        builder.Services.AddSingleton<AgentBatchService>();
+#if ANDROID
+        builder.Services.AddSingleton<IAgentBatchFilePlatform, Bannister.Platforms.Android.AndroidAgentBatchFilePlatform>();
+#elif WINDOWS
+        builder.Services.AddSingleton<IAgentBatchFilePlatform, Bannister.Platforms.Windows.WindowsAgentBatchFilePlatform>();
+#endif
         builder.Services.AddSingleton<ResetEnforcerService>();
         builder.Services.AddTransient<OpeningClipPromptPage>();
         builder.Services.AddTransient<GridCropperPage>();

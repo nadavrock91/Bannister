@@ -10,6 +10,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     private readonly DoNotService _doNotService;
     private ClipPromptTemplateService? _templateService;
     private OpeningClipImageSessionService? _imageSessionService;
+    private OpeningClipPromptGenerationService? _generationService;
+    private AgentBatchService? _batchService;
+    private IAgentBatchFilePlatform? _batchFiles;
 
     private const string Area = "OpeningClipPrompts";
     private const string FoundationStorageKey_Prefix = "opening_clip_foundation_";
@@ -289,9 +292,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         var template = new ClipPromptTemplate
         {
             Id = _editingTemplateId ?? 0,
-            Name = _templateNameEntry.Text.Trim(),
-            PromptBody = _templateBodyEditor.Text.Trim(),
-            ExtraDoNots = _templateExtraDoNotsEditor.Text?.Trim() ?? ""
+            Name = _templateNameEntry.Text.ReplaceLineEndings(" ").Trim(),
+            PromptBody = _templateBodyEditor.Text.ReplaceLineEndings("\n").Trim(),
+            ExtraDoNots = (_templateExtraDoNotsEditor.Text ?? "").ReplaceLineEndings("\n").Trim()
         };
         await _templateService.SaveTemplateAsync(template);
         _editingTemplateId = null;
@@ -448,6 +451,17 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         v.Children.Add(_activePromptImageContainer);
         _promptsContainer = new VerticalStackLayout { Spacing = 12 };
         v.Children.Add(_promptsContainer);
+        var batch = (new Button
+        {
+            Text = "Batch prompt executions for agent",
+            CornerRadius = 8,
+            FontSize = 14,
+            HeightRequest = 44,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        batch.Clicked += async (_, _) => await OpenAgentBatchesAsync();
+        v.Children.Add(batch);
         return v;
     }
 
@@ -536,7 +550,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             placeholder: "e.g. eyes coming out of the floor");
         if (string.IsNullOrWhiteSpace(text)) return;
         await _doNotService.AddItemAsync(
-            _auth.CurrentUsername, Area, text.Trim());
+            _auth.CurrentUsername, Area, text.ReplaceLineEndings("\n").Trim());
         await RefreshDoNotListAsync();
     }
 
@@ -548,7 +562,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             "Save", "Cancel",
             initialValue: item.Text);
         if (string.IsNullOrWhiteSpace(text)) return;
-        item.Text = text.Trim();
+        item.Text = text.ReplaceLineEndings("\n").Trim();
         await _doNotService.UpdateItemAsync(item);
         await RefreshDoNotListAsync();
     }
@@ -567,7 +581,8 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     // ─────────────────────────────────────────────────────────────────
     private async Task BuildAndCopyPromptAsync()
     {
-        var foundation = (_foundationEditor.Text ?? DefaultFoundation).Trim();
+        var foundation = (_foundationEditor.Text ?? DefaultFoundation)
+            .ReplaceLineEndings("\n").Trim();
         if (string.IsNullOrWhiteSpace(foundation))
             foundation = DefaultFoundation;
 
@@ -647,9 +662,8 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         List<string> persistentDoNots)
     {
         var exclusions = persistentDoNots
-            .Concat((template.ExtraDoNots ?? "")
-                .Split(new[] { '\r', '\n' },
-                    StringSplitOptions.RemoveEmptyEntries))
+            .Concat((template.ExtraDoNots ?? "").ReplaceLineEndings("\n")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries))
             .Select(item => item.Trim())
             .Where(item => item.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -945,7 +959,8 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             "Paste response here...");
         if (string.IsNullOrWhiteSpace(result)) return;
 
-        var (titles, hooks, prompts) = ParseClipPrompts(result.Trim());
+        string normalized = result.ReplaceLineEndings("\n").Trim();
+        var (titles, hooks, prompts) = ParseClipPrompts(normalized);
         if (prompts.Count == 0)
         {
             await DisplayAlert("Parse Failed",
@@ -961,7 +976,62 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         _parsedTitles.AddRange(titles);
         _parsedHooks.Clear();
         _parsedHooks.AddRange(hooks);
+        _generationService ??= Handler?.MauiContext?.Services
+            .GetService<OpeningClipPromptGenerationService>();
+        if (_generationService != null)
+        {
+            var active = _sessionItems.FirstOrDefault(item => item.IsActive);
+            await _generationService.SaveAsync(
+                _auth.CurrentUsername,
+                active?.Id,
+                titles,
+                hooks,
+                prompts);
+        }
         RenderParsedPrompts();
+    }
+
+    private async Task OpenAgentBatchesAsync()
+    {
+        _generationService ??= Handler?.MauiContext?.Services
+            .GetService<OpeningClipPromptGenerationService>();
+        _batchService ??= Handler?.MauiContext?.Services
+            .GetService<AgentBatchService>();
+        _batchFiles ??= Handler?.MauiContext?.Services
+            .GetService<IAgentBatchFilePlatform>();
+        if (_generationService == null || _batchService == null || _batchFiles == null)
+        {
+            await DisplayAlert("Batch unavailable", "Batch services are not available on this device.", "OK");
+            return;
+        }
+
+        var registration = new AgentBatchRegistration
+        {
+            ContextKey = Area,
+            Title = "Batch prompt executions for agent",
+            DefaultSettings = "10-second 9:16 480p clips",
+            DefaultTargetPerImage = 10,
+            GetPromptOptionsAsync = async () =>
+            {
+                var generations = await _generationService.GetAllAsync(_auth.CurrentUsername);
+                return generations.Select(generation => new AgentBatchPromptOption(
+                        generation.Name,
+                        OpeningClipPromptGenerationService.ReadPrompts(generation)))
+                    .Where(option => option.Prompts.Count > 0)
+                    .Cast<AgentBatchPromptOption>()
+                    .ToList();
+            },
+            GetDoNotsAsync = async () =>
+            {
+                var items = await _doNotService.GetItemsAsync(_auth.CurrentUsername, Area);
+                return items.Select(item => item.Text).ToList();
+            }
+        };
+        await Navigation.PushAsync(new AgentBatchPage(
+            _auth.CurrentUsername,
+            _batchService,
+            _batchFiles,
+            registration));
     }
 
     private static (List<string> Titles, List<string> Hooks,
@@ -1106,50 +1176,52 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         string initialValue, string placeholder)
     {
         var tcs = new TaskCompletionSource<string>();
-        var editorPage = (new ContentPage
-        {
-            Title = title
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface);
+        ViewportPopupHandle? popup = null;
         var editor = (new Editor
         {
-            Text = initialValue,
+            Text = initialValue.ReplaceLineEndings("\n"),
             Placeholder = placeholder,
             HeightRequest = 300,
-            AutoSize = EditorAutoSizeOption.TextChanges,
-            FontSize = 13,
-            Margin = new Thickness(16)
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground).ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
-        editorPage.Disappearing += (_, _) =>
-            tcs.TrySetResult(editor.Text ?? "");
+            AutoSize = EditorAutoSizeOption.Disabled,
+            FontSize = 13
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+          .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+          .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
         var confirmBtn = (new Button
         {
             Text = "Done",
-            CornerRadius = 8,
-            Margin = new Thickness(16, 0)
+            CornerRadius = 8
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        confirmBtn.Clicked += async (_, _) =>
+        var cancelBtn = (new Button
         {
-            tcs.TrySetResult(editor.Text ?? "");
-            await Navigation.PopModalAsync();
-        };
-        editorPage.Content = new VerticalStackLayout
+            Text = "Cancel",
+            CornerRadius = 8
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.DisabledButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        void Finish(string value)
         {
-            Spacing = 12,
-            Padding = 8,
+            popup?.Close();
+            tcs.TrySetResult(value);
+        }
+        confirmBtn.Clicked += (_, _) => Finish((editor.Text ?? "").ReplaceLineEndings("\n"));
+        cancelBtn.Clicked += (_, _) => Finish("");
+        var header = new VerticalStackLayout
+        {
+            Spacing = 6,
             Children =
             {
-                (new Label
-                {
-                    Text = message,
-                    FontSize = 13,
-                    Margin = new Thickness(16, 16, 16, 0),
-                    LineBreakMode = LineBreakMode.WordWrap
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                editor,
-                confirmBtn
+                (new Label { Text = title, FontSize = 18, FontAttributes = FontAttributes.Bold })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+                (new Label { Text = message, FontSize = 13, LineBreakMode = LineBreakMode.WordWrap })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2)
             }
         };
-        await Navigation.PushModalAsync(editorPage);
+        var footer = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+            Children = { cancelBtn, confirmBtn }
+        };
+        popup = ViewportPopup.Show(this, editor, footer, header, 700, 700);
         return await tcs.Task;
     }
 
