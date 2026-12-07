@@ -24,6 +24,7 @@ public partial class SequenceTaskPage
     {
         public string Title { get; init; } = "";
         public string Brief { get; init; } = "";
+        public IReadOnlyList<string> RelatedDataPointIds { get; init; } = [];
         public int Priority { get; init; }
         public bool IsSkipped { get; init; }
         public string SkipReason { get; init; } = "";
@@ -556,12 +557,14 @@ public partial class SequenceTaskPage
         prompt.AppendLine("Avoid duplicating existing open tasks or candidates.");
         prompt.AppendLine($"The very first line of your output must be exactly: {SequenceHeader(target)}");
         prompt.AppendLine("After that header, return only pipe-delimited rows in this exact format, with no additional header and no pipe characters or line breaks inside fields:");
-        prompt.AppendLine("TASK|title|short brief explaining what and why|priority number");
+        prompt.AppendLine("TASK|title|self-contained brief|related data point IDs or none|priority number");
+        prompt.AppendLine("Each brief must still make sense months later without this conversation. In one field, state what to build; why, including the problem or gap; which data points or existing features it relates to by title; and what done looks like as 1-3 observable checks. Separate those parts with semicolons, never line breaks.");
+        prompt.AppendLine("In the related-ID field, list the motivating data point IDs separated by commas, or none. Include only IDs that materially motivated the task.");
         prompt.AppendLine().AppendLine($"TARGET SOFTWARE: {CleanPromptField(target.Name)}");
         prompt.AppendLine("ACTIVE DATA POINTS (in priority order):");
         var targetPoints = await _service.GetDataPointsAsync(target.Id);
         foreach (var point in targetPoints)
-            prompt.AppendLine($"- [{CleanPromptField(point.Category)}] {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
+            prompt.AppendLine($"- {PointId(point.Id)} [{CleanPromptField(point.Category)}] {CleanPromptField(point.Title)}: {CleanPromptField(point.Description)}");
         if (targetPoints.Count == 0) prompt.AppendLine("- (none)");
         prompt.AppendLine("EXISTING OPEN TASKS:");
         var links = await _service.GetLinksAsync(target.Id);
@@ -603,6 +606,9 @@ public partial class SequenceTaskPage
 
     private async Task ImportTaskIdeasAsync(SequenceTaskGroup group)
     {
+        var dataPoints = await _service.GetDataPointsAsync(group.Id);
+        var dataPointsById = dataPoints.ToDictionary(
+            point => PointId(point.Id), StringComparer.OrdinalIgnoreCase);
         await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<TaskIdeaImportRow>
         {
             BuildPrompt = _ => "",
@@ -611,7 +617,7 @@ public partial class SequenceTaskPage
             PasteTitle = "Import task ideas",
             PasteInstructions = $"Paste TASK rows for {group.Name}. Every selected row will be added to this sequence's candidates.",
             ValidateBeforeReviewAsync = text => ValidateSequenceHeaderAsync(group, text),
-            Parse = ParseTaskIdeas,
+            Parse = text => ParseTaskIdeas(text, dataPointsById),
             ShowReview = true,
             ReviewTitle = $"Review candidate ideas · {group.Name}",
             ReviewPrimaryText = row => row.IsSkipped ? "Skipped line" : row.Title,
@@ -624,14 +630,19 @@ public partial class SequenceTaskPage
                 :
                 [
                     new LlmTableReviewLine(row.Brief),
+                    new LlmTableReviewLine(row.RelatedDataPointIds.Count == 0
+                        ? "Related data points: none"
+                        : $"Related data points: {string.Join(", ", row.RelatedDataPointIds.Select(id => dataPointsById[id].Title))}"),
                     new LlmTableReviewLine($"Suggested priority: {row.Priority} (not stored; candidate ratings use a different scale)")
                 ],
             ApplyButtonText = "Add selected candidates",
-            ApplyAsync = rows => ApplyTaskIdeasAsCandidatesAsync(group, rows)
+            ApplyAsync = rows => ApplyTaskIdeasAsCandidatesAsync(group, rows, dataPointsById)
         });
     }
 
-    private static LlmTableParseResult<TaskIdeaImportRow> ParseTaskIdeas(string text)
+    private static LlmTableParseResult<TaskIdeaImportRow> ParseTaskIdeas(
+        string text,
+        IReadOnlyDictionary<string, SequenceDataPoint> dataPointsById)
     {
         var rows = new List<TaskIdeaImportRow>();
         string normalized = text.ReplaceLineEndings("\n");
@@ -650,9 +661,9 @@ public partial class SequenceTaskPage
                 rows.Add(SkippedTaskIdeaLine(line, lineNumber, "Expected a TASK row."));
                 continue;
             }
-            if (parts.Length != 4)
+            if (parts.Length != 5)
             {
-                rows.Add(SkippedTaskIdeaLine(line, lineNumber, "TASK requires exactly four fields."));
+                rows.Add(SkippedTaskIdeaLine(line, lineNumber, "TASK requires exactly five fields."));
                 continue;
             }
             if (string.IsNullOrWhiteSpace(parts[1]) || string.IsNullOrWhiteSpace(parts[2]))
@@ -660,7 +671,18 @@ public partial class SequenceTaskPage
                 rows.Add(SkippedTaskIdeaLine(line, lineNumber, "TASK title and brief are required."));
                 continue;
             }
-            if (!int.TryParse(parts[3].Trim(), out int priority) || priority < 0)
+            var relatedIds = parts[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(id => !string.Equals(id, "none", StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var unknownIds = relatedIds.Where(id => !dataPointsById.ContainsKey(id)).ToList();
+            if (unknownIds.Count > 0)
+            {
+                rows.Add(SkippedTaskIdeaLine(line, lineNumber,
+                    $"Unknown related data point ID(s): {string.Join(", ", unknownIds)}."));
+                continue;
+            }
+            if (!int.TryParse(parts[4].Trim(), out int priority) || priority < 0)
             {
                 rows.Add(SkippedTaskIdeaLine(line, lineNumber, "Priority must be a non-negative number."));
                 continue;
@@ -669,6 +691,7 @@ public partial class SequenceTaskPage
             {
                 Title = parts[1].Trim(),
                 Brief = parts[2].Trim(),
+                RelatedDataPointIds = relatedIds,
                 Priority = priority
             });
         }
@@ -693,16 +716,23 @@ public partial class SequenceTaskPage
 
     private async Task ApplyTaskIdeasAsCandidatesAsync(
         SequenceTaskGroup group,
-        IReadOnlyList<TaskIdeaImportRow> rows)
+        IReadOnlyList<TaskIdeaImportRow> rows,
+        IReadOnlyDictionary<string, SequenceDataPoint> dataPointsById)
     {
         var applicable = rows.Where(row => !row.IsSkipped).ToList();
         foreach (var row in applicable)
         {
+            string notes = $"Imported task idea from {group.Name} on {DateTime.Now:dd MMM yyyy}.";
+            if (row.RelatedDataPointIds.Count > 0)
+            {
+                notes += $"\nRelated data points: {string.Join("; ", row.RelatedDataPointIds.Select(id => dataPointsById[id].Title))}";
+            }
             var task = await _tasks.CreateTaskAsync(
                 _auth.CurrentUsername,
                 row.Title,
                 group.Name,
                 priority: 0,
+                notes: notes,
                 brief: row.Brief);
             await _service.AddCandidateAsync(group.Id, task.Id);
         }

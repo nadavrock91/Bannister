@@ -601,9 +601,14 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("Prioritize these weekly focus tasks.");
         sb.AppendLine($"FOCUS CATEGORY: {challenge.FocusCategory}");
-        sb.AppendLine("ID|TITLE|PRIORITY|NOTES");
+        sb.AppendLine("ID|TITLE|PRIORITY|BRIEF|NOTES");
         foreach (var task in tasks)
-            sb.AppendLine($"{task.Id}|{task.Title}|{task.Priority}|{task.Notes}");
+        {
+            string title = task.Title.ReplaceLineEndings(" ").Replace('|', '/');
+            string brief = (task.Brief ?? "").ReplaceLineEndings(" ").Replace('|', '/');
+            string notes = (task.Notes ?? "").ReplaceLineEndings(" ").Replace('|', '/');
+            sb.AppendLine($"{task.Id}|{title}|{task.Priority}|{brief}|{notes}");
+        }
         sb.AppendLine("Return ID|PRIORITY|PICK_THIS_WEEK|REASON, one task per line.");
         await Clipboard.SetTextAsync(sb.ToString());
         await DisplayAlert("Prompt Copied", $"Exported {tasks.Count} tasks. Paste into your LLM.", "OK");

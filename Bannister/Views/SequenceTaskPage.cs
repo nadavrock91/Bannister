@@ -49,6 +49,48 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
         _privacyMode.GetDisplayMode(_auth.CurrentUsername)
             == ActivityDisplayMode.PublicOnly;
 
+    private static string FormatTaskForPrompt(TaskItem task)
+    {
+        string title = task.Title.ReplaceLineEndings(" ").Trim();
+        string brief = (task.Brief ?? "").ReplaceLineEndings("\n").Trim();
+        return brief.Length == 0 ? title : $"{title}\nBrief: {brief}";
+    }
+
+    private View BuildTaskContext(TaskItem task, string title, ThemeKey titleColor)
+    {
+        var content = new VerticalStackLayout { Spacing = 2 };
+        content.Children.Add((new Label
+        {
+            Text = title,
+            FontSize = 14,
+            VerticalOptions = LayoutOptions.Center,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, titleColor, ThemeKey.PageText2));
+
+        if (!string.IsNullOrWhiteSpace(task.Brief) && !(IsPublicMode() && task.IsPrivate))
+        {
+            var brief = (new Label
+            {
+                Text = task.Brief.ReplaceLineEndings("\n").Trim(),
+                FontSize = 11,
+                MaxLines = 1,
+                LineBreakMode = LineBreakMode.TailTruncation
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3);
+            var expand = new TapGestureRecognizer();
+            expand.Tapped += (_, _) =>
+            {
+                bool isExpanded = brief.MaxLines == 0;
+                brief.MaxLines = isExpanded ? 1 : 0;
+                brief.LineBreakMode = isExpanded
+                    ? LineBreakMode.TailTruncation
+                    : LineBreakMode.WordWrap;
+            };
+            brief.GestureRecognizers.Add(expand);
+            content.Children.Add(brief);
+        }
+        return content;
+    }
+
     private async Task RefreshAsync()
     {
         if (_busy) return;
@@ -654,7 +696,8 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
         var export = MakeButton("Export & Archive", ThemeKey.WarningBackground, ThemeKey.WarningText);
         export.Clicked += async (_, _) =>
         {
-            var taskLines = links.Where(l => tasks.ContainsKey(l.TaskItemId)).Select((l, i) => $"{i + 1}. {tasks[l.TaskItemId].Title}");
+            var taskLines = links.Where(l => tasks.ContainsKey(l.TaskItemId))
+                .Select((l, i) => $"{i + 1}. {FormatTaskForPrompt(tasks[l.TaskItemId])}");
             var prompt = (group.ExportPromptTemplate ?? "{tasks}").Replace("{tasks}", string.Join("\n", taskLines));
             await Clipboard.SetTextAsync(prompt);
             await _service.ArchiveGroupAsync(group.Id); _openGroup = null;
@@ -805,12 +848,10 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
                     },
                     Margin = new Thickness(0, 2)
                 };
-                tcRow.Children.Add((new Label
-                {
-                    Text = $"{capturedCandidate.Title}  [{capturedCandidate.Category}]",
-                    FontSize = 12,
-                    VerticalOptions = LayoutOptions.Center
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3));
+                tcRow.Children.Add(BuildTaskContext(
+                    capturedCandidate,
+                    $"{capturedCandidate.Title}  [{capturedCandidate.Category}]",
+                    ThemeKey.CardText1));
                 var priorityLabel = (new Label
                 {
                     Text = capturedCandidate.Priority > 0
@@ -1000,7 +1041,8 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
             .Select(link => tasks[link.TaskItemId])
             .ToList();
         if (selected.Count == 0) return;
-        var numbered = string.Join("\n", selected.Select((task, index) => $"{index + 1}. {task.Title}"));
+        var numbered = string.Join("\n", selected.Select((task, index) =>
+            $"{index + 1}. {FormatTaskForPrompt(task)}"));
         var prompt = (group.ExportPromptTemplate ?? "{task}").Replace("{task}", numbered);
         await Clipboard.SetTextAsync(prompt);
         _busy = true;
@@ -1102,14 +1144,17 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
         var displayText = (publicMode && task.IsPrivate)
             ? (string.IsNullOrWhiteSpace(task.Impact) ? "(private)" : task.Impact)
             : task.Title;
-        row.Add((new Label { Text = task.IsCompleted ? $"✓ {displayText}" : displayText, FontSize = 14, VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, task.IsCompleted ? ThemeKey.CardText3 : ThemeKey.CardText1, ThemeKey.PageText2), 0, 0);
+        row.Add(BuildTaskContext(
+            task,
+            task.IsCompleted ? $"✓ {displayText}" : displayText,
+            task.IsCompleted ? ThemeKey.CardText3 : ThemeKey.CardText1), 0, 0);
         var copy = MakeButton("Copy", ThemeKey.InfoBackground, ThemeKey.InfoText);
         copy.Clicked += async (_, _) =>
         {
             var publicMode = IsPublicMode();
             var copyText = (publicMode && task.IsPrivate)
                 ? (string.IsNullOrWhiteSpace(task.Impact) ? "(private)" : task.Impact)
-                : task.Title;
+                : FormatTaskForPrompt(task);
             await Clipboard.SetTextAsync(copyText);
         };
         row.Add(copy, 1, 0);
@@ -1131,7 +1176,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
                 try
                 {
                     await _tasks.CompleteTaskAsync(task);
-                    var prompt = (group.ExportPromptTemplate ?? "").Replace("{task}", task.Title);
+                    var prompt = (group.ExportPromptTemplate ?? "").Replace("{task}", FormatTaskForPrompt(task));
                     await Clipboard.SetTextAsync(prompt);
                     await DisplayAlert("Prompt Copied", "✓ Prompt copied to clipboard — paste into your LLM before continuing to the next task.", "OK");
                 }
@@ -1142,7 +1187,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
             var pending = MakeButton("Done (Pending Test)", ThemeKey.WarningBackground, ThemeKey.WarningText);
             pending.Clicked += async (_, _) =>
             {
-                var prompt = (group.ExportPromptTemplate ?? "{task}").Replace("{task}", task.Title);
+                var prompt = (group.ExportPromptTemplate ?? "{task}").Replace("{task}", FormatTaskForPrompt(task));
                 await Clipboard.SetTextAsync(prompt);
                 await DisplayAlert("Prompt Copied", "✓ Prompt copied to clipboard — paste into your LLM before continuing to the next task.", "OK");
                 await _service.UpdateItemPendingTestAsync(link.Id, true);
@@ -1160,7 +1205,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
                 try
                 {
                     var prompt = (group.ExportPromptTemplate ?? "")
-                        .Replace("{task}", task.Title);
+                        .Replace("{task}", FormatTaskForPrompt(task));
                     await _tasks.CompleteTaskAsync(task);
                     await _service.SetItemPendingTemplateAsync(
                         link.Id,

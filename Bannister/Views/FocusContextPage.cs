@@ -286,7 +286,9 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
                 string committed = committedIds.Contains(task.Id) ? " [COMMITTED THIS WEEK]" : "";
                 string top = task.IsTopCandidate ? " \u2B50" : "";
                 string notes = string.IsNullOrWhiteSpace(task.Notes) ? "" : $" | Notes: {task.Notes.Trim()}";
-                sb.AppendLine($"- [{p}]{top}{committed} {task.Title}{notes}");
+                string brief = string.IsNullOrWhiteSpace(task.Brief) ? "" :
+                    $" | Brief: {task.Brief.ReplaceLineEndings(" ").Trim()}";
+                sb.AppendLine($"- [{p}]{top}{committed} {task.Title}{brief}{notes}");
             }
 
             var freeTasks = allTasks
@@ -312,7 +314,9 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
                 foreach (var task in freeTasks)
                 {
                     string p = task.Priority.ToString();
-                    sb.AppendLine($"- [{p}] {task.Title} ({task.Category})");
+                    string brief = string.IsNullOrWhiteSpace(task.Brief) ? "" :
+                        $" | Brief: {task.Brief.ReplaceLineEndings(" ").Trim()}";
+                    sb.AppendLine($"- [{p}] {task.Title} ({task.Category}){brief}");
                 }
             }
         }

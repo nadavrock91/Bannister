@@ -2192,10 +2192,12 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             foreach (var task in tasks)
             {
                 string notes = string.IsNullOrWhiteSpace(task.Notes) ? "" : $" | Notes: {task.Notes.Trim()}";
+                string brief = string.IsNullOrWhiteSpace(task.Brief) ? "" :
+                    $" | Brief: {task.Brief.ReplaceLineEndings(" ").Trim()}";
                 string estimate = existing.TryGetValue(task.Id, out var current)
                     ? $" | Existing: impact {current.EstimatedImpact.ToString(CultureInfo.InvariantCulture)}, success {(current.SuccessProbability * 100).ToString("0.##", CultureInfo.InvariantCulture)}%, effort {current.EstimatedEffort?.ToString(CultureInfo.InvariantCulture) ?? "blank"}, reason {current.Reason}"
                     : "";
-                prompt.AppendLine($"- ID:{task.Id} | {task.Title}{notes}{estimate}");
+                prompt.AppendLine($"- ID:{task.Id} | {task.Title}{brief}{notes}{estimate}");
             }
             prompt.AppendLine();
             prompt.AppendLine("Use the data points and context as evidence. Return exactly one row per task and nothing else, in this format:");
@@ -2555,8 +2557,10 @@ public class TasksPage : Bannister.Views.ModeThemedPage
         {
             string committed = committedTaskIds.Contains(task.Id) ? " [COMMITTED THIS WEEK]" : "";
             string notes = string.IsNullOrWhiteSpace(task.Notes) ? "" : $" | Notes: {task.Notes.Trim()}";
+            string brief = string.IsNullOrWhiteSpace(task.Brief) ? "" :
+                $" | Brief: {task.Brief.ReplaceLineEndings(" ").Trim()}";
 
-            sb.AppendLine($"- ID:{task.Id} | {task.Title} | Priority: {task.Priority}{committed}{notes}");
+            sb.AppendLine($"- ID:{task.Id} | {task.Title} | Priority: {task.Priority}{committed}{brief}{notes}");
         }
 
         sb.AppendLine();
