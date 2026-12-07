@@ -5,7 +5,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public sealed record AgentBatchPromptOption(string Name, IReadOnlyList<string> Prompts);
+public sealed record AgentBatchPromptOption(string Name, IReadOnlyList<PromptListItem> Items);
 
 public sealed class AgentBatchRegistration
 {
@@ -13,13 +13,15 @@ public sealed class AgentBatchRegistration
     public required string Title { get; init; }
     public required Func<Task<IReadOnlyList<AgentBatchPromptOption>>> GetPromptOptionsAsync { get; init; }
     public required Func<Task<IReadOnlyList<string>>> GetDoNotsAsync { get; init; }
+    public Func<string, IReadOnlyList<PromptListItem>> ParsePromptList { get; init; } =
+        text => PromptListTextParser.Parse(text);
     public string DefaultSettings { get; init; } = "10-second 9:16 480p clips";
     public int DefaultTargetPerImage { get; init; } = 10;
 }
 
 public class AgentBatchPage : ModeThemedPage
 {
-    private sealed record CsvResultRow(string File, int Row, string Prompt, string Status);
+    private sealed record CsvResultRow(string File, int Row, string Title, string Prompt, string Status);
 
     private readonly string _username;
     private readonly AgentBatchService _service;
@@ -185,21 +187,48 @@ public class AgentBatchPage : ModeThemedPage
         }, 1, 0);
         body.Children.Add(top);
 
-        var prompts = Editor("One prompt per line", image.PromptsText, 150);
+        var prompts = Editor("Paste a clip-format, numbered, blank-line, or one-per-line list", image.PromptsText, 180);
+        prompts.IsVisible = false;
         _imageEditors.Add((image, name, prompts));
-        var promptLines = AgentBatchService.ParsePromptLines(image.PromptsText);
-        var flaggedRows = promptLines.Select((prompt, index) => (prompt, index))
-            .Where(item => flagged.Contains(AgentBatchService.PromptHash(item.prompt)))
+        var promptItems = ParsePromptItems(image.PromptsText);
+        var flaggedRows = promptItems.Select((item, index) => (item, index))
+            .Where(item => flagged.Contains(AgentBatchService.PromptHash(item.item.Prompt)))
             .Select(item => (item.index + 1).ToString(CultureInfo.InvariantCulture))
             .ToList();
+        body.Children.Add(CardLabel($"{promptItems.Count} prompt{(promptItems.Count == 1 ? "" : "s")}",
+            11, FontAttributes.Bold, ThemeKey.CardText2));
         if (flaggedRows.Count > 0)
             body.Children.Add(CardLabel($"⚠ Moderation-prone rows: {string.Join(", ", flaggedRows)}", 11, FontAttributes.Bold, ThemeKey.WarningText));
+        var promptList = new VerticalStackLayout { Spacing = 6 };
+        for (int index = 0; index < promptItems.Count; index++)
+            promptList.Children.Add(BuildPromptItem(image, promptItems, index));
+        body.Children.Add(promptList);
         body.Children.Add(prompts);
+
+        var editMode = Button("Edit as text", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        editMode.Clicked += async (_, _) =>
+        {
+            if (!prompts.IsVisible)
+            {
+                prompts.Text = SerializePromptItems(promptItems);
+                promptList.IsVisible = false;
+                prompts.IsVisible = true;
+                editMode.Text = "Show parsed list";
+                return;
+            }
+            image.PromptsText = SerializePromptItems(ParsePromptItems(
+                (prompts.Text ?? "").ReplaceLineEndings("\n")));
+            await _service.UpdateImageAsync(image);
+            await RefreshAsync();
+        };
+        body.Children.Add(editMode);
 
         async Task SaveImageAsync()
         {
             image.SafeName = (name.Text ?? "").ReplaceLineEndings(" ").Trim();
-            image.PromptsText = (prompts.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (prompts.IsVisible)
+                image.PromptsText = SerializePromptItems(ParsePromptItems(
+                    (prompts.Text ?? "").ReplaceLineEndings("\n")));
             await _service.UpdateImageAsync(image);
         }
         name.TextChanged += (_, args) =>
@@ -213,7 +242,8 @@ public class AgentBatchPage : ModeThemedPage
         {
             var option = await ChoosePromptOptionAsync();
             if (option == null) return;
-            prompts.Text = string.Join("\n", option.Prompts);
+            prompts.Text = SerializePromptItems(option.Items);
+            image.PromptsText = prompts.Text;
             await SaveImageAsync();
             await RefreshAsync();
         };
@@ -222,8 +252,10 @@ public class AgentBatchPage : ModeThemedPage
         {
             string text = (await Clipboard.GetTextAsync() ?? "").ReplaceLineEndings("\n").Trim();
             if (text.Length == 0) return;
-            prompts.Text = text;
+            prompts.Text = SerializePromptItems(ParsePromptItems(text));
+            image.PromptsText = prompts.Text;
             await SaveImageAsync();
+            await RefreshAsync();
         };
         var applyAll = Button("Apply this list to all images", ThemeKey.WarningBackground, ThemeKey.WarningText);
         applyAll.Clicked += async (_, _) =>
@@ -252,12 +284,85 @@ public class AgentBatchPage : ModeThemedPage
         return Card(body);
     }
 
+    private View BuildPromptItem(AgentBatchImage image, List<PromptListItem> items, int index)
+    {
+        var item = items[index];
+        string firstLine = item.Prompt.ReplaceLineEndings("\n").Split('\n')[0].Trim();
+        var summary = new VerticalStackLayout
+        {
+            Spacing = 2,
+            Children =
+            {
+                CardLabel(string.IsNullOrWhiteSpace(item.Title)
+                        ? $"{index + 1}."
+                        : $"{index + 1}. {item.Title}",
+                    12, FontAttributes.Bold, ThemeKey.CardText1),
+                CardLabel(firstLine, 11, FontAttributes.None, ThemeKey.CardText2)
+            }
+        };
+        var details = new VerticalStackLayout { Spacing = 4, IsVisible = false };
+        if (!string.IsNullOrWhiteSpace(item.Hook))
+            details.Children.Add(CardLabel(item.Hook, 11, FontAttributes.Italic, ThemeKey.CardText2));
+        details.Children.Add(CardLabel(item.Prompt, 11, FontAttributes.None, ThemeKey.CardText1));
+
+        var expand = Button("Expand", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        expand.Clicked += (_, _) =>
+        {
+            details.IsVisible = !details.IsVisible;
+            expand.Text = details.IsVisible ? "Collapse" : "Expand";
+        };
+        var up = Button("↑", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        up.IsEnabled = index > 0;
+        up.Clicked += async (_, _) =>
+        {
+            (items[index - 1], items[index]) = (items[index], items[index - 1]);
+            await SavePromptItemsAsync(image, items);
+        };
+        var down = Button("↓", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        down.IsEnabled = index + 1 < items.Count;
+        down.Clicked += async (_, _) =>
+        {
+            (items[index + 1], items[index]) = (items[index], items[index + 1]);
+            await SavePromptItemsAsync(image, items);
+        };
+        var remove = Button("Remove", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
+        remove.Clicked += async (_, _) =>
+        {
+            items.RemoveAt(index);
+            await SavePromptItemsAsync(image, items);
+        };
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { expand, up, down, remove }
+        };
+        return Card(new VerticalStackLayout { Spacing = 5, Children = { summary, details, actions } });
+    }
+
+    private async Task SavePromptItemsAsync(AgentBatchImage image, IEnumerable<PromptListItem> items)
+    {
+        image.PromptsText = SerializePromptItems(items);
+        await _service.UpdateImageAsync(image);
+        await RefreshAsync();
+    }
+
+    private List<PromptListItem> ParsePromptItems(string text)
+    {
+        string normalized = (text ?? "").ReplaceLineEndings("\n");
+        var stored = PromptListTextParser.ParseIndexed(normalized,
+            new IndexedPromptFields("promptText", "promptTitle", "promptHook"));
+        return (stored.Count > 0 ? stored : _registration.ParsePromptList(normalized)).ToList();
+    }
+
+    private static string SerializePromptItems(IEnumerable<PromptListItem> items) =>
+        PromptListTextParser.Serialize(items);
+
     private async Task ApplyPromptsToAllAsync(string text)
     {
         if (_batch == null) return;
         var flagged = await _service.GetFlaggedHashesAsync(_username, _registration.ContextKey);
-        var lines = AgentBatchService.ParsePromptLines(text);
-        if (lines.Any(prompt => flagged.Contains(AgentBatchService.PromptHash(prompt))))
+        var items = ParsePromptItems(text).ToList();
+        if (items.Any(item => flagged.Contains(AgentBatchService.PromptHash(item.Prompt))))
         {
             bool include = await DisplayAlert(
                 "Moderation-prone prompts",
@@ -265,11 +370,11 @@ public class AgentBatchPage : ModeThemedPage
                 "Include flagged",
                 "Leave them out");
             if (!include)
-                lines = lines.Where(prompt => !flagged.Contains(AgentBatchService.PromptHash(prompt))).ToList();
+                items = items.Where(item => !flagged.Contains(AgentBatchService.PromptHash(item.Prompt))).ToList();
         }
         foreach (var image in await _service.GetImagesAsync(_batch.Id))
         {
-            image.PromptsText = string.Join("\n", lines);
+            image.PromptsText = SerializePromptItems(items);
             await _service.UpdateImageAsync(image);
         }
         await RefreshAsync();
@@ -304,7 +409,9 @@ public class AgentBatchPage : ModeThemedPage
         foreach (var editor in _imageEditors)
         {
             editor.Image.SafeName = (editor.Name.Text ?? "").ReplaceLineEndings(" ").Trim();
-            editor.Image.PromptsText = (editor.Prompts.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (editor.Prompts.IsVisible)
+                editor.Image.PromptsText = SerializePromptItems(ParsePromptItems(
+                    (editor.Prompts.Text ?? "").ReplaceLineEndings("\n")));
             await _service.UpdateImageAsync(editor.Image);
         }
         await _service.UpdateBatchAsync(_batch);
@@ -388,12 +495,14 @@ public class AgentBatchPage : ModeThemedPage
             InitialResponse = csvText,
             CopiedMessage = "",
             PasteTitle = "Import returned prompts.csv",
-            PasteInstructions = "Paste the CSV including file,row,prompt,status. Status must be done, moderated or failed.",
+            PasteInstructions = "Paste the CSV including file,row,title,prompt,status. Status must be done, moderated or failed.",
             Parse = text => ParseCsvResults(text, expected),
             ShowReview = true,
             ReviewTitle = "Review batch results",
             ReviewPrimaryText = row => $"{row.File} row {row.Row} · {row.Status}",
-            ReviewSecondaryText = row => row.Prompt,
+            ReviewSecondaryText = row => string.IsNullOrWhiteSpace(row.Title)
+                ? row.Prompt
+                : $"{row.Title}\n{row.Prompt}",
             ApplyButtonText = "Save statuses",
             ApplyAsync = async rows =>
             {
@@ -411,19 +520,19 @@ public class AgentBatchPage : ModeThemedPage
         var records = ParseCsv(text.ReplaceLineEndings("\n"));
         var rows = new List<CsvResultRow>();
         var errors = new List<string>();
-        int start = records.Count > 0 && records[0].Count >= 4 &&
+        int start = records.Count > 0 && records[0].Count >= 5 &&
                     string.Equals(records[0][0].Trim(), "file", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         for (int index = start; index < records.Count; index++)
         {
             var fields = records[index];
             if (fields.Count == 0 || fields.All(string.IsNullOrWhiteSpace)) continue;
-            if (fields.Count < 4 || !int.TryParse(fields[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int rowNumber))
+            if (fields.Count < 5 || !int.TryParse(fields[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int rowNumber))
             {
-                errors.Add($"CSV row {index + 1}: expected file,row,prompt,status.");
+                errors.Add($"CSV row {index + 1}: expected file,row,title,prompt,status.");
                 continue;
             }
-            string status = AgentBatchService.NormalizeStatus(fields[3]);
-            if (string.IsNullOrWhiteSpace(fields[3])) continue;
+            string status = AgentBatchService.NormalizeStatus(fields[4]);
+            if (string.IsNullOrWhiteSpace(fields[4])) continue;
             if (status.Length == 0)
             {
                 errors.Add($"CSV row {index + 1}: status must be done, moderated or failed.");
@@ -438,13 +547,13 @@ public class AgentBatchPage : ModeThemedPage
             }
             if (!string.Equals(
                     expected[key].Prompt.ReplaceLineEndings("\n").Trim(),
-                    fields[2].ReplaceLineEndings("\n").Trim(),
+                    fields[3].ReplaceLineEndings("\n").Trim(),
                     StringComparison.Ordinal))
             {
                 errors.Add($"CSV row {index + 1}: prompt text does not match {file} row {rowNumber}.");
                 continue;
             }
-            rows.Add(new CsvResultRow(file, rowNumber, fields[2].Trim(), status));
+            rows.Add(new CsvResultRow(file, rowNumber, fields[2].Trim(), fields[3].Trim(), status));
         }
         return new(rows, errors);
     }
@@ -494,6 +603,7 @@ public class AgentBatchPage : ModeThemedPage
         var stats = await _service.GetStatisticsAsync(_username, _registration.ContextKey);
         var displayRows = stats.Select(item => new List<string>
         {
+            item.Title,
             item.Prompt,
             item.Tried.ToString(CultureInfo.InvariantCulture),
             item.Done.ToString(CultureInfo.InvariantCulture),
@@ -503,12 +613,14 @@ public class AgentBatchPage : ModeThemedPage
             item.IsModerationProne ? "Yes" : "No"
         }).ToList();
         var grid = DataGridView.Create(
-                ["Prompt", "Tried", "Done", "Moderated", "Failed", "Rate", "Flagged"],
+                ["Title", "Prompt", "Tried", "Done", "Moderated", "Failed", "Rate", "Flagged"],
                 displayRows)
             .WithSorting()
+            .WithWrappedColumn("Title", 180)
             .WithWrappedColumn("Prompt", 280)
             .WithColumnWidths(65, 280)
             .WithPageSize(10)
+            .WithSortableTextColumn("Title", index => stats[index].Title)
             .WithSortableTextColumn("Prompt", index => stats[index].Prompt)
             .WithSortableNumberColumn("Tried", index => stats[index].Tried)
             .WithSortableNumberColumn("Done", index => stats[index].Done)
@@ -586,7 +698,7 @@ public class AgentBatchPage : ModeThemedPage
         foreach (var option in options)
         {
             var captured = option;
-            var select = Button($"{option.Name} ({option.Prompts.Count})", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
+            var select = Button($"{option.Name} ({option.Items.Count})", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
             select.Clicked += (_, _) => { popup?.Close(); completion.TrySetResult(captured); };
             list.Children.Add(select);
         }

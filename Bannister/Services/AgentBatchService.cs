@@ -7,7 +7,7 @@ namespace Bannister.Services;
 
 public sealed record AgentBatchInputFile(string FileName, Func<Task<Stream>> OpenReadAsync);
 public sealed record AgentBatchExport(string ZipPath, string Message, int ImageCount, int PromptCount, int TargetPerImage);
-public sealed record AgentPromptStatistics(string Prompt, string PromptHash, int Tried, int Done, int Moderated, int Failed, bool IsModerationProne)
+public sealed record AgentPromptStatistics(string Title, string Prompt, string PromptHash, int Tried, int Done, int Moderated, int Failed, bool IsModerationProne)
 {
     public double ModerationRate => Tried == 0 ? 0 : Moderated * 100d / Tried;
 }
@@ -15,7 +15,7 @@ public sealed record AgentPromptStatistics(string Prompt, string PromptHash, int
 public class AgentBatchService
 {
     public const string DefaultInstructionTemplate =
-        "For each image in the zip, in sheet order: generate {settings} using its prompts from prompts.csv top to bottom, skipping any that are moderated or fail, until {target} per image. Never include: {do-nots}. After each image, list what was generated and what was blocked. If you stop before finishing, end with RESUME AT <file> row <n> and continue from there when I say continue. At the end, return prompts.csv with the status column filled in (done / moderated / failed).";
+        "For each image in the zip, in prompts.csv file-and-row order: generate {settings} using that row's prompt, skipping any that are moderated or fail, until {target} per image. Refer to every item by its file and row. Never include: {do-nots}. After each image, list what was generated and what was blocked. If you stop before finishing, end with RESUME AT <file> row <n> and continue from there when I say continue. At the end, return prompts.csv with the status column filled in (done / moderated / failed).";
 
     private const string StorageFolder = "AgentBatches";
     private readonly DatabaseService _db;
@@ -221,10 +221,10 @@ public class AgentBatchService
         foreach (var row in existing) await conn.DeleteAsync(row);
         foreach (var image in images)
         {
-            var prompts = ParsePromptLines(image.PromptsText);
+            var prompts = ParsePromptItems(image.PromptsText);
             for (int index = 0; index < prompts.Count; index++)
             {
-                string hash = PromptHash(prompts[index]);
+                string hash = PromptHash(prompts[index].Prompt);
                 string key = $"{image.Id}:{index + 1}:{hash}";
                 await conn.InsertAsync(new AgentBatchPromptRow
                 {
@@ -232,7 +232,9 @@ public class AgentBatchService
                     BatchImageId = image.Id,
                     FileName = image.SafeName,
                     RowNumber = index + 1,
-                    Prompt = prompts[index],
+                    Title = prompts[index].Title,
+                    Hook = prompts[index].Hook,
+                    Prompt = prompts[index].Prompt,
                     PromptHash = hash,
                     Status = statusByKey.GetValueOrDefault(key, "")
                 });
@@ -316,6 +318,7 @@ public class AgentBatchService
             .Select(profile => profile.PromptHash).ToHashSet(StringComparer.Ordinal);
         return rows.GroupBy(row => row.PromptHash, StringComparer.Ordinal)
             .Select(group => new AgentPromptStatistics(
+                group.Select(row => row.Title).FirstOrDefault(title => !string.IsNullOrWhiteSpace(title)) ?? "",
                 group.First().Prompt,
                 group.Key,
                 group.Count(row => row.Status.Length > 0),
@@ -401,9 +404,11 @@ public class AgentBatchService
         await conn.UpdateAsync(batch);
     }
 
+    public static List<PromptListItem> ParsePromptItems(string text) =>
+        PromptListTextParser.ParseStored((text ?? "").ReplaceLineEndings("\n")).ToList();
+
     public static List<string> ParsePromptLines(string text) =>
-        (text ?? "").ReplaceLineEndings("\n").Split('\n')
-            .Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+        ParsePromptItems(text).Select(item => item.Prompt).ToList();
 
     public static string PromptHash(string prompt) => Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes((prompt ?? "").ReplaceLineEndings("\n").Trim())));
@@ -435,10 +440,11 @@ public class AgentBatchService
 
     private static string BuildCsv(IEnumerable<AgentBatchPromptRow> rows)
     {
-        var text = new StringBuilder("file,row,prompt,status\r\n");
+        var text = new StringBuilder("file,row,title,prompt,status\r\n");
         foreach (var row in rows)
             text.Append(Csv(row.FileName)).Append(',').Append(row.RowNumber).Append(',')
-                .Append(Csv(row.Prompt)).Append(',').Append(Csv("")).Append("\r\n");
+                .Append(Csv(row.Title)).Append(',').Append(Csv(row.Prompt)).Append(',')
+                .Append(Csv("")).Append("\r\n");
         return text.ToString();
     }
 

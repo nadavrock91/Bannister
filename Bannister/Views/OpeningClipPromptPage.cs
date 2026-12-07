@@ -960,7 +960,12 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         if (string.IsNullOrWhiteSpace(result)) return;
 
         string normalized = result.ReplaceLineEndings("\n").Trim();
-        var (titles, hooks, prompts) = ParseClipPrompts(normalized);
+        var parsed = PromptListTextParser.ParseIndexed(normalized,
+            new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook"));
+        var titles = parsed.Select((item, index) =>
+            string.IsNullOrWhiteSpace(item.Title) ? $"Hook {index + 1}" : item.Title).ToList();
+        var hooks = parsed.Select(item => item.Hook).ToList();
+        var prompts = parsed.Select(item => item.Prompt).ToList();
         if (prompts.Count == 0)
         {
             await DisplayAlert("Parse Failed",
@@ -1011,13 +1016,16 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             Title = "Batch prompt executions for agent",
             DefaultSettings = "10-second 9:16 480p clips",
             DefaultTargetPerImage = 10,
+            ParsePromptList = text => PromptListTextParser.Parse(
+                text.ReplaceLineEndings("\n"),
+                new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook")),
             GetPromptOptionsAsync = async () =>
             {
                 var generations = await _generationService.GetAllAsync(_auth.CurrentUsername);
                 return generations.Select(generation => new AgentBatchPromptOption(
                         generation.Name,
-                        OpeningClipPromptGenerationService.ReadPrompts(generation)))
-                    .Where(option => option.Prompts.Count > 0)
+                        OpeningClipPromptGenerationService.ReadPromptItems(generation)))
+                    .Where(option => option.Items.Count > 0)
                     .Cast<AgentBatchPromptOption>()
                     .ToList();
             },
@@ -1032,53 +1040,6 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             _batchService,
             _batchFiles,
             registration));
-    }
-
-    private static (List<string> Titles, List<string> Hooks,
-        List<string> Prompts) ParseClipPrompts(string response)
-    {
-        var titles = new List<string>();
-        var hooks = new List<string>();
-        var prompts = new List<string>();
-
-        for (int i = 1; i <= 30; i++)
-        {
-            // Parse title
-            titles.Add(ParseQuotedField(response,
-                $"clipTitle[{i}]") ?? $"Hook {i}");
-
-            // Parse hook summary
-            hooks.Add(ParseQuotedField(response,
-                $"clipHook[{i}]") ?? "");
-
-            // Parse prompt
-            var prompt = ParseQuotedField(response,
-                $"clipPrompts[{i}]");
-            if (prompt != null)
-                prompts.Add(prompt);
-        }
-        return (titles, hooks, prompts);
-    }
-
-    private static string? ParseQuotedField(
-        string response, string key)
-    {
-        var idx = response.IndexOf(key,
-            StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var eqIdx = response.IndexOf('=', idx);
-        if (eqIdx < 0) return null;
-        var rest = response[(eqIdx + 1)..].TrimStart();
-        if (!rest.StartsWith('"')) return null;
-        int end = 1;
-        while (end < rest.Length)
-        {
-            if (rest[end] == '"' && rest[end - 1] != '\\') break;
-            end++;
-        }
-        return end < rest.Length
-            ? rest[1..end].Replace("\\\"", "\"").Trim()
-            : null;
     }
 
     private void RenderParsedPrompts()

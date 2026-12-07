@@ -57,4 +57,21 @@ public class OpeningClipPromptGenerationService
         try { return JsonSerializer.Deserialize<List<string>>(generation.PromptsJson) ?? []; }
         catch { return []; }
     }
+
+    public static List<PromptListItem> ReadPromptItems(OpeningClipPromptGeneration generation)
+    {
+        static List<string> Read(string json)
+        {
+            try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; }
+            catch { return []; }
+        }
+
+        var prompts = Read(generation.PromptsJson);
+        var titles = Read(generation.TitlesJson);
+        var hooks = Read(generation.HooksJson);
+        return prompts.Select((prompt, index) => new PromptListItem(
+            prompt,
+            index < titles.Count ? titles[index] : "",
+            index < hooks.Count ? hooks[index] : "")).ToList();
+    }
 }

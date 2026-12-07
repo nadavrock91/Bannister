@@ -37,6 +37,8 @@ public class AgentBatchPromptRow
     [Indexed] public int BatchImageId { get; set; }
     public string FileName { get; set; } = "";
     public int RowNumber { get; set; }
+    public string Title { get; set; } = "";
+    public string Hook { get; set; } = "";
     public string Prompt { get; set; } = "";
     [Indexed] public string PromptHash { get; set; } = "";
     public string Status { get; set; } = "";
