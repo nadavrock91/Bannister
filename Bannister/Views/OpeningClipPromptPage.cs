@@ -11,7 +11,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     private ClipPromptTemplateService? _templateService;
     private OpeningClipImageSessionService? _imageSessionService;
     private OpeningClipPromptGenerationService? _generationService;
-    private AgentBatchService? _batchService;
+    private AgentBatchStoreSelector? _batchStores;
     private IAgentBatchFilePlatform? _batchFiles;
 
     private const string Area = "OpeningClipPrompts";
@@ -1003,11 +1003,11 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     {
         _generationService ??= Handler?.MauiContext?.Services
             .GetService<OpeningClipPromptGenerationService>();
-        _batchService ??= Handler?.MauiContext?.Services
-            .GetService<AgentBatchService>();
+        _batchStores ??= Handler?.MauiContext?.Services
+            .GetService<AgentBatchStoreSelector>();
         _batchFiles ??= Handler?.MauiContext?.Services
             .GetService<IAgentBatchFilePlatform>();
-        if (_generationService == null || _batchService == null || _batchFiles == null)
+        if (_generationService == null || _batchStores == null || _batchFiles == null)
         {
             await DisplayAlert("Batch unavailable", "Batch services are not available on this device.", "OK");
             return;
@@ -1051,7 +1051,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         };
         await Navigation.PushAsync(new AgentBatchPage(
             _auth.CurrentUsername,
-            _batchService,
+            _batchStores.Current,
             _batchFiles,
             registration));
     }

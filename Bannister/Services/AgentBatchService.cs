@@ -6,17 +6,23 @@ namespace Bannister.Services;
 
 public sealed record AgentBatchInputFile(string FileName, Func<Task<Stream>> OpenReadAsync);
 public sealed record AgentBatchExport(string ZipPath, string Message, int ImageCount, int PromptCount, int TargetPerImage);
-public class AgentBatchService
+public class AgentBatchService : IAgentBatchStore
 {
     public const string DefaultInstructionTemplate =
         "For each image in the zip, work down the prompts.csv sheet in file-and-row order and generate {settings} using each row's prompt. Skip prompts that are moderated or fail, and stop when you reach {target} successful generations per image. Refer to every item by its file and row. Never include: {do-nots}. After each image, report what was generated and what was blocked. If you stop before finishing, end with RESUME AT <file> row <n> and continue from there when I say continue.";
 
-    private const string StorageFolder = "AgentBatches";
+    internal const string StorageFolder = "AgentBatches";
     private readonly DatabaseService _db;
     private bool _initialized;
 
     public AgentBatchService(DatabaseService db) => _db = db;
     public bool IsReadOnly => _db.IsReadOnly;
+    public bool IsDeviceLocalStore => false;
+    public bool CanEdit(AgentBatch batch) => !_db.IsReadOnly;
+    public bool CanCopyToDevice(AgentBatch batch) => false;
+    public string GetImagePath(AgentBatchImage image) => ResolvePath(image.RelativePath);
+    public bool ImageFileExists(AgentBatchImage image) =>
+        image.RelativePath.Length > 0 && File.Exists(GetImagePath(image));
 
     private void EnsureWritable()
     {
@@ -123,6 +129,11 @@ public class AgentBatchService
         return copy;
     }
 
+    public Task<AgentBatch> CopyToDeviceAsync(AgentBatch source) =>
+        throw new NotSupportedException("The primary database store does not create device-local batches.");
+
+    public Task<List<AgentBatchImage>> GetImagesAsync(AgentBatch batch) => GetImagesAsync(batch.Id);
+
     public async Task<List<AgentBatchImage>> GetImagesAsync(int batchId)
     {
         await InitAsync();
@@ -204,6 +215,8 @@ public class AgentBatchService
         await RebuildRowsAsync(image.BatchId);
     }
 
+    public Task UpdateImageAsync(AgentBatch batch, AgentBatchImage image) => UpdateImageAsync(image);
+
     public async Task MoveImageAsync(AgentBatchImage image, int direction)
     {
         EnsureWritable();
@@ -217,6 +230,9 @@ public class AgentBatchService
         await conn.UpdateAsync(images[index]);
         await conn.UpdateAsync(images[otherIndex]);
     }
+
+    public Task MoveImageAsync(AgentBatch batch, AgentBatchImage image, int direction) =>
+        MoveImageAsync(image, direction);
 
     public async Task RemoveImageAsync(AgentBatchImage image)
     {
@@ -233,6 +249,8 @@ public class AgentBatchService
         foreach (var row in rows) await conn.DeleteAsync(row);
         await conn.DeleteAsync(image);
     }
+
+    public Task RemoveImageAsync(AgentBatch batch, AgentBatchImage image) => RemoveImageAsync(image);
 
     public async Task RebuildRowsAsync(int batchId)
     {
@@ -288,6 +306,8 @@ public class AgentBatchService
             .ToList();
     }
 
+    public Task<List<AgentBatchPromptRow>> GetRowsAsync(AgentBatch batch) => GetRowsAsync(batch.Id);
+
     public async Task<AgentBatchExport> ExportAsync(AgentBatch batch, IReadOnlyList<string> doNots)
     {
         EnsureWritable();
@@ -295,24 +315,7 @@ public class AgentBatchService
         await UpdateBatchAsync(batch);
         var images = await GetImagesAsync(batch.Id);
         var rows = await GetRowsAsync(batch.Id);
-        string folder = Path.Combine(FileSystem.AppDataDirectory, StorageFolder, batch.StorageKey);
-        Directory.CreateDirectory(folder);
-        string zipName = SafeFileName(batch.Name, ".zip");
-        string zipPath = Path.Combine(folder, zipName);
-        if (File.Exists(zipPath)) File.Delete(zipPath);
-        string message = FillInstruction(batch, doNots);
-        using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
-        {
-            foreach (var image in images)
-            {
-                string sourcePath = ResolvePath(image.RelativePath);
-                if (image.RelativePath.Length > 0 && File.Exists(sourcePath))
-                    archive.CreateEntryFromFile(sourcePath, image.SafeName, CompressionLevel.Optimal);
-            }
-            WriteTextEntry(archive, "prompts.csv", BuildCsv(rows));
-            WriteTextEntry(archive, "message.txt", message);
-        }
-        return new(zipPath, message, images.Count, rows.Count, batch.TargetPerImage);
+        return WriteExport(batch, images, rows, doNots);
     }
 
     private async Task<string> GetRememberedTemplateAsync(string username, string contextKey)
@@ -381,6 +384,32 @@ public class AgentBatchService
         Path.IsPathRooted(relativePath) ? relativePath :
         Path.Combine(FileSystem.AppDataDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar));
 
+    internal static AgentBatchExport WriteExport(
+        AgentBatch batch,
+        IReadOnlyList<AgentBatchImage> images,
+        IReadOnlyList<AgentBatchPromptRow> rows,
+        IReadOnlyList<string> doNots)
+    {
+        string folder = Path.Combine(FileSystem.AppDataDirectory, StorageFolder, batch.StorageKey);
+        Directory.CreateDirectory(folder);
+        string zipName = SafeFileName(batch.Name, ".zip");
+        string zipPath = Path.Combine(folder, zipName);
+        if (File.Exists(zipPath)) File.Delete(zipPath);
+        string message = FillInstruction(batch, doNots);
+        using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            foreach (var image in images)
+            {
+                string sourcePath = ResolvePath(image.RelativePath);
+                if (image.RelativePath.Length > 0 && File.Exists(sourcePath))
+                    archive.CreateEntryFromFile(sourcePath, image.SafeName, CompressionLevel.Optimal);
+            }
+            WriteTextEntry(archive, "prompts.csv", BuildCsv(rows));
+            WriteTextEntry(archive, "message.txt", message);
+        }
+        return new(zipPath, message, images.Count, rows.Count, batch.TargetPerImage);
+    }
+
     private static string FillInstruction(AgentBatch batch, IReadOnlyList<string> doNots)
     {
         var normalizedDoNots = doNots.Select(item => item.ReplaceLineEndings(" ").Trim())
@@ -413,7 +442,7 @@ public class AgentBatchService
         writer.Write(text);
     }
 
-    private static string UniqueSafeFileName(string original, HashSet<string> used)
+    internal static string UniqueSafeFileName(string original, HashSet<string> used)
     {
         string extension = Path.GetExtension(original).ToLowerInvariant();
         string candidate = SafeFileName(Path.GetFileNameWithoutExtension(original), extension);
@@ -423,7 +452,7 @@ public class AgentBatchService
         return candidate;
     }
 
-    private static string SafeFileName(string value, string extension)
+    internal static string SafeFileName(string value, string extension)
     {
         string ext = extension.StartsWith('.') ? extension.ToLowerInvariant() : Path.GetExtension(value).ToLowerInvariant();
         string stemSource = Path.GetFileNameWithoutExtension(value);

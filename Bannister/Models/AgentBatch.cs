@@ -15,6 +15,7 @@ public class AgentBatch
     public string Settings { get; set; } = "";
     public string InstructionTemplate { get; set; } = "";
     public bool IsArchived { get; set; }
+    [Ignore] public bool IsDeviceLocal { get; set; }
 }
 
 [Table("agent_batch_images")]
@@ -27,6 +28,7 @@ public class AgentBatchImage
     public string RelativePath { get; set; } = "";
     public int SortOrder { get; set; }
     public string PromptsText { get; set; } = "";
+    [Ignore] public bool IsDeviceLocal { get; set; }
 }
 
 [Table("agent_batch_prompt_rows")]

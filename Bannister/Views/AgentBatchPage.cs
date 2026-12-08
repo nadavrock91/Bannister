@@ -32,7 +32,7 @@ public sealed class AgentBatchRegistration
 public class AgentBatchPage : ModeThemedPage
 {
     private readonly string _username;
-    private readonly AgentBatchService _service;
+    private readonly IAgentBatchStore _store;
     private readonly IAgentBatchFilePlatform _files;
     private readonly AgentBatchRegistration _registration;
     private readonly ScrollView _scroll = new();
@@ -48,12 +48,12 @@ public class AgentBatchPage : ModeThemedPage
 
     public AgentBatchPage(
         string username,
-        AgentBatchService service,
+        IAgentBatchStore store,
         IAgentBatchFilePlatform files,
         AgentBatchRegistration registration)
     {
         _username = username;
-        _service = service;
+        _store = store;
         _files = files;
         _registration = registration;
         Title = registration.Title;
@@ -98,11 +98,15 @@ public class AgentBatchPage : ModeThemedPage
         _content.Children.Add(PageLabel(
             "Package images and prompt lists for one agent handoff.",
             12, FontAttributes.None, ThemeKey.PageText2));
+        if (_store.IsDeviceLocalStore)
+            _content.Children.Add(PageLabel(
+                "Saved on this device only.",
+                12, FontAttributes.Bold, ThemeKey.PageText2));
 
         var newBatch = Button("New batch", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
         newBatch.Clicked += async (_, _) =>
         {
-            _batch = await _service.CreateBatchAsync(
+            _batch = await _store.CreateBatchAsync(
                 _username,
                 _registration.ContextKey,
                 $"Agent batch {DateTime.Now:yyyy-MM-dd HH-mm}",
@@ -126,12 +130,25 @@ public class AgentBatchPage : ModeThemedPage
 
     private async Task<View> BuildBatchEditorAsync(AgentBatch batch)
     {
+        bool editable = _store.CanEdit(batch);
         var body = new VerticalStackLayout { Spacing = 10 };
         body.Children.Add(CardLabel($"{batch.Name} · {batch.CreatedAt.ToLocalTime():g}", 17, FontAttributes.Bold, ThemeKey.CardText1));
+        if (_store.IsDeviceLocalStore)
+            body.Children.Add(CardLabel(
+                batch.IsDeviceLocal ? "This device · editable" : "Main device · read-only",
+                11, FontAttributes.Bold, ThemeKey.CardText2));
+        if (!editable)
+            body.Children.Add(CardLabel(
+                "Copy this batch to this device to edit or export it.",
+                11, FontAttributes.Italic, ThemeKey.CardText3));
         _name = Input("Batch name", batch.Name);
         _settings = Input("Settings", batch.Settings);
         _target = Input("Target per image", batch.TargetPerImage.ToString(CultureInfo.InvariantCulture), Keyboard.Numeric);
         _template = Editor("Instruction template", batch.InstructionTemplate, 150);
+        _name.IsReadOnly = !editable;
+        _settings.IsReadOnly = !editable;
+        _target.IsReadOnly = !editable;
+        _template.IsReadOnly = !editable;
         body.Children.Add(CardLabel("Name", 11, FontAttributes.Bold, ThemeKey.CardText2));
         body.Children.Add(_name);
         body.Children.Add(CardLabel("Settings", 11, FontAttributes.Bold, ThemeKey.CardText2));
@@ -147,7 +164,19 @@ public class AgentBatchPage : ModeThemedPage
             if (!await SaveBatchFieldsAsync()) return;
             await DisplayAlert("Saved", "Batch settings saved.", "OK");
         };
+        save.IsVisible = editable;
         body.Children.Add(save);
+
+        if (_store.CanCopyToDevice(batch))
+        {
+            var copy = Button("Copy to this device", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+            copy.Clicked += async (_, _) =>
+            {
+                _batch = await _store.CopyToDeviceAsync(batch);
+                await RefreshAsync();
+            };
+            body.Children.Add(copy);
+        }
 
         var addActions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         var addImages = Button("Add images", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
@@ -159,27 +188,29 @@ public class AgentBatchPage : ModeThemedPage
             addFolder.Clicked += async (_, _) => await AddFilesAsync(await _files.PickImageFolderAsync());
             addActions.Children.Add(addFolder);
         }
+        addActions.IsVisible = editable;
         body.Children.Add(addActions);
 
-        var images = await _service.GetImagesAsync(batch.Id);
+        var images = await _store.GetImagesAsync(batch);
         if (images.Count == 0)
             body.Children.Add(CardLabel("No images yet. Originals are copied; they are never modified.", 12, FontAttributes.Italic, ThemeKey.CardText3));
         else
         {
             foreach (var image in images)
-                body.Children.Add(BuildImageEditor(image));
+                body.Children.Add(BuildImageEditor(batch, image, editable));
         }
 
         var export = Button("Export batch", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
         export.Clicked += async (_, _) => await ExportAsync();
+        export.IsVisible = editable;
         body.Children.Add(export);
         return Card(body);
     }
 
-    private View BuildImageEditor(AgentBatchImage image)
+    private View BuildImageEditor(AgentBatch batch, AgentBatchImage image, bool editable)
     {
-        string path = AgentBatchService.ResolvePath(image.RelativePath);
-        bool exists = image.RelativePath.Length > 0 && File.Exists(path);
+        string path = _store.GetImagePath(image);
+        bool exists = _store.ImageFileExists(image);
         var body = new VerticalStackLayout { Spacing = 7 };
         var top = new Grid
         {
@@ -197,6 +228,7 @@ public class AgentBatchPage : ModeThemedPage
             Aspect = Aspect.AspectFill
         }, 0, 0);
         var name = Input("safe-name.jpg", image.SafeName);
+        name.IsReadOnly = !editable;
         top.Add(new VerticalStackLayout
         {
             Spacing = 3,
@@ -209,11 +241,11 @@ public class AgentBatchPage : ModeThemedPage
         }, 1, 0);
         body.Children.Add(top);
 
-        _imageEditors.Add((image, name));
+        if (editable) _imageEditors.Add((image, name));
         var promptItems = AgentBatchService.ParsePromptItems(image.PromptsText);
         var promptList = new VerticalStackLayout { Spacing = 6 };
         for (int index = 0; index < promptItems.Count; index++)
-            promptList.Children.Add(BuildPromptItem(image, promptItems, index));
+            promptList.Children.Add(BuildPromptItem(batch, image, promptItems, index, editable));
         promptList.IsVisible = false;
         if (promptItems.Count > 0)
         {
@@ -286,7 +318,7 @@ public class AgentBatchPage : ModeThemedPage
                 ? promptItems.Concat(detected.Items).ToList()
                 : detected.Items.ToList();
             image.PromptsText = SerializePromptItems(replacement);
-            await _service.UpdateImageAsync(image);
+            await _store.UpdateImageAsync(batch, image);
             await RefreshAsync();
         }
 
@@ -310,12 +342,16 @@ public class AgentBatchPage : ModeThemedPage
         async Task SaveImageAsync()
         {
             image.SafeName = (name.Text ?? "").ReplaceLineEndings(" ").Trim();
-            await _service.UpdateImageAsync(image);
+            await _store.UpdateImageAsync(batch, image);
         }
         name.TextChanged += (_, args) =>
             image.SafeName = (args.NewTextValue ?? "").ReplaceLineEndings(" ").Trim();
 
-        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        var actions = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            IsVisible = editable
+        };
         var generated = Button("Use generated prompts", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
         generated.Clicked += async (_, _) =>
         {
@@ -337,14 +373,14 @@ public class AgentBatchPage : ModeThemedPage
             await ApplyPromptsToAllAsync(image.PromptsText);
         };
         var up = Button("↑", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
-        up.Clicked += async (_, _) => { await SaveImageAsync(); await _service.MoveImageAsync(image, -1); await RefreshAsync(); };
+        up.Clicked += async (_, _) => { await SaveImageAsync(); await _store.MoveImageAsync(batch, image, -1); await RefreshAsync(); };
         var down = Button("↓", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
-        down.Clicked += async (_, _) => { await SaveImageAsync(); await _service.MoveImageAsync(image, 1); await RefreshAsync(); };
+        down.Clicked += async (_, _) => { await SaveImageAsync(); await _store.MoveImageAsync(batch, image, 1); await RefreshAsync(); };
         var remove = Button("Remove", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
         remove.Clicked += async (_, _) =>
         {
             if (!await DisplayAlert("Remove image", $"Remove {image.SafeName} from this batch?", "Remove", "Cancel")) return;
-            await _service.RemoveImageAsync(image);
+            await _store.RemoveImageAsync(batch, image);
             await RefreshAsync();
         };
         actions.Children.Add(generated);
@@ -358,7 +394,12 @@ public class AgentBatchPage : ModeThemedPage
         return Card(body);
     }
 
-    private View BuildPromptItem(AgentBatchImage image, List<PromptListItem> items, int index)
+    private View BuildPromptItem(
+        AgentBatch batch,
+        AgentBatchImage image,
+        List<PromptListItem> items,
+        int index,
+        bool editable)
     {
         var item = items[index];
         string firstLine = item.Prompt.ReplaceLineEndings("\n").Split('\n')[0].Trim();
@@ -390,33 +431,39 @@ public class AgentBatchPage : ModeThemedPage
         up.Clicked += async (_, _) =>
         {
             (items[index - 1], items[index]) = (items[index], items[index - 1]);
-            await SavePromptItemsAsync(image, items);
+            await SavePromptItemsAsync(batch, image, items);
         };
         var down = Button("↓", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         down.IsEnabled = index + 1 < items.Count;
         down.Clicked += async (_, _) =>
         {
             (items[index + 1], items[index]) = (items[index], items[index + 1]);
-            await SavePromptItemsAsync(image, items);
+            await SavePromptItemsAsync(batch, image, items);
         };
         var remove = Button("Remove", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
         remove.Clicked += async (_, _) =>
         {
             items.RemoveAt(index);
-            await SavePromptItemsAsync(image, items);
+            await SavePromptItemsAsync(batch, image, items);
         };
-        var actions = new FlexLayout
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        actions.Children.Add(expand);
+        if (editable)
         {
-            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { expand, up, down, remove }
-        };
+            actions.Children.Add(up);
+            actions.Children.Add(down);
+            actions.Children.Add(remove);
+        }
         return Card(new VerticalStackLayout { Spacing = 5, Children = { summary, details, actions } });
     }
 
-    private async Task SavePromptItemsAsync(AgentBatchImage image, IEnumerable<PromptListItem> items)
+    private async Task SavePromptItemsAsync(
+        AgentBatch batch,
+        AgentBatchImage image,
+        IEnumerable<PromptListItem> items)
     {
         image.PromptsText = SerializePromptItems(items);
-        await _service.UpdateImageAsync(image);
+        await _store.UpdateImageAsync(batch, image);
         await RefreshAsync();
     }
 
@@ -428,10 +475,10 @@ public class AgentBatchPage : ModeThemedPage
         if (_batch == null) return;
         var items = AgentBatchService.ParsePromptItems(
             (text ?? "").ReplaceLineEndings("\n"));
-        foreach (var image in await _service.GetImagesAsync(_batch.Id))
+        foreach (var image in await _store.GetImagesAsync(_batch))
         {
             image.PromptsText = SerializePromptItems(items);
-            await _service.UpdateImageAsync(image);
+            await _store.UpdateImageAsync(_batch, image);
         }
         await RefreshAsync();
     }
@@ -439,14 +486,15 @@ public class AgentBatchPage : ModeThemedPage
     private async Task AddFilesAsync(IReadOnlyList<AgentBatchInputFile> files)
     {
         if (_batch == null || files.Count == 0) return;
-        await SaveBatchFieldsAsync();
-        await _service.AddFilesAsync(_batch, files);
+        if (!await SaveBatchFieldsAsync()) return;
+        await _store.AddFilesAsync(_batch, files);
         await RefreshAsync();
     }
 
     private async Task<bool> SaveBatchFieldsAsync()
     {
         if (_batch == null || _name == null || _settings == null || _target == null || _template == null) return false;
+        if (!_store.CanEdit(_batch)) return false;
         string targetText = (_target.Text ?? "").ReplaceLineEndings("\n").Trim();
         if (!int.TryParse(targetText, NumberStyles.None, CultureInfo.InvariantCulture, out int target) || target <= 0)
         {
@@ -465,23 +513,22 @@ public class AgentBatchPage : ModeThemedPage
         foreach (var editor in _imageEditors)
         {
             editor.Image.SafeName = (editor.Name.Text ?? "").ReplaceLineEndings(" ").Trim();
-            await _service.UpdateImageAsync(editor.Image);
+            await _store.UpdateImageAsync(_batch, editor.Image);
         }
-        await _service.UpdateBatchAsync(_batch);
+        await _store.UpdateBatchAsync(_batch);
         return true;
     }
 
     private async Task ExportAsync()
     {
         if (_batch == null || !await SaveBatchFieldsAsync()) return;
-        var images = await _service.GetImagesAsync(_batch.Id);
+        var images = await _store.GetImagesAsync(_batch);
         if (images.Count == 0)
         {
             await DisplayAlert("Images required", "Add at least one image before exporting.", "OK");
             return;
         }
-        var missing = images.Where(image => image.RelativePath.Length == 0 ||
-            !File.Exists(AgentBatchService.ResolvePath(image.RelativePath))).ToList();
+        var missing = images.Where(image => !_store.ImageFileExists(image)).ToList();
         if (missing.Count > 0)
         {
             await DisplayAlert(
@@ -491,7 +538,7 @@ public class AgentBatchPage : ModeThemedPage
             return;
         }
         var doNots = await _registration.GetDoNotsAsync();
-        var exported = await _service.ExportAsync(_batch, doNots);
+        var exported = await _store.ExportAsync(_batch, doNots);
         await ShowExportActionsAsync(exported);
     }
 
@@ -540,7 +587,7 @@ public class AgentBatchPage : ModeThemedPage
     {
         var body = new VerticalStackLayout { Spacing = 8 };
         body.Children.Add(CardLabel("Batch history", 16, FontAttributes.Bold, ThemeKey.CardText1));
-        var batches = await _service.GetBatchesAsync(_username, _registration.ContextKey);
+        var batches = await _store.GetBatchesAsync(_username, _registration.ContextKey);
         foreach (var batch in batches)
         {
             var details = new VerticalStackLayout
@@ -552,17 +599,38 @@ public class AgentBatchPage : ModeThemedPage
                     CardLabel(batch.CreatedAt.ToLocalTime().ToString("g"), 10, FontAttributes.None, ThemeKey.CardText3)
                 }
             };
+            if (_store.IsDeviceLocalStore)
+                details.Children.Add(CardLabel(
+                    batch.IsDeviceLocal ? "This device · editable" : "Main device · read-only",
+                    10, FontAttributes.Bold, ThemeKey.CardText2));
             var open = Button("Open", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
             open.Clicked += async (_, _) => { _batch = batch; await RefreshAsync(); };
-            var duplicate = Button("Duplicate", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
-            duplicate.Clicked += async (_, _) => { _batch = await _service.DuplicateAsync(batch); await RefreshAsync(); };
-            var archive = Button("Archive", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
-            archive.Clicked += async (_, _) => { await _service.ArchiveAsync(batch); if (_batch?.Id == batch.Id) _batch = null; await RefreshAsync(); };
-            var actions = new FlexLayout
+            var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+            actions.Children.Add(open);
+            if (_store.CanEdit(batch))
             {
-                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-                Children = { open, duplicate, archive }
-            };
+                var duplicate = Button("Duplicate", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+                duplicate.Clicked += async (_, _) => { _batch = await _store.DuplicateAsync(batch); await RefreshAsync(); };
+                var archive = Button("Archive", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
+                archive.Clicked += async (_, _) =>
+                {
+                    await _store.ArchiveAsync(batch);
+                    if (_batch != null && SameBatch(_batch, batch)) _batch = null;
+                    await RefreshAsync();
+                };
+                actions.Children.Add(duplicate);
+                actions.Children.Add(archive);
+            }
+            if (_store.CanCopyToDevice(batch))
+            {
+                var copy = Button("Copy to this device", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+                copy.Clicked += async (_, _) =>
+                {
+                    _batch = await _store.CopyToDeviceAsync(batch);
+                    await RefreshAsync();
+                };
+                actions.Children.Add(copy);
+            }
             body.Children.Add(Card(new VerticalStackLayout
             {
                 Spacing = 5,
@@ -573,6 +641,10 @@ public class AgentBatchPage : ModeThemedPage
             body.Children.Add(CardLabel("No batches yet.", 12, FontAttributes.Italic, ThemeKey.CardText3));
         return Card(body);
     }
+
+    private static bool SameBatch(AgentBatch left, AgentBatch right) =>
+        left.IsDeviceLocal == right.IsDeviceLocal &&
+        string.Equals(left.StorageKey, right.StorageKey, StringComparison.Ordinal);
 
     private async Task<AgentBatchPromptOption?> ChoosePromptOptionAsync()
     {
