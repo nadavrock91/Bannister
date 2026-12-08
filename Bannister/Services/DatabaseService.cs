@@ -506,6 +506,16 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<AgentBatchImage>();
             await _db!.CreateTableAsync<AgentBatchPromptRow>();
             await _db!.CreateTableAsync<AgentBatchPreference>();
+            await _db!.CreateTableAsync<PromptComparisonGroup>();
+            await _db!.CreateTableAsync<PromptComparisonTarget>();
+            await _db!.CreateTableAsync<PromptComparisonTemplate>();
+            await _db!.CreateTableAsync<PromptComparisonBatch>();
+            await _db!.CreateTableAsync<PromptComparisonTrial>();
+            await _db!.CreateTableAsync<SequenceTaskGroup>();
+            await _db!.CreateTableAsync<SequenceTaskItem>();
+            await _db!.CreateTableAsync<SequenceTaskException>();
+            await _db!.CreateTableAsync<SequenceTaskCandidate>();
+            await _db!.CreateTableAsync<SequenceDataPoint>();
             await _db!.CreateTableAsync<Companion>();
             await _db!.CreateTableAsync<CompanionLevelImage>();
             await _db!.CreateTableAsync<CompanionDataPoint>();
@@ -598,6 +608,40 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE rclone_presets ADD COLUMN BwLimitDown TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE rclone_queue ADD COLUMN Visibility INTEGER NOT NULL DEFAULT 2"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE sequence_task_groups ADD COLUMN TaskCap INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN IsPendingTemplate INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN PendingTemplateAt TEXT"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE sequence_task_items ADD COLUMN PendingTemplatePrompt TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE prompt_comparison_groups ADD COLUMN CriteriaJson TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE prompt_comparison_groups ADD COLUMN BatchFieldsJson TEXT NOT NULL DEFAULT ''"); } catch { }
+            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_seq_candidate_group_task ON sequence_task_candidates (GroupId, TaskItemId)");
+            await _db!.ExecuteAsync("UPDATE sequence_task_groups SET TaskCap = 0 WHERE TaskCap IS NULL");
+            await _db!.ExecuteAsync("UPDATE sequence_task_items SET IsPendingTest = 0 WHERE IsPendingTest IS NULL");
+            await _db!.ExecuteAsync("UPDATE sequence_task_items SET IsPendingTemplate = 0 WHERE IsPendingTemplate IS NULL");
+            await _db!.ExecuteAsync("UPDATE sequence_task_items SET PendingTemplatePrompt = '' WHERE PendingTemplatePrompt IS NULL");
+            await _db!.ExecuteAsync("UPDATE sequence_data_points SET SortOrder = 0 WHERE SortOrder IS NULL");
+            await _db!.ExecuteAsync("UPDATE sequence_data_points SET IsArchived = 0 WHERE IsArchived IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batches SET TargetPerImage = 10 WHERE TargetPerImage IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batches SET IsArchived = 0 WHERE IsArchived IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batches SET StorageKey = '' WHERE StorageKey IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batches SET Name = '' WHERE Name IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batches SET Settings = '' WHERE Settings IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batches SET InstructionTemplate = '' WHERE InstructionTemplate IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET SortOrder = 0 WHERE SortOrder IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET SafeName = '' WHERE SafeName IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET OriginalFileName = '' WHERE OriginalFileName IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET RelativePath = '' WHERE RelativePath IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET PromptsText = '' WHERE PromptsText IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_prompt_rows SET RowNumber = 0 WHERE RowNumber IS NULL");
+            await _db!.ExecuteAsync("UPDATE opening_clip_prompt_generations SET Name = '' WHERE Name IS NULL");
+            await _db!.ExecuteAsync("UPDATE opening_clip_prompt_generations SET TitlesJson = '[]' WHERE TitlesJson IS NULL");
+            await _db!.ExecuteAsync("UPDATE opening_clip_prompt_generations SET HooksJson = '[]' WHERE HooksJson IS NULL");
+            await _db!.ExecuteAsync("UPDATE opening_clip_prompt_generations SET PromptsJson = '[]' WHERE PromptsJson IS NULL");
+            await _db!.ExecuteAsync("UPDATE prompt_comparison_groups SET MinimumTrials = 2 WHERE MinimumTrials IS NULL");
+            await _db!.ExecuteAsync("UPDATE prompt_comparison_groups SET Archived = 0 WHERE Archived IS NULL");
+            await _db!.ExecuteAsync("UPDATE prompt_comparison_groups SET CriteriaJson = '' WHERE CriteriaJson IS NULL");
+            await _db!.ExecuteAsync("UPDATE prompt_comparison_groups SET BatchFieldsJson = '' WHERE BatchFieldsJson IS NULL");
+            await _db!.ExecuteAsync("UPDATE prompt_comparison_targets SET Archived = 0 WHERE Archived IS NULL");
+            await _db!.ExecuteAsync("UPDATE prompt_comparison_templates SET Archived = 0 WHERE Archived IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE backup_files ADD COLUMN Path TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE backup_files ADD COLUMN Visibility INTEGER NOT NULL DEFAULT 2"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE backup_file_items ADD COLUMN ParentItemId INTEGER NULL"); } catch { }
@@ -799,6 +843,10 @@ namespace Bannister.Services
             if (File.Exists(DatabasePath))
                 File.Delete(DatabasePath);
             File.Move(tempPath, DatabasePath);
+
+            // Reopen the replaced snapshot before any service or after-replace callback
+            // can query it. Secondary mode reopens it read-only and does not alter its schema.
+            await ReinitializeAsync();
 
             if (afterReplace != null)
                 await afterReplace();

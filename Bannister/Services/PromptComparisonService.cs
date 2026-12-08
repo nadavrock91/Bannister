@@ -13,6 +13,27 @@ public class PromptComparisonService
     public PromptComparisonService(DatabaseService db) => _db = db;
     public bool IsReadOnly => _db.IsReadOnly;
 
+    private void EnsureWritable()
+    {
+        if (!_db.IsReadOnly) return;
+        ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+        throw new ReadOnlyDatabaseException("Prompt comparisons are read-only on secondary devices.");
+    }
+
+    private async Task<List<T>> ReadRowsAsync<T>(Func<Task<List<T>>> query)
+    {
+        try
+        {
+            return await query();
+        }
+        catch (SQLite.SQLiteException ex) when (
+            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
+    }
+
     public async Task InitializeAsync()
     {
         if (_initialized) return;
@@ -136,7 +157,7 @@ public class PromptComparisonService
         IReadOnlyDictionary<string, string> criterionRenames,
         IReadOnlyDictionary<string, string> batchFieldRenames)
     {
-        if (_db.IsReadOnly) return;
+        EnsureWritable();
         await InitializeAsync();
         group.CriteriaJson = JsonSerializer.Serialize(criteria, JsonOptions);
         group.BatchFieldsJson = JsonSerializer.Serialize(batchFields, JsonOptions);
@@ -198,7 +219,8 @@ public class PromptComparisonService
     {
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
-        var rows = await conn.Table<PromptComparisonGroup>().Where(item => item.Username == username).ToListAsync();
+        var rows = await ReadRowsAsync(() => conn.Table<PromptComparisonGroup>()
+            .Where(item => item.Username == username).ToListAsync());
         return rows.Where(item => includeArchived || !item.Archived).OrderBy(item => item.Name).ToList();
     }
 
@@ -208,7 +230,7 @@ public class PromptComparisonService
 
     private async Task SaveAsync<T>(T item) where T : new()
     {
-        if (_db.IsReadOnly) return;
+        EnsureWritable();
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
         var id = (int)(typeof(T).GetProperty("Id")?.GetValue(item) ?? 0);
@@ -220,8 +242,8 @@ public class PromptComparisonService
     {
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
-        var rows = await conn.Table<PromptComparisonTarget>()
-            .Where(item => item.Username == username && item.GroupId == groupId).ToListAsync();
+        var rows = await ReadRowsAsync(() => conn.Table<PromptComparisonTarget>()
+            .Where(item => item.Username == username && item.GroupId == groupId).ToListAsync());
         return rows.Where(item => includeArchived || !item.Archived)
             .OrderBy(item => item.ModelName).ThenBy(item => item.Version).ToList();
     }
@@ -230,8 +252,8 @@ public class PromptComparisonService
     {
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
-        var rows = await conn.Table<PromptComparisonTemplate>()
-            .Where(item => item.Username == username && item.GroupId == groupId).ToListAsync();
+        var rows = await ReadRowsAsync(() => conn.Table<PromptComparisonTemplate>()
+            .Where(item => item.Username == username && item.GroupId == groupId).ToListAsync());
         return rows.Where(item => includeArchived || !item.Archived)
             .OrderBy(item => item.Name).ToList();
     }
@@ -240,26 +262,26 @@ public class PromptComparisonService
     {
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<PromptComparisonBatch>()
+        return await ReadRowsAsync(() => conn.Table<PromptComparisonBatch>()
             .Where(item => item.Username == username && item.GroupId == groupId)
-            .OrderByDescending(item => item.BatchDate).ToListAsync();
+            .OrderByDescending(item => item.BatchDate).ToListAsync());
     }
 
     public async Task<List<PromptComparisonTrial>> GetTrialsAsync(string username, int groupId)
     {
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<PromptComparisonTrial>()
-            .Where(item => item.Username == username && item.GroupId == groupId).ToListAsync();
+        return await ReadRowsAsync(() => conn.Table<PromptComparisonTrial>()
+            .Where(item => item.Username == username && item.GroupId == groupId).ToListAsync());
     }
 
     public async Task<List<PromptComparisonTrial>> GetTrialsForBatchAsync(string username, int batchId)
     {
         await InitializeAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<PromptComparisonTrial>()
+        return await ReadRowsAsync(() => conn.Table<PromptComparisonTrial>()
             .Where(item => item.Username == username && item.BatchId == batchId)
-            .OrderBy(item => item.Id).ToListAsync();
+            .OrderBy(item => item.Id).ToListAsync());
     }
 
     public async Task<(PromptComparisonBatch Batch, List<PromptComparisonTrial> Trials)> CreateBatchAsync(
@@ -270,6 +292,7 @@ public class PromptComparisonService
         IReadOnlyDictionary<string, string> placeholderValues,
         IReadOnlyDictionary<string, string> batchValues)
     {
+        EnsureWritable();
         await InitializeAsync();
         var batch = new PromptComparisonBatch
         {
@@ -307,6 +330,7 @@ public class PromptComparisonService
         IReadOnlyDictionary<string, double> scores,
         string notes)
     {
+        EnsureWritable();
         trial.ScoresJson = JsonSerializer.Serialize(scores, JsonOptions);
         trial.Notes = notes.ReplaceLineEndings("\n").Trim();
         var conn = await _db.GetConnectionAsync();

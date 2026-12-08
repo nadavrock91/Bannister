@@ -25,6 +25,11 @@ public class OpeningClipPromptGenerationService
         IReadOnlyList<string> hooks,
         IReadOnlyList<string> prompts)
     {
+        if (_db.IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return;
+        }
         await InitAsync();
         var generation = new OpeningClipPromptGeneration
         {
@@ -46,10 +51,19 @@ public class OpeningClipPromptGenerationService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<OpeningClipPromptGeneration>()
-            .Where(item => item.Username == username)
-            .OrderByDescending(item => item.CreatedAt)
-            .ToListAsync();
+        try
+        {
+            return await conn.Table<OpeningClipPromptGeneration>()
+                .Where(item => item.Username == username)
+                .OrderByDescending(item => item.CreatedAt)
+                .ToListAsync();
+        }
+        catch (SQLite.SQLiteException ex) when (
+            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
     }
 
     public static List<string> ReadPrompts(OpeningClipPromptGeneration generation)

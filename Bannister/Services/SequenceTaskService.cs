@@ -316,16 +316,31 @@ public class SequenceTaskService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        var points = await conn.Table<SequenceDataPoint>()
-            .Where(point => point.GroupId == groupId)
-            .OrderBy(point => point.SortOrder)
-            .ThenBy(point => point.Id)
-            .ToListAsync();
+        List<SequenceDataPoint> points;
+        try
+        {
+            points = await conn.Table<SequenceDataPoint>()
+                .Where(point => point.GroupId == groupId)
+                .OrderBy(point => point.SortOrder)
+                .ThenBy(point => point.Id)
+                .ToListAsync();
+        }
+        catch (SQLite.SQLiteException ex) when (
+            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
         return includeArchived ? points : points.Where(point => !point.IsArchived).ToList();
     }
 
     public async Task SaveDataPointAsync(SequenceDataPoint point)
     {
+        if (_db.IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return;
+        }
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         point.UpdatedAt = DateTime.UtcNow;
@@ -344,6 +359,11 @@ public class SequenceTaskService
 
     public async Task SetDataPointArchivedAsync(int id, bool archived)
     {
+        if (_db.IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return;
+        }
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var point = await conn.FindAsync<SequenceDataPoint>(id);
@@ -355,6 +375,11 @@ public class SequenceTaskService
 
     public async Task MoveDataPointAsync(int groupId, int id, int direction)
     {
+        if (_db.IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return;
+        }
         var active = await GetDataPointsAsync(groupId);
         int index = active.FindIndex(point => point.Id == id);
         int otherIndex = index + direction;
@@ -370,6 +395,11 @@ public class SequenceTaskService
 
     public async Task ApplyDataPointOrderAsync(int groupId, IReadOnlyList<int> orderedIds)
     {
+        if (_db.IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return;
+        }
         var points = await GetDataPointsAsync(groupId, includeArchived: true);
         var byId = points.ToDictionary(point => point.Id);
         int order = 0;

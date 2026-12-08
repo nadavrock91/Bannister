@@ -16,6 +16,14 @@ public class AgentBatchService
     private bool _initialized;
 
     public AgentBatchService(DatabaseService db) => _db = db;
+    public bool IsReadOnly => _db.IsReadOnly;
+
+    private void EnsureWritable()
+    {
+        if (!_db.IsReadOnly) return;
+        ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+        throw new ReadOnlyDatabaseException("Agent batches are read-only on secondary devices.");
+    }
 
     private async Task InitAsync()
     {
@@ -35,15 +43,25 @@ public class AgentBatchService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<AgentBatch>()
-            .Where(batch => batch.Username == username && batch.ContextKey == contextKey && batch.IsArchived == archived)
-            .OrderByDescending(batch => batch.CreatedAt)
-            .ToListAsync();
+        try
+        {
+            return await conn.Table<AgentBatch>()
+                .Where(batch => batch.Username == username && batch.ContextKey == contextKey && batch.IsArchived == archived)
+                .OrderByDescending(batch => batch.CreatedAt)
+                .ToListAsync();
+        }
+        catch (SQLite.SQLiteException ex) when (
+            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
     }
 
     public async Task<AgentBatch> CreateBatchAsync(
         string username, string contextKey, string name, string settings, int target)
     {
+        EnsureWritable();
         await InitAsync();
         var batch = new AgentBatch
         {
@@ -63,6 +81,7 @@ public class AgentBatchService
 
     public async Task UpdateBatchAsync(AgentBatch batch)
     {
+        EnsureWritable();
         await InitAsync();
         batch.Name = batch.Name.Trim();
         batch.Settings = batch.Settings.Trim();
@@ -81,6 +100,7 @@ public class AgentBatchService
 
     public async Task<AgentBatch> DuplicateAsync(AgentBatch source)
     {
+        EnsureWritable();
         var copy = await CreateBatchAsync(source.Username, source.ContextKey,
             source.Name + " copy", source.Settings, source.TargetPerImage);
         copy.InstructionTemplate = source.InstructionTemplate;
@@ -107,15 +127,25 @@ public class AgentBatchService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<AgentBatchImage>()
-            .Where(image => image.BatchId == batchId)
-            .OrderBy(image => image.SortOrder)
-            .ThenBy(image => image.Id)
-            .ToListAsync();
+        try
+        {
+            return await conn.Table<AgentBatchImage>()
+                .Where(image => image.BatchId == batchId)
+                .OrderBy(image => image.SortOrder)
+                .ThenBy(image => image.Id)
+                .ToListAsync();
+        }
+        catch (SQLite.SQLiteException ex) when (
+            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
     }
 
     public async Task AddFilesAsync(AgentBatch batch, IReadOnlyList<AgentBatchInputFile> files)
     {
+        EnsureWritable();
         await EnsureStorageKeyAsync(batch);
         var images = await GetImagesAsync(batch.Id);
         var used = images.Select(image => image.SafeName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -159,6 +189,7 @@ public class AgentBatchService
 
     public async Task UpdateImageAsync(AgentBatchImage image)
     {
+        EnsureWritable();
         string extension = Path.GetExtension(image.SafeName);
         if (extension.Length == 0) extension = Path.GetExtension(image.OriginalFileName);
         string requested = SafeFileName(image.SafeName, extension);
@@ -175,6 +206,7 @@ public class AgentBatchService
 
     public async Task MoveImageAsync(AgentBatchImage image, int direction)
     {
+        EnsureWritable();
         var images = await GetImagesAsync(image.BatchId);
         int index = images.FindIndex(candidate => candidate.Id == image.Id);
         int otherIndex = index + direction;
@@ -188,6 +220,7 @@ public class AgentBatchService
 
     public async Task RemoveImageAsync(AgentBatchImage image)
     {
+        EnsureWritable();
         string path = ResolvePath(image.RelativePath);
         string root = Path.GetFullPath(Path.Combine(FileSystem.AppDataDirectory, StorageFolder));
         string fullPath = Path.GetFullPath(path);
@@ -203,6 +236,7 @@ public class AgentBatchService
 
     public async Task RebuildRowsAsync(int batchId)
     {
+        EnsureWritable();
         var images = await GetImagesAsync(batchId);
         var conn = await _db.GetConnectionAsync();
         var existing = await conn.Table<AgentBatchPromptRow>()
@@ -230,14 +264,25 @@ public class AgentBatchService
 
     public async Task<List<AgentBatchPromptRow>> GetRowsAsync(int batchId)
     {
-        await RebuildRowsAsync(batchId);
+        if (!_db.IsReadOnly)
+            await RebuildRowsAsync(batchId);
         var images = await GetImagesAsync(batchId);
         var imageOrder = images.Select((image, index) => (image.Id, index))
             .ToDictionary(item => item.Id, item => item.index);
         var conn = await _db.GetConnectionAsync();
-        var rows = await conn.Table<AgentBatchPromptRow>()
-            .Where(row => row.BatchId == batchId)
-            .ToListAsync();
+        List<AgentBatchPromptRow> rows;
+        try
+        {
+            rows = await conn.Table<AgentBatchPromptRow>()
+                .Where(row => row.BatchId == batchId)
+                .ToListAsync();
+        }
+        catch (SQLite.SQLiteException ex) when (
+            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
         return rows.OrderBy(row => imageOrder.GetValueOrDefault(row.BatchImageId, int.MaxValue))
             .ThenBy(row => row.RowNumber)
             .ToList();
@@ -245,6 +290,7 @@ public class AgentBatchService
 
     public async Task<AgentBatchExport> ExportAsync(AgentBatch batch, IReadOnlyList<string> doNots)
     {
+        EnsureWritable();
         await EnsureStorageKeyAsync(batch);
         await UpdateBatchAsync(batch);
         var images = await GetImagesAsync(batch.Id);

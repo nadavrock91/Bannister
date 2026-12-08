@@ -10,7 +10,16 @@ public static class ReadOnlyModeNotifier
     private static readonly object LockObj = new();
     private static DateTime _lastShownUtc = DateTime.MinValue;
 
-    public static void ShowBlockedWriteMessage()
+    public static void ShowBlockedWriteMessage() => ShowMessage(
+        "Read-Only Mode",
+        "This device is in secondary read-only mode and cannot make changes. " +
+        "Make edits on the master device, then sync this device again.");
+
+    public static void ShowFreshSyncRequiredMessage() => ShowMessage(
+        "Fresh Sync Required",
+        "This feature needs a fresh sync from your main device.");
+
+    private static void ShowMessage(string title, string message)
     {
         lock (LockObj)
         {
@@ -30,11 +39,7 @@ public static class ReadOnlyModeNotifier
                     var page = Application.Current?.MainPage;
                     if (page == null) return;
 
-                    await page.DisplayAlert(
-                        "Read-Only Mode",
-                        "This device is in secondary read-only mode and cannot make changes. " +
-                        "Make edits on the master device, then sync this device again.",
-                        "OK");
+                    await page.DisplayAlert(title, message, "OK");
                 }
                 catch
                 {
