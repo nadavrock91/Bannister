@@ -19,8 +19,42 @@ public sealed record PromptListParseResult(
     IReadOnlyList<PromptListItem> Items,
     PromptListTextFormat Format);
 
+public sealed record PromptListFormatExample(
+    PromptListTextFormat Format,
+    string Name,
+    string Text);
+
 public static partial class PromptListTextParser
 {
+    public static IReadOnlyList<PromptListFormatExample> GetFormatExamples(
+        IndexedPromptFields indexedFields)
+    {
+        var clipItems = new[]
+        {
+            new PromptListItem("A lantern swings toward the camera.", "Lantern reveal", "What is moving in the dark?"),
+            new PromptListItem("Rain freezes in mid-air around the subject.", "Frozen rain", "The storm suddenly stops.")
+        };
+        return
+        [
+            new(
+                PromptListTextFormat.IndexedAssignments,
+                "Clip format",
+                Serialize(clipItems, indexedFields)),
+            new(
+                PromptListTextFormat.NumberedList,
+                "Numbered list",
+                "1. A lantern swings toward the camera.\n2. Rain freezes in mid-air around the subject."),
+            new(
+                PromptListTextFormat.BlankLineBlocks,
+                "Blank-line-separated blocks",
+                "A lantern swings toward the camera.\nThe light reveals a doorway.\n\nRain freezes in mid-air.\nThe subject looks up."),
+            new(
+                PromptListTextFormat.Lines,
+                "One prompt per line",
+                "A lantern swings toward the camera.\nRain freezes in mid-air around the subject.")
+        ];
+    }
+
     public static IReadOnlyList<PromptListItem> Parse(
         string? text,
         IndexedPromptFields? indexedFields = null) =>

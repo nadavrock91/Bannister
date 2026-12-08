@@ -12,8 +12,8 @@ public sealed class AgentBatchRegistration
     public required string Title { get; init; }
     public required Func<Task<IReadOnlyList<AgentBatchPromptOption>>> GetPromptOptionsAsync { get; init; }
     public required Func<Task<IReadOnlyList<string>>> GetDoNotsAsync { get; init; }
-    public Func<string, PromptListParseResult> ParsePromptList { get; init; } =
-        text => PromptListTextParser.ParseDetailed(text);
+    public IndexedPromptFields PromptFields { get; init; } =
+        new("promptText", "promptTitle", "promptHook");
     public Func<PromptListTextFormat, string> PromptFormatName { get; init; } = format => format switch
     {
         PromptListTextFormat.IndexedAssignments => "indexed format",
@@ -22,8 +22,6 @@ public sealed class AgentBatchRegistration
         PromptListTextFormat.Lines => "one per line",
         _ => "unknown format"
     };
-    public Func<IEnumerable<PromptListItem>, string> FormatPromptListForEditing { get; init; } =
-        items => PromptListTextParser.Serialize(items);
     public string NoPromptsMessage { get; init; } = "No prompts found.";
     public string DefaultSettings { get; init; } = "10-second 9:16 480p clips";
     public int DefaultTargetPerImage { get; init; } = 10;
@@ -263,7 +261,24 @@ public class AgentBatchPage : ModeThemedPage
             body.Children.Add(promptList);
         }
 
-        var promptText = Editor("Paste or type prompts here", "", 220);
+        var promptText = Editor(
+            "Paste prompts: one per line, a numbered list, blank-line-separated blocks, or clip format",
+            "",
+            220);
+        var formatsLink = CardLabel("Formats", 11, FontAttributes.Bold, ThemeKey.CardText2);
+        formatsLink.TextDecorations = TextDecorations.Underline;
+        var formatsTap = new TapGestureRecognizer();
+        formatsTap.Tapped += async (_, _) => await ShowPromptFormatsAsync();
+        formatsLink.GestureRecognizers.Add(formatsTap);
+        var promptHeader = new HorizontalStackLayout
+        {
+            Spacing = 10,
+            Children =
+            {
+                CardLabel("Prompt list", 11, FontAttributes.Bold, ThemeKey.CardText2),
+                formatsLink
+            }
+        };
         var detection = CardLabel(_registration.NoPromptsMessage, 11, FontAttributes.None, ThemeKey.CardText2);
         var addPrompts = Button("Add prompts", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
         addPrompts.IsEnabled = false;
@@ -280,7 +295,7 @@ public class AgentBatchPage : ModeThemedPage
         var promptTextBox = Card(new VerticalStackLayout
         {
             Spacing = 6,
-            Children = { promptText, detection, promptTextActions }
+            Children = { promptHeader, promptText, detection, promptTextActions }
         });
         promptTextBox.IsVisible = false;
         body.Children.Add(promptTextBox);
@@ -288,7 +303,7 @@ public class AgentBatchPage : ModeThemedPage
         PromptListParseResult DetectText()
         {
             string normalized = (promptText.Text ?? "").ReplaceLineEndings("\n");
-            var result = _registration.ParsePromptList(normalized);
+            var result = PromptListTextParser.ParseDetailed(normalized, _registration.PromptFields);
             detection.Text = result.Items.Count == 0
                 ? _registration.NoPromptsMessage
                 : $"Detected: {result.Items.Count} prompts ({_registration.PromptFormatName(result.Format)})";
@@ -365,7 +380,7 @@ public class AgentBatchPage : ModeThemedPage
         paste.Clicked += (_, _) => OpenPromptTextBox("");
         var editMode = Button("Edit as text", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         editMode.Clicked += (_, _) => OpenPromptTextBox(
-            _registration.FormatPromptListForEditing(promptItems));
+            PromptListTextParser.Serialize(promptItems, _registration.PromptFields));
         var applyAll = Button("Apply this list to all images", ThemeKey.WarningBackground, ThemeKey.WarningText);
         applyAll.Clicked += async (_, _) =>
         {
@@ -645,6 +660,56 @@ public class AgentBatchPage : ModeThemedPage
     private static bool SameBatch(AgentBatch left, AgentBatch right) =>
         left.IsDeviceLocal == right.IsDeviceLocal &&
         string.Equals(left.StorageKey, right.StorageKey, StringComparison.Ordinal);
+
+    private async Task ShowPromptFormatsAsync()
+    {
+        var completion = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        var content = new VerticalStackLayout { Spacing = 9 };
+        content.Children.Add(CardLabel(
+            "Only clip format keeps titles and hooks. The other formats import prompt text only.",
+            11, FontAttributes.None, ThemeKey.CardText2));
+        foreach (var example in PromptListTextParser.GetFormatExamples(_registration.PromptFields))
+        {
+            var exampleText = CardLabel(example.Text, 10, FontAttributes.None, ThemeKey.CardText1);
+            exampleText.FontFamily = "Consolas";
+            var copy = Button("Copy example", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
+            copy.Clicked += async (_, _) =>
+            {
+                await Clipboard.SetTextAsync(example.Text);
+                copy.Text = "Copied";
+            };
+            content.Children.Add(Card(new VerticalStackLayout
+            {
+                Spacing = 6,
+                Children =
+                {
+                    CardLabel(example.Name, 12, FontAttributes.Bold, ThemeKey.CardText1),
+                    exampleText,
+                    copy
+                }
+            }));
+        }
+
+        var close = Button("Close", ThemeKey.DisabledButtonBackground, ThemeKey.ButtonPrimaryText);
+        close.Clicked += (_, _) =>
+        {
+            popup?.Close();
+            completion.TrySetResult();
+        };
+        popup = ViewportPopup.Show(
+            this,
+            content,
+            new FlexLayout
+            {
+                JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
+                Children = { close }
+            },
+            CardLabel("Accepted prompt formats", 18, FontAttributes.Bold, ThemeKey.CardText1),
+            720,
+            720);
+        await completion.Task;
+    }
 
     private async Task<AgentBatchPromptOption?> ChoosePromptOptionAsync()
     {
