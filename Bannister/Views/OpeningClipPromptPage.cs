@@ -447,21 +447,24 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
                    "tap Copy to send each to Grok.",
             FontSize = 12
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
+        var batch = (new Button
+        {
+            Text = DeviceInfo.Idiom == DeviceIdiom.Phone
+                ? "Agent batches"
+                : "Batch prompt executions for agent",
+            CornerRadius = 8,
+            FontSize = 14,
+            MinimumHeightRequest = 46,
+            HorizontalOptions = LayoutOptions.Fill,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        batch.Clicked += async (_, _) => await OpenAgentBatchesAsync();
+        v.Children.Add(batch);
         _activePromptImageContainer = new VerticalStackLayout { Spacing = 6 };
         v.Children.Add(_activePromptImageContainer);
         _promptsContainer = new VerticalStackLayout { Spacing = 12 };
         v.Children.Add(_promptsContainer);
-        var batch = (new Button
-        {
-            Text = "Batch prompt executions for agent",
-            CornerRadius = 8,
-            FontSize = 14,
-            HeightRequest = 44,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
-          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        batch.Clicked += async (_, _) => await OpenAgentBatchesAsync();
-        v.Children.Add(batch);
         return v;
     }
 

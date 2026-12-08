@@ -63,10 +63,13 @@ public class PromptComparisonsPage : ModeThemedPage
         {
             if (request != Volatile.Read(ref _renderRequest)) return;
             var nextContent = CreatePageContent();
-            _content = nextContent;
-            await RenderCoreAsync();
-            if (request == Volatile.Read(ref _renderRequest))
-                _scroll.Content = nextContent;
+            await MainThread.InvokeOnMainThreadAsync(async () =>
+            {
+                _content = nextContent;
+                await RenderCoreAsync();
+                if (request == Volatile.Read(ref _renderRequest))
+                    _scroll.Content = nextContent;
+            });
         }
         finally { _renderGate.Release(); }
     }
@@ -93,32 +96,18 @@ public class PromptComparisonsPage : ModeThemedPage
             _libraryTargetId = 0;
             await RenderAsync();
         };
-        var groupRow = new Grid
-        {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto)
-            },
-            ColumnSpacing = 6
-        };
-        groupRow.Add(groupPicker, 0, 0);
         var add = MakeButton("Add group", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         add.Clicked += async (_, _) =>
         {
             var item = new PromptComparisonGroup { Username = _auth.CurrentUsername };
             if (await ShowGroupEditorAsync(item)) await LoadGroupsAsync(item.Id);
         };
-        groupRow.Add(add, 1, 0);
         var edit = MakeButton("Edit", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
         edit.IsEnabled = _group != null;
         edit.Clicked += async (_, _) =>
         {
             if (_group != null && await ShowGroupEditorAsync(_group)) await LoadGroupsAsync(_group.Id);
         };
-        groupRow.Add(edit, 2, 0);
         var archive = MakeButton("Archive", ThemeKey.WarningBackground, ThemeKey.WarningText);
         archive.IsEnabled = _group != null;
         archive.Clicked += async (_, _) =>
@@ -128,8 +117,15 @@ public class PromptComparisonsPage : ModeThemedPage
             await _service.SaveGroupAsync(_group);
             await LoadGroupsAsync();
         };
-        groupRow.Add(archive, 3, 0);
-        _content.Children.Add(groupRow);
+        var groupActions = ButtonRow();
+        groupActions.Children.Add(add);
+        groupActions.Children.Add(edit);
+        groupActions.Children.Add(archive);
+        _content.Children.Add(new VerticalStackLayout
+        {
+            Spacing = 7,
+            Children = { groupPicker, groupActions }
+        });
 
         if (_group == null)
         {
@@ -360,7 +356,10 @@ public class PromptComparisonsPage : ModeThemedPage
             await _service.SaveGroupAsync(_group);
             await RenderAsync();
         };
-        _content.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { minimum, apply } });
+        var minimumActions = ButtonRow();
+        minimumActions.Children.Add(minimum);
+        minimumActions.Children.Add(apply);
+        _content.Children.Add(minimumActions);
         var stats = (await _service.GetTemplateStatisticsAsync(_auth.CurrentUsername, _group, _libraryTargetId))
             .Where(item => item.TrialCount >= _group.MinimumTrials && item.OverallAverage.HasValue)
             .OrderByDescending(item => item.OverallAverage).ToList();
@@ -448,19 +447,47 @@ public class PromptComparisonsPage : ModeThemedPage
             var maximum = MakeEntry("Max"); maximum.Keyboard = Keyboard.Numeric; maximum.Text = (criterion?.Maximum ?? 10).ToString(CultureInfo.InvariantCulture);
             var error = CardText("", 11, FontAttributes.None, ThemeKey.ErrorText); error.IsVisible = false;
             var remove = MakeButton("Remove", ThemeKey.ErrorButtonBackground, ThemeKey.ButtonPrimaryText);
-            var grid = new Grid
+            var rangeGrid = new Grid
             {
                 ColumnDefinitions =
                 {
                     new ColumnDefinition(GridLength.Star),
-                    new ColumnDefinition(new GridLength(80)),
-                    new ColumnDefinition(new GridLength(80)),
+                    new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Auto)
                 },
                 ColumnSpacing = 6
             };
-            grid.Add(nameEntry, 0, 0); grid.Add(minimum, 1, 0); grid.Add(maximum, 2, 0); grid.Add(remove, 3, 0);
-            var container = new VerticalStackLayout { Spacing = 3, Children = { grid, error } };
+            rangeGrid.Add(new VerticalStackLayout
+            {
+                Spacing = 2,
+                Children =
+                {
+                    CardText("Min", 11, FontAttributes.Bold, ThemeKey.CardText2),
+                    minimum
+                }
+            }, 0, 0);
+            rangeGrid.Add(new VerticalStackLayout
+            {
+                Spacing = 2,
+                Children =
+                {
+                    CardText("Max", 11, FontAttributes.Bold, ThemeKey.CardText2),
+                    maximum
+                }
+            }, 1, 0);
+            remove.VerticalOptions = LayoutOptions.End;
+            rangeGrid.Add(remove, 2, 0);
+            var container = new VerticalStackLayout
+            {
+                Spacing = 3,
+                Children =
+                {
+                    CardText("Name", 11, FontAttributes.Bold, ThemeKey.CardText2),
+                    nameEntry,
+                    rangeGrid,
+                    error
+                }
+            };
             var row = new CriterionEditorRow(criterion?.Name ?? "", nameEntry, minimum, maximum, error, container);
             criterionRows.Add(row); criterionList.Children.Add(container);
             remove.Clicked += (_, _) => { criterionRows.Remove(row); criterionList.Children.Remove(container); };
@@ -493,21 +520,6 @@ public class PromptComparisonsPage : ModeThemedPage
         var form = Form(("Name", name), ("Notes", notes));
         form.Children.Add(CardText("Criteria", 14, FontAttributes.Bold, ThemeKey.CardText1));
         form.Children.Add(CardText("Give each criterion its rating range.", 12, FontAttributes.None, ThemeKey.CardText2));
-        var criterionHeader = new Grid
-        {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(new GridLength(80)),
-                new ColumnDefinition(new GridLength(80)),
-                new ColumnDefinition(GridLength.Auto)
-            },
-            ColumnSpacing = 6
-        };
-        criterionHeader.Add(CardText("Name", 11, FontAttributes.Bold, ThemeKey.CardText2), 0, 0);
-        criterionHeader.Add(CardText("Min", 11, FontAttributes.Bold, ThemeKey.CardText2), 1, 0);
-        criterionHeader.Add(CardText("Max", 11, FontAttributes.Bold, ThemeKey.CardText2), 2, 0);
-        form.Children.Add(criterionHeader);
         form.Children.Add(criterionList);
         form.Children.Add(addCriterion);
         form.Children.Add(CardText("Batch fields", 14, FontAttributes.Bold, ThemeKey.CardText1));

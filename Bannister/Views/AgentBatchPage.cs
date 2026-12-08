@@ -35,7 +35,10 @@ public class AgentBatchPage : ModeThemedPage
     private readonly AgentBatchService _service;
     private readonly IAgentBatchFilePlatform _files;
     private readonly AgentBatchRegistration _registration;
-    private readonly VerticalStackLayout _content;
+    private readonly ScrollView _scroll = new();
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private VerticalStackLayout _content = CreateContent();
+    private int _refreshRequest;
     private AgentBatch? _batch;
     private Entry? _name;
     private Entry? _settings;
@@ -54,12 +57,8 @@ public class AgentBatchPage : ModeThemedPage
         _files = files;
         _registration = registration;
         Title = registration.Title;
-        _content = new VerticalStackLayout
-        {
-            Padding = new Thickness(14, 14, 14, 30),
-            Spacing = 12
-        };
-        Content = new ScrollView { Content = _content };
+        _scroll.Content = _content;
+        Content = _scroll;
     }
 
     protected override async void OnAppearing()
@@ -68,9 +67,32 @@ public class AgentBatchPage : ModeThemedPage
         await RefreshAsync();
     }
 
-    private async Task RefreshAsync()
+    private Task RefreshAsync()
     {
-        _content.Children.Clear();
+        var request = Interlocked.Increment(ref _refreshRequest);
+        return RefreshAsync(request);
+    }
+
+    private async Task RefreshAsync(int request)
+    {
+        await _refreshGate.WaitAsync();
+        try
+        {
+            if (request != Volatile.Read(ref _refreshRequest)) return;
+            var nextContent = CreateContent();
+            await MainThread.InvokeOnMainThreadAsync(async () =>
+            {
+                _content = nextContent;
+                await BuildContentAsync();
+                if (request == Volatile.Read(ref _refreshRequest))
+                    _scroll.Content = nextContent;
+            });
+        }
+        finally { _refreshGate.Release(); }
+    }
+
+    private async Task BuildContentAsync()
+    {
         _imageEditors.Clear();
         _content.Children.Add(PageLabel(_registration.Title, 22, FontAttributes.Bold, ThemeKey.PageText1));
         _content.Children.Add(PageLabel(
@@ -95,6 +117,12 @@ public class AgentBatchPage : ModeThemedPage
 
         _content.Children.Add(await BuildHistoryAsync());
     }
+
+    private static VerticalStackLayout CreateContent() => new()
+    {
+        Padding = new Thickness(14, 14, 14, 30),
+        Spacing = 12
+    };
 
     private async Task<View> BuildBatchEditorAsync(AgentBatch batch)
     {
@@ -515,18 +543,7 @@ public class AgentBatchPage : ModeThemedPage
         var batches = await _service.GetBatchesAsync(_username, _registration.ContextKey);
         foreach (var batch in batches)
         {
-            var row = new Grid
-            {
-                ColumnDefinitions =
-                {
-                    new ColumnDefinition(GridLength.Star),
-                    new ColumnDefinition(GridLength.Auto),
-                    new ColumnDefinition(GridLength.Auto),
-                    new ColumnDefinition(GridLength.Auto)
-                },
-                ColumnSpacing = 5
-            };
-            row.Add(new VerticalStackLayout
+            var details = new VerticalStackLayout
             {
                 Spacing = 1,
                 Children =
@@ -534,17 +551,23 @@ public class AgentBatchPage : ModeThemedPage
                     CardLabel(batch.Name, 12, FontAttributes.Bold, ThemeKey.CardText1),
                     CardLabel(batch.CreatedAt.ToLocalTime().ToString("g"), 10, FontAttributes.None, ThemeKey.CardText3)
                 }
-            }, 0, 0);
+            };
             var open = Button("Open", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
             open.Clicked += async (_, _) => { _batch = batch; await RefreshAsync(); };
-            row.Add(open, 1, 0);
             var duplicate = Button("Duplicate", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
             duplicate.Clicked += async (_, _) => { _batch = await _service.DuplicateAsync(batch); await RefreshAsync(); };
-            row.Add(duplicate, 2, 0);
             var archive = Button("Archive", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
             archive.Clicked += async (_, _) => { await _service.ArchiveAsync(batch); if (_batch?.Id == batch.Id) _batch = null; await RefreshAsync(); };
-            row.Add(archive, 3, 0);
-            body.Children.Add(row);
+            var actions = new FlexLayout
+            {
+                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                Children = { open, duplicate, archive }
+            };
+            body.Children.Add(Card(new VerticalStackLayout
+            {
+                Spacing = 5,
+                Children = { details, actions }
+            }));
         }
         if (batches.Count == 0)
             body.Children.Add(CardLabel("No batches yet.", 12, FontAttributes.Italic, ThemeKey.CardText3));
