@@ -130,7 +130,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
     }
 
     public ActivityGamePage(AuthService auth, GameService games, ActivityService activities,
-        ExpService exp, DragonService dragons, AttemptService attempts, DatabaseService db, StreakService streaks,
+        ExpService exp, DragonService dragons, AttemptService attempts, DatabaseService db, PrivacyModeService privacyMode, StreakService streaks,
         StreakGoalService streakGoals, DailyCheckService dailyChecks, ActivityGroupingService groupingService,
         PendingActivityIdeaService pendingIdeas, IdeasService ideas,
         ActivitySuggestionService activitySuggestions,
@@ -143,6 +143,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
         _dragons = dragons;
         _attempts = attempts;
         _db = db;
+        _privacyMode = privacyMode;
         _streaks = streaks;
         _streakGoals = streakGoals;
         _dailyChecks = dailyChecks;

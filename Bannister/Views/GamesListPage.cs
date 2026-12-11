@@ -210,7 +210,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
           .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         btnLevelCaps.Clicked += async (_, _) =>
             await Navigation.PushAsync(
-                new LevelCapsPage(_auth, _games, _activities, _exp, _db));
+                new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode));
         mainStack.Children.Add(btnLevelCaps);
 
         // ===== GROUPINGS SECTION =====
@@ -377,16 +377,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
 
         var gameDisplayMode = _privacyMode.GetDisplayMode(
             _auth.CurrentUsername);
-        games = gameDisplayMode switch
-        {
-            ActivityDisplayMode.PublicOnly => games
-                .Where(g => g.GameVisibility == 1 ||
-                            g.GameVisibility == 2).ToList(),
-            ActivityDisplayMode.PrivateOnly => games
-                .Where(g => g.GameVisibility == 0 ||
-                            g.GameVisibility == 2).ToList(),
-            _ => games
-        };
+        games = GameDisplayRules.Apply(games, gameDisplayMode);
 
         if (games.Count == 0)
         {
@@ -396,6 +387,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             {
                 await _games.CreateGameAsync(_auth.CurrentUsername, "Diet");
                 games = await _games.GetGamesAsync(_auth.CurrentUsername);
+                games = GameDisplayRules.Apply(games, gameDisplayMode);
             }
         }
 

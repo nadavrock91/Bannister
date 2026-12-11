@@ -17,6 +17,7 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly ActivityService _activitiesService;
     private readonly ExpService _exp;
     private readonly DatabaseService _db;
+    private readonly PrivacyModeService _privacyMode;
     private readonly string? _initialGameId;
 
     private readonly Picker _gameFilter = new();
@@ -37,14 +38,18 @@ public sealed class LevelCapsPage : ModeThemedPage
     private bool _loadedInitialFilter;
     private bool _noCapsExpanded;
     private bool _isLoading;
+    private bool _subscribedToModeChanges;
+    private int _loadVersion;
+    private int _rebuildVersion;
 
     public LevelCapsPage(
         AuthService auth,
         GameService gamesService,
         ActivityService activitiesService,
         ExpService exp,
-        DatabaseService db)
-        : this(auth, gamesService, activitiesService, exp, db, null)
+        DatabaseService db,
+        PrivacyModeService privacyMode)
+        : this(auth, gamesService, activitiesService, exp, db, privacyMode, null)
     {
     }
 
@@ -54,6 +59,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         ActivityService activitiesService,
         ExpService exp,
         DatabaseService db,
+        PrivacyModeService privacyMode,
         string? initialGameId)
     {
         _auth = auth;
@@ -61,6 +67,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         _activitiesService = activitiesService;
         _exp = exp;
         _db = db;
+        _privacyMode = privacyMode;
         _initialGameId = initialGameId;
         Title = "Level Caps";
 
@@ -88,7 +95,30 @@ public sealed class LevelCapsPage : ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        if (!_subscribedToModeChanges)
+        {
+            PrivacyModeService.ModeChanged += OnDisplayModeChanged;
+            _subscribedToModeChanges = true;
+        }
         await LoadAsync();
+    }
+
+    protected override void OnDisappearing()
+    {
+        if (_subscribedToModeChanges)
+        {
+            PrivacyModeService.ModeChanged -= OnDisplayModeChanged;
+            _subscribedToModeChanges = false;
+        }
+        base.OnDisappearing();
+    }
+
+    private void OnDisplayModeChanged(object? sender, DisplayModeChangedEventArgs args)
+    {
+        if (!string.Equals(args.Username, _auth.CurrentUsername, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        Dispatcher.Dispatch(async () => await LoadAsync());
     }
 
     private void BuildUi()
@@ -184,11 +214,20 @@ public sealed class LevelCapsPage : ModeThemedPage
 
     private async Task LoadAsync()
     {
+        int loadVersion = ++_loadVersion;
+        _rebuildVersion++;
         _isLoading = true;
-        _games = await _gamesService.GetGamesAsync(_auth.CurrentUsername);
-        _allActivities = await _activitiesService.GetActivitiesIncludingInactiveAsync(_auth.CurrentUsername);
-
         string? selectedGameId = SelectedGameId();
+        var games = await _gamesService.GetGamesAsync(_auth.CurrentUsername);
+        var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        var visibleGames = GameDisplayRules.Apply(games, mode);
+        var activities = await _activitiesService.GetActivitiesIncludingInactiveAsync(_auth.CurrentUsername);
+        if (loadVersion != _loadVersion)
+            return;
+
+        _games = visibleGames;
+        _allActivities = activities;
+
         _gameFilter.ItemsSource = new[] { "All games" }
             .Concat(_games.Select(game => game.DisplayName))
             .ToList();
@@ -209,13 +248,14 @@ public sealed class LevelCapsPage : ModeThemedPage
 
     private void RebuildGrid()
     {
-        if (_isLoading || _games.Count == 0)
+        if (_isLoading)
             return;
 
-        _ = RebuildGridAsync();
+        int rebuildVersion = ++_rebuildVersion;
+        _ = RebuildGridAsync(rebuildVersion);
     }
 
-    private async Task RebuildGridAsync()
+    private async Task RebuildGridAsync(int rebuildVersion)
     {
         string? gameId = SelectedGameId();
         var relevantGames = string.IsNullOrWhiteSpace(gameId)
@@ -227,7 +267,10 @@ public sealed class LevelCapsPage : ModeThemedPage
             levels[game.GameId] = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
 
         var gameNames = relevantGames.ToDictionary(game => game.GameId, game => game.DisplayName, StringComparer.OrdinalIgnoreCase);
-        _visibleRows = _allActivities
+        var gameOrder = relevantGames
+            .Select((game, index) => (game.GameId, index))
+            .ToDictionary(item => item.GameId, item => item.index, StringComparer.OrdinalIgnoreCase);
+        var visibleRows = _allActivities
             .Where(activity => activity.HasLevelCap && gameNames.ContainsKey(activity.Game))
             .Select(activity =>
             {
@@ -235,9 +278,14 @@ public sealed class LevelCapsPage : ModeThemedPage
                 return new CapRow(activity, gameNames[activity.Game], level, ExpService.EvaluateLevelCap(activity, level));
             })
             .Where(row => !_blockingOnly.IsToggled || row.Evaluation.IsBlocking)
-            .OrderBy(row => row.GameName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(row => gameOrder[row.Activity.Game])
             .ThenBy(row => row.Activity.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+        if (rebuildVersion != _rebuildVersion)
+            return;
+
+        _visibleRows = visibleRows;
 
         _selectedActivity = null;
         _gridHost.Children.Clear();

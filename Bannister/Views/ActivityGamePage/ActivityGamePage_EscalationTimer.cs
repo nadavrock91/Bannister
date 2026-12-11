@@ -37,7 +37,7 @@ public partial class ActivityGamePage
             return;
 
         await Navigation.PushAsync(new LevelCapsPage(
-            _auth, _games, _activities, _exp, _db, _game.GameId));
+            _auth, _games, _activities, _exp, _db, _privacyMode, _game.GameId));
     }
 
     /// <summary>
@@ -87,7 +87,7 @@ public partial class ActivityGamePage
         manageButton.Clicked += async (_, _) =>
         {
             if (_game == null) return;
-            await Navigation.PushAsync(new LevelCapsPage(_auth, _games, _activities, _exp, _db, _game.GameId));
+            await Navigation.PushAsync(new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode, _game.GameId));
         };
         header.Add(manageButton, 1, 0);
         stack.Children.Add(header);
