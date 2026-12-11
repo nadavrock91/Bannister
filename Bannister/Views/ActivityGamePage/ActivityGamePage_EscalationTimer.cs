@@ -18,6 +18,28 @@ public partial class ActivityGamePage
     private Frame? _levelCapsFrame;
     private VerticalStackLayout? _levelCapsStack;
 
+    private void AddLevelCapsButton(VerticalStackLayout stack)
+    {
+        btnLevelCaps = (new Button
+        {
+            Text = "Level Caps",
+            CornerRadius = 8,
+            FontSize = 13
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        btnLevelCaps.Clicked += OnLevelCapsClicked;
+        stack.Children.Add(btnLevelCaps);
+    }
+
+    private async void OnLevelCapsClicked(object? sender, EventArgs e)
+    {
+        if (_game == null || _isGroupingMode)
+            return;
+
+        await Navigation.PushAsync(new LevelCapsPage(
+            _auth, _games, _activities, _exp, _db, _game.GameId));
+    }
+
     /// <summary>
     /// Build the Level Caps panel showing activities that cap progression
     /// </summary>
@@ -85,12 +107,31 @@ public partial class ActivityGamePage
     {
         if (_game == null || _levelCapsStack == null || _levelCapsFrame == null) return;
 
+        if (btnLevelCaps != null)
+        {
+            btnLevelCaps.IsVisible = !_isGroupingMode;
+            btnLevelCaps.Text = "Level Caps";
+        }
+        if (_isGroupingMode)
+        {
+            _levelCapsFrame.IsVisible = false;
+            return;
+        }
+
         try
         {
             // Get current level first
             var (currentLevel, _, _) = await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId);
             
             var levelCaps = await _exp.GetAllLevelCapsAsync(_auth.CurrentUsername, _game.GameId, currentLevel);
+            int blockingCount = levelCaps.Count(cap =>
+                ExpService.EvaluateLevelCap(cap.activity, currentLevel).IsBlocking);
+            if (btnLevelCaps != null)
+            {
+                btnLevelCaps.Text = blockingCount > 0
+                    ? $"Level Caps ({blockingCount} blocking)"
+                    : "Level Caps";
+            }
             
             _levelCapsStack.Children.Clear();
 

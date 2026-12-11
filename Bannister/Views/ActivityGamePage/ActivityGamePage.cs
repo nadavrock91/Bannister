@@ -87,6 +87,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
     private Button? btnProcessPendingIdeas;
     private Label? lblPendingActivityIdeas;
     private Button? btnSetDisplayDays;
+    private Button? btnLevelCaps;
     private Grid? _busyOverlay;
     private Label? _busyOverlayLabel;
 
@@ -214,6 +215,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                 // Just refresh EXP and activities without resetting category
                 await RefreshExpAsync();
                 await RefreshActivitiesAsync();
+                await RefreshLevelCapsPanelAsync();
             }
         }
         catch (Exception ex)

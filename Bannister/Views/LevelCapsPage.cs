@@ -241,7 +241,9 @@ public sealed class LevelCapsPage : ModeThemedPage
 
         _selectedActivity = null;
         _gridHost.Children.Clear();
-        _summary.Text = _visibleRows.Count == 1 ? "1 cap" : $"{_visibleRows.Count} caps";
+        _summary.Text = _visibleRows.Count == 0 && !string.IsNullOrWhiteSpace(gameId)
+            ? "No level caps in this game yet"
+            : _visibleRows.Count == 1 ? "1 cap" : $"{_visibleRows.Count} caps";
 
         var headers = new List<string>
         {

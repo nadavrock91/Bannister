@@ -183,6 +183,8 @@ public partial class ActivityGamePage
         btnManage.Clicked += OnManageClicked;
         stack.Children.Add(btnManage);
 
+        AddLevelCapsButton(stack);
+
         var btnViewLog = (new Button
         {
             Text = "📊 View Activity Log",
