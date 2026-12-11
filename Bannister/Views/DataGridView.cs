@@ -81,6 +81,24 @@ public class DataGridView : ContentView
         if (_customColors.TryGetValue(role, out var color)) element.ThemeColor(property, color);
         else element.ThemeColor(property, DefaultColor(role));
     }
+
+    private void ApplyRowBackground(Label label, int pageRow)
+    {
+        int absoluteRow = PageRowToAbsolute(pageRow);
+        int originalRow = absoluteRow >= 0 && absoluteRow < _allOriginalRowIndices.Count
+            ? _allOriginalRowIndices[absoluteRow]
+            : absoluteRow;
+        Color? rowColor = RowBackgroundColorProvider?.Invoke(originalRow);
+        if (rowColor != null)
+        {
+            label.ThemeColor(BackgroundColorProperty, rowColor);
+            return;
+        }
+
+        bool isAlt = UseAlternatingRowColors && pageRow % 2 == 1;
+        ApplyGridColor(label, BackgroundColorProperty,
+            isAlt ? nameof(AlternateRowColor) : nameof(CellBackgroundColor));
+    }
     public bool UseAlternatingRowColors { get; set; } = true;
     public bool ShowHeaders { get; set; } = true;
     public bool SortingEnabled { get; set; } = false;
@@ -99,6 +117,7 @@ public class DataGridView : ContentView
     public event EventHandler<CellTappedEventArgs>? CellTapped;
     public event EventHandler<HeaderTappedEventArgs>? HeaderTapped;
     public Func<int, string>? HeaderTextProvider { get; set; }
+    public Func<int, Color?>? RowBackgroundColorProvider { get; set; }
 
     /// <summary>Display box + ⋯ menu. Place OUTSIDE scroll.</summary>
     public View ToolbarView { get; private set; }
@@ -540,9 +559,6 @@ public class DataGridView : ContentView
         for (int rowIdx = 0; rowIdx < _pageRowCount; rowIdx++)
         {
             var rowData = _pageRows[rowIdx];
-            bool isAlt = UseAlternatingRowColors && rowIdx % 2 == 1;
-            var bgColor = isAlt ? nameof(AlternateRowColor) : nameof(CellBackgroundColor);
-
             for (int col = 0; col < _columnCount; col++)
             {
                 string text = col < rowData.Count ? rowData[col] : "";
@@ -560,7 +576,7 @@ public class DataGridView : ContentView
                 };
 
                 ApplyGridColor(label, Label.TextColorProperty, nameof(CellTextColor));
-                ApplyGridColor(label, BackgroundColorProperty, bgColor);
+                ApplyRowBackground(label, rowIdx);
                 _cellLabels[rowIdx, col] = label;
                 int absoluteRow = PageRowToAbsolute(rowIdx);
                 string fullText = absoluteRow < _allFullRows.Count && col < _allFullRows[absoluteRow].Count
@@ -887,8 +903,7 @@ public class DataGridView : ContentView
         if (_cellLabels != null && pageRow >= 0 && pageRow < _cellLabels.GetLength(0) &&
             _selectedCol >= 0 && _selectedCol < _cellLabels.GetLength(1))
         {
-            bool isAlt = UseAlternatingRowColors && pageRow % 2 == 1;
-            ApplyGridColor(_cellLabels[pageRow, _selectedCol], BackgroundColorProperty, isAlt ? nameof(AlternateRowColor) : nameof(CellBackgroundColor));
+            ApplyRowBackground(_cellLabels[pageRow, _selectedCol], pageRow);
         }
         _isEditing = false;
         if (_displayBox != null) { _displayBox.IsReadOnly = true; _displayBox.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground); }
@@ -928,7 +943,7 @@ public class DataGridView : ContentView
         for (int r = 0; r < _cellLabels.GetLength(0); r++)
             for (int c = 0; c < _cellLabels.GetLength(1); c++)
                 if (_cellLabels[r, c] == label)
-                { ApplyGridColor(label, BackgroundColorProperty, (UseAlternatingRowColors && r % 2 == 1) ? nameof(AlternateRowColor) : nameof(CellBackgroundColor)); return; }
+                { ApplyRowBackground(label, r); return; }
         ApplyGridColor(label, BackgroundColorProperty, nameof(CellBackgroundColor));
     }
 
@@ -1086,6 +1101,7 @@ public class DataGridViewBuilder
     public DataGridViewBuilder OnCellTapped(EventHandler<CellTappedEventArgs> h) { _grid.CellTapped += h; return this; }
     public DataGridViewBuilder OnHeaderTapped(EventHandler<HeaderTappedEventArgs> h) { _grid.HeaderTapped += h; return this; }
     public DataGridViewBuilder WithHeaderTextProvider(Func<int, string> provider) { _grid.HeaderTextProvider = provider; return this; }
+    public DataGridViewBuilder WithRowBackgroundColor(Func<int, Color?> provider) { _grid.RowBackgroundColorProvider = provider; return this; }
     public DataGridViewBuilder WithUpdateCallback(CellUpdateDelegate cb) { _grid.OnUpdateCell = cb; return this; }
     public DataGridViewBuilder WithIdColumn(string id) { _grid.IdColumnName = id; return this; }
     public DataGridViewBuilder WithPageSize(int size) { _grid.PageSize = size; return this; }

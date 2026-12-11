@@ -296,6 +296,8 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
         try
         {
             int totalApplications = 0;
+            int actualExpAwarded = 0;
+            var capReasons = new HashSet<string>(StringComparer.Ordinal);
             var selectedRows = _cards
                 .SelectMany(card => card.Rows.Select(row => (card.Activity, Row: row)))
                 .Where(x => x.Row.IsChecked && x.Row.Count >= 1)
@@ -310,7 +312,10 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
                     var localNoon = DateTime.SpecifyKind(item.Row.Date.Date.AddHours(12), DateTimeKind.Local);
                     for (int i = 0; i < item.Row.Count; i++)
                     {
-                        await ApplyActivityAsync(item.Activity, localNoon);
+                        var award = await ApplyActivityAsync(item.Activity, localNoon);
+                        actualExpAwarded += award.ExpAwarded;
+                        if (!string.IsNullOrWhiteSpace(award.CapReason))
+                            capReasons.Add(award.CapReason);
                         totalApplications++;
                     }
                 }
@@ -319,7 +324,11 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
             if (_game != null)
                 await _games.UpdateLastVisitedAtAsync(_auth.CurrentUsername, _game.GameId, DateTime.Now);
 
-            await DisplayAlert("Catch-up applied", $"Recorded {totalApplications} application(s).", "OK");
+            string capMessage = capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : "";
+            await DisplayAlert(
+                "Catch-up applied",
+                $"Recorded {totalApplications} application(s).\nActual EXP awarded: {actualExpAwarded:+#;-#;0}.{capMessage}",
+                "OK");
             await NavigateToGameAsync();
         }
         catch (Exception ex)
@@ -344,12 +353,13 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
         await NavigateToGameAsync();
     }
 
-    private async Task ApplyActivityAsync(Activity activity, DateTime localNoon)
+    private async Task<ExpAwardResult> ApplyActivityAsync(Activity activity, DateTime localNoon)
     {
         var award = await ExpAwarder.Current.AwardAsync(
             _auth.CurrentUsername, activity, ExpAwardMode.CatchUp, loggedAt: localNoon, checkDragon: false);
         if (!award.Succeeded)
             throw new InvalidOperationException(award.FailureReason);
+        return award;
     }
 
     private async Task<int?> ShowCountPromptAsync(CatchUpDayRow row)

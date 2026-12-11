@@ -7,6 +7,16 @@ using System.Threading.Tasks;
 
 namespace Bannister.Services
 {
+    public enum LevelCapState
+    {
+        Inactive,
+        WillBlock,
+        Blocking,
+        Satisfied
+    }
+
+    public sealed record LevelCapEvaluation(LevelCapState State, bool IsBlocking);
+
     public class ExpService
     {
         private readonly DatabaseService _db;
@@ -60,6 +70,17 @@ namespace Bannister.Services
             return ExpEngine.GetProgress(totalExp);
         }
 
+        public static LevelCapEvaluation EvaluateLevelCap(Activity activity, int currentLevel)
+        {
+            if (!activity.IsActive)
+                return new(LevelCapState.Inactive, false);
+            if (activity.DisplayDayStreak >= activity.LevelCapStreakRequired)
+                return new(LevelCapState.Satisfied, false);
+            if (currentLevel >= activity.LevelCapAt)
+                return new(LevelCapState.Blocking, true);
+            return new(LevelCapState.WillBlock, false);
+        }
+
         /// <summary>
         /// Check if there's an active level cap blocking EXP gain.
         /// Returns the blocking activity if capped, null otherwise.
@@ -76,7 +97,7 @@ namespace Bannister.Services
             foreach (var activity in cappedActivities)
             {
                 // Check if we're at or past the cap level AND streak requirement not met
-                if (currentLevel >= activity.LevelCapAt && activity.DisplayDayStreak < activity.LevelCapStreakRequired)
+                if (EvaluateLevelCap(activity, currentLevel).IsBlocking)
                 {
                     return activity;
                 }
@@ -99,15 +120,14 @@ namespace Bannister.Services
             var result = new List<(Activity, bool)>();
             foreach (var activity in cappedActivities)
             {
-                bool isBlocking = currentLevel >= activity.LevelCapAt && 
-                                  activity.DisplayDayStreak < activity.LevelCapStreakRequired;
+                bool isBlocking = EvaluateLevelCap(activity, currentLevel).IsBlocking;
                 result.Add((activity, isBlocking));
             }
 
             return result.OrderBy(x => x.Item1.LevelCapAt).ToList();
         }
 
-        internal async Task<(int Awarded, bool AlreadyAwarded)> ApplyExpAsync(
+        internal async Task<(int Awarded, bool AlreadyAwarded, string? CapReason)> ApplyExpAsync(
             string username, string game, string activityName, int deltaExp, int activityId = 0,
             DateTime? backdatedTo = null, Func<SQLite.SQLiteConnection, bool>? markAward = null)
         {
@@ -122,6 +142,7 @@ namespace Bannister.Services
 
             int awarded = 0;
             bool alreadyAwarded = false;
+            string? capReason = null;
             await conn.RunInTransactionAsync(db =>
             {
                 if (markAward != null && !markAward(db))
@@ -144,10 +165,11 @@ namespace Bannister.Services
 
                 if (deltaExp > 0)
                 {
-                    var blockingActivity = db.Table<Activity>()
+                    var cappedActivities = db.Table<Activity>()
                         .Where(a => a.Username == username && a.Game == game && a.HasLevelCap && a.IsActive)
-                        .FirstOrDefault(a => currentLevel >= a.LevelCapAt &&
-                            a.DisplayDayStreak < a.LevelCapStreakRequired);
+                        .ToList();
+                    var blockingActivity = cappedActivities
+                        .FirstOrDefault(a => EvaluateLevelCap(a, currentLevel).IsBlocking);
                     if (blockingActivity != null)
                     {
                         // Calculate how much EXP would be needed to level up
@@ -162,6 +184,7 @@ namespace Bannister.Services
 
                             blockedReason = $"Level capped at {blockingActivity.LevelCapAt} by '{blockingActivity.Name}' " +
                                            $"(need {blockingActivity.LevelCapStreakRequired}-day streak, current: {blockingActivity.DisplayDayStreak})";
+                            capReason = $"Capped: Lv {blockingActivity.LevelCapAt} needs a {blockingActivity.LevelCapStreakRequired}-day streak on {blockingActivity.Name}";
 
                             System.Diagnostics.Debug.WriteLine($"[LEVEL CAP] {blockedReason}");
                             System.Diagnostics.Debug.WriteLine($"[LEVEL CAP] Original EXP: {deltaExp}, Capped to: {actualDeltaExp}");
@@ -214,7 +237,7 @@ namespace Bannister.Services
 
                 awarded = actualDeltaExp;
             });
-            return (awarded, alreadyAwarded);
+            return (awarded, alreadyAwarded, capReason);
         }
 
         public async Task<List<ExpLog>> GetExpLogsForActivityOnDateAsync(string username, string game, int activityId, DateTime date)

@@ -50,7 +50,7 @@ public partial class ActivityGamePage
                 bool isFirstZeroCountCompletion = award.FirstZeroCountCompletion;
                 var displayName = activityVM.Activity.IsImageOnly ? "" : activityVM.Name;
                 string bonusDetails = award.BonusDetails;
-                totalExp += award.BaseExpRequested + award.BonusExpRequested;
+                totalExp += award.ExpAwarded;
 
                 // Update ViewModel with new values from activity
                 activityVM.DisplayDayStreak = activityVM.Activity.DisplayDayStreak;
@@ -63,9 +63,12 @@ public partial class ActivityGamePage
                         ? $" (x{activityVM.Multiplier})"
                         : "";
                 string zeroCountInfo = isFirstZeroCountCompletion ? " (Zero Count x10)" : "";
-                int displayedExp = award.BaseExpRequested;
+                int displayedExp = award.BaseExpAwarded;
                 string displayedSign = displayedExp >= 0 ? "+" : "";
                 details.Add($"{displayName}{multiplierInfo}{zeroCountInfo}: {displayedSign}{displayedExp}");
+
+                if (!string.IsNullOrWhiteSpace(award.CapReason))
+                    details.Add(award.CapReason);
 
                 if (!string.IsNullOrEmpty(bonusDetails))
                     details.Add(bonusDetails);

@@ -670,6 +670,8 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
             messages.Add($"EXP awarded: {awards.Sum(award => award.ExpAwarded):+#;-#;0}");
         messages.AddRange(awards.Select(award => award.FailureReason)
             .OfType<string>().Distinct().Select(reason => $"EXP award failed: {reason}"));
+        messages.AddRange(awards.Select(award => award.CapReason)
+            .OfType<string>().Distinct());
         return messages.Count == 0 ? "" : "\n\n" + string.Join("\n", messages);
     }
 

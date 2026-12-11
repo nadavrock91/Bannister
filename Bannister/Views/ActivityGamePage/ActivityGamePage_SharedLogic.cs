@@ -24,7 +24,7 @@ public partial class ActivityGamePage
                 "ContextMenuOrderService is not registered.");
     }
 
-    private async Task<(int totalExp, string bonusDetails)> ProcessActivityCompletionAsync(
+    private async Task<(int totalExp, string bonusDetails, string? capReason)> ProcessActivityCompletionAsync(
         Activity activity, int displayedLevel, string logDescription)
     {
         var award = await ExpAwarder.Current.AwardAsync(
@@ -34,7 +34,7 @@ public partial class ActivityGamePage
         if (!award.Succeeded)
             throw new InvalidOperationException(award.FailureReason);
 
-        return (award.BaseExpRequested + award.BonusExpRequested, award.BonusDetails);
+        return (award.ExpAwarded, award.BonusDetails, award.CapReason);
     }
 
     private async Task PromptMoveCompletedZeroCountAsync(Activity activity)
@@ -451,15 +451,18 @@ public partial class ActivityGamePage
                 {
                     // For streak containers, apply multiple times immediately
                     int totalExp = 0;
+                    var capReasons = new HashSet<string>(StringComparer.Ordinal);
                     await using (times > 1 ? ExpAwarder.Current.BeginBatch() : null)
                     {
                         for (int i = 0; i < times; i++)
                         {
-                            var (earnedExp, _) = await ProcessActivityCompletionAsync(
+                            var (earnedExp, _, capReason) = await ProcessActivityCompletionAsync(
                                 activity,
                                 attemptVM.CurrentLevel,
                                 $"{activity.Name} (Batch {i + 1}/{times})");
                             totalExp += earnedExp;
+                            if (!string.IsNullOrWhiteSpace(capReason))
+                                capReasons.Add(capReason);
                         }
                     }
 
@@ -468,7 +471,8 @@ public partial class ActivityGamePage
                     await RefreshActivitiesAsync();
 
                     await DisplayAlert("Applied!",
-                        $"Recorded {times} times.\n+{totalExp} EXP total.",
+                        $"Recorded {times} times.\n+{totalExp} EXP total." +
+                        (capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : ""),
                         "OK");
                 }
                 else if (activityVM != null)

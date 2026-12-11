@@ -36,6 +36,14 @@ namespace Bannister.Services
                 .ToListAsync();
         }
 
+        public async Task<List<Activity>> GetActivitiesIncludingInactiveAsync(string username)
+        {
+            var conn = await _db.GetConnectionAsync();
+            return await conn.Table<Activity>()
+                .Where(x => x.Username == username)
+                .ToListAsync();
+        }
+
         public async Task<List<Activity>> GetToBeTestedActivitiesAsync(string username)
         {
             var conn = await _db.GetConnectionAsync();

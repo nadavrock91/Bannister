@@ -200,6 +200,19 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
                 new SortGamesPage(_games, _activities, _auth));
         mainStack.Children.Add(btnSortGames);
 
+        var btnLevelCaps = (new Button
+        {
+            Text = " Level Caps",
+            CornerRadius = 8,
+            HeightRequest = 44,
+            Margin = new Thickness(0, 4, 0, 0)
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        btnLevelCaps.Clicked += async (_, _) =>
+            await Navigation.PushAsync(
+                new LevelCapsPage(_auth, _games, _activities, _exp, _db));
+        mainStack.Children.Add(btnLevelCaps);
+
         // ===== GROUPINGS SECTION =====
         mainStack.Children.Add((new BoxView
         {

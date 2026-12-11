@@ -17,9 +17,12 @@ public sealed record ExpAwardResult(
     bool FirstZeroCountCompletion,
     string BonusDetails,
     string? FailureReason = null,
-    bool AlreadyAwarded = false)
+    bool AlreadyAwarded = false,
+    string? CapReason = null,
+    int BonusExpAwarded = 0)
 {
     public bool Succeeded => FailureReason == null;
+    public int BaseExpAwarded => ExpAwarded - BonusExpAwarded;
 }
 
 public sealed record ExpAwardedEvent(
@@ -123,13 +126,14 @@ public sealed class ExpAwarder(
         Func<SQLite.SQLiteConnection, bool>? markAward = null)
     {
         await _awardLock.WaitAsync();
-        int awarded = 0, baseRequested = 0, bonusRequested = 0;
+        int awarded = 0, baseRequested = 0, bonusRequested = 0, bonusAwarded = 0;
         int totalExpBefore = 0;
         int levelBefore = 0;
         string? resolvedGameId = null;
         bool capturedBefore = false;
         bool firstZeroCount = false;
         string bonusDetails = "";
+        string? capReason = null;
         try
         {
             if (_db.IsReadOnly)
@@ -168,6 +172,7 @@ public sealed class ExpAwarder(
                 if (applied.AlreadyAwarded)
                     return new(0, 0, 0, false, "", AlreadyAwarded: true);
                 awarded += applied.Awarded;
+                capReason ??= applied.CapReason;
             }
 
             if (activity.IsStreakTracked)
@@ -206,9 +211,11 @@ public sealed class ExpAwarder(
                     var applied = await exp.ApplyExpAsync(username, gameId, $"{displayName} ({suffix})",
                         bonus, activity.Id, loggedAt);
                     awarded += applied.Awarded;
+                    bonusAwarded += applied.Awarded;
                     bonusRequested = bonus;
+                    capReason ??= applied.CapReason;
                     string prefix = mode == ExpAwardMode.AutoAward ? "??" : "";
-                    bonusDetails = $"{prefix} {displayName} streak bonus ({activity.DisplayDayStreak} days): +{bonus}";
+                    bonusDetails = $"{prefix} {displayName} streak bonus ({activity.DisplayDayStreak} days): +{applied.Awarded}";
                 }
             }
 
@@ -223,7 +230,8 @@ public sealed class ExpAwarder(
             await PublishAwardSucceededAsync(new ExpAwardedEvent(
                 username, gameId, totalExpBefore, totalExpAfter, levelBefore, levelAfter));
 
-            return new(awarded, baseRequested, bonusRequested, firstZeroCount, bonusDetails);
+            return new(awarded, baseRequested, bonusRequested, firstZeroCount, bonusDetails,
+                CapReason: capReason, BonusExpAwarded: bonusAwarded);
         }
         catch (Exception ex)
         {
@@ -244,7 +252,8 @@ public sealed class ExpAwarder(
                     System.Diagnostics.Debug.WriteLine($"Failed to capture partial EXP batch change: {batchEx.Message}");
                 }
             }
-            return new(awarded, baseRequested, bonusRequested, firstZeroCount, bonusDetails, ex.Message);
+            return new(awarded, baseRequested, bonusRequested, firstZeroCount, bonusDetails, ex.Message,
+                CapReason: capReason, BonusExpAwarded: bonusAwarded);
         }
         finally
         {

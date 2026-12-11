@@ -204,6 +204,7 @@ public static class MauiProgram
         builder.Services.AddTransient<ActivityCreationPage>();
         builder.Services.AddTransient<BatchAddActivitiesPage>();
         builder.Services.AddTransient<ManageActivitiesPage>();
+        builder.Services.AddTransient<LevelCapsPage>();
         builder.Services.AddTransient<AttemptsPage>();
         builder.Services.AddTransient<DragonAttemptsPage>();
         builder.Services.AddTransient<ActiveDragonsPage>();

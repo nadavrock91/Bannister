@@ -95,6 +95,7 @@ public partial class ActivityGamePage
         int totalAwards = 0;
         int totalExpAwarded = 0;
         var bonusDetails = new List<string>();
+        var capReasons = new HashSet<string>(StringComparer.Ordinal);
         var awardedActivityIds = new HashSet<int>();
 
         await using (ExpAwarder.Current.BeginBatch())
@@ -121,9 +122,11 @@ public partial class ActivityGamePage
                         return;
                     }
 
-                    totalExpAwarded += awardResult.BaseExpRequested + awardResult.BonusExpRequested;
+                    totalExpAwarded += awardResult.ExpAwarded;
                     if (!string.IsNullOrEmpty(awardResult.BonusDetails))
                         bonusDetails.Add(awardResult.BonusDetails);
+                    if (!string.IsNullOrWhiteSpace(awardResult.CapReason))
+                        capReasons.Add(awardResult.CapReason);
                     totalAwards++;
                     awardedActivityIds.Add(activity.Id);
                 }
@@ -140,10 +143,13 @@ public partial class ActivityGamePage
             string bonusMessage = bonusDetails.Count > 0
                 ? $"\n\n{string.Join("\n", bonusDetails)}"
                 : "";
+            string capMessage = capReasons.Count > 0
+                ? $"\n\n{string.Join("\n", capReasons)}"
+                : "";
 
             await DisplayAlert(
                 "EXP Awarded!",
-                $"Awarded {totalExpAwarded} total EXP from {awardedActivityIds.Count} auto-award activit{(awardedActivityIds.Count == 1 ? "y" : "ies")} across {totalAwards} day{(totalAwards == 1 ? "" : "s")}.{bonusMessage}",
+                $"Awarded {totalExpAwarded} total EXP from {awardedActivityIds.Count} auto-award activit{(awardedActivityIds.Count == 1 ? "y" : "ies")} across {totalAwards} day{(totalAwards == 1 ? "" : "s")}.{bonusMessage}{capMessage}",
                 "OK");
 
             await RefreshExpAsync();

@@ -576,7 +576,7 @@ public partial class ActivityGamePage
             dayLabel = activity.IsImageOnly ? "" : $"{streakDisplayName} (Day {attempt.DaysAchieved + 1})";
         }
 
-        var (totalExp, bonusDetails) = await ProcessActivityCompletionAsync(
+        var (totalExp, bonusDetails, capReason) = await ProcessActivityCompletionAsync(
             activity,
             attemptVM.CurrentLevel,
             dayLabel);
@@ -590,13 +590,14 @@ public partial class ActivityGamePage
             .FirstOrDefault(a => a.IsActive);
 
         string bonusMessage = !string.IsNullOrEmpty(bonusDetails) ? $"\n{bonusDetails}" : "";
+        string capMessage = !string.IsNullOrWhiteSpace(capReason) ? $"\n{capReason}" : "";
 
         if (updatedAttempt != null)
         {
             int displayDays = GetAttemptDisplayDays(activity, updatedAttempt);
             string streakNote = streakBroke ? " (new attempt)" : "";
             await DisplayAlert($"Day Recorded! {streakNote}",
-                $"{(totalExp < 0 ? $"{totalExp} EXP" : $"+{totalExp} EXP")}{bonusMessage}\n\n" +
+                $"{(totalExp < 0 ? $"{totalExp} EXP" : $"+{totalExp} EXP")}{bonusMessage}{capMessage}\n\n" +
                 $"Streak: {displayDays} / {GetStreakTargetDays(activity)} days\n" +
                 $"Display Day Streak: {activity.DisplayDayStreak} days",
                 "Nice!");

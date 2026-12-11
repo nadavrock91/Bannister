@@ -34,15 +34,41 @@ public partial class ActivityGamePage
 
         var stack = new VerticalStackLayout { Spacing = 8 };
 
-        // Title
+        // Title and management link
+        var header = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 8
+        };
         var titleLabel = (new Label
         {
             Text = "🔒 Level Caps",
             FontSize = 14,
             FontAttributes = FontAttributes.Bold,
-            HorizontalOptions = LayoutOptions.Center
+            VerticalOptions = LayoutOptions.Center
         }).ThemeColor(Label.TextColorProperty, ThemeKey.WarningText, ThemeKey.PageText1, classifyPageText: true);
-        stack.Children.Add(titleLabel);
+        header.Add(titleLabel, 0, 0);
+
+        var manageButton = (new Button
+        {
+            Text = "Manage",
+            FontSize = 11,
+            HeightRequest = 32,
+            CornerRadius = 6,
+            Padding = new Thickness(10, 0)
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        manageButton.Clicked += async (_, _) =>
+        {
+            if (_game == null) return;
+            await Navigation.PushAsync(new LevelCapsPage(_auth, _games, _activities, _exp, _db, _game.GameId));
+        };
+        header.Add(manageButton, 1, 0);
+        stack.Children.Add(header);
 
         // Container for level cap items
         _levelCapsStack = new VerticalStackLayout { Spacing = 6 };
