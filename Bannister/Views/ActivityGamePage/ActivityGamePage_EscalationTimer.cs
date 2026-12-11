@@ -1,3 +1,4 @@
+using Bannister.Models;
 using Bannister.Services;
 
 namespace Bannister.Views;
@@ -17,6 +18,8 @@ public partial class ActivityGamePage
     // Level caps panel
     private Frame? _levelCapsFrame;
     private VerticalStackLayout? _levelCapsStack;
+    private Button? _setupEscalationButton;
+    private bool _showingEscalationSetup;
 
     private void AddLevelCapsButton(VerticalStackLayout stack)
     {
@@ -37,7 +40,7 @@ public partial class ActivityGamePage
             return;
 
         await Navigation.PushAsync(new LevelCapsPage(
-            _auth, _games, _activities, _exp, _db, _privacyMode, _game.GameId));
+            _auth, _games, _activities, _exp, _db, _privacyMode, _escalationCaps, _game.GameId));
     }
 
     /// <summary>
@@ -87,7 +90,7 @@ public partial class ActivityGamePage
         manageButton.Clicked += async (_, _) =>
         {
             if (_game == null) return;
-            await Navigation.PushAsync(new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode, _game.GameId));
+            await Navigation.PushAsync(new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode, _escalationCaps, _game.GameId));
         };
         header.Add(manageButton, 1, 0);
         stack.Children.Add(header);
@@ -95,6 +98,16 @@ public partial class ActivityGamePage
         // Container for level cap items
         _levelCapsStack = new VerticalStackLayout { Spacing = 6 };
         stack.Children.Add(_levelCapsStack);
+
+        _setupEscalationButton = (new Button
+        {
+            IsVisible = false,
+            CornerRadius = 8,
+            FontSize = 12
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _setupEscalationButton.Clicked += async (_, _) => await ShowNextEscalationSetupAsync();
+        stack.Children.Add(_setupEscalationButton);
 
         _levelCapsFrame.Content = stack;
         return _levelCapsFrame;
@@ -120,12 +133,17 @@ public partial class ActivityGamePage
 
         try
         {
+            _game = await _games.GetGameAsync(_auth.CurrentUsername, _game.GameId);
+            if (_game == null) return;
             // Get current level first
             var (currentLevel, _, _) = await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId);
             
             var levelCaps = await _exp.GetAllLevelCapsAsync(_auth.CurrentUsername, _game.GameId, currentLevel);
+            var escalationCaps = await _escalationCaps.GetProgressAsync(
+                _auth.CurrentUsername, _game.GameId, currentLevel, _game.UseEscalationCaps);
             int blockingCount = levelCaps.Count(cap =>
                 ExpService.EvaluateLevelCap(cap.activity, currentLevel).IsBlocking);
+            blockingCount += escalationCaps.Count(cap => cap.Evaluation.IsBlocking);
             if (btnLevelCaps != null)
             {
                 btnLevelCaps.Text = blockingCount > 0
@@ -135,7 +153,16 @@ public partial class ActivityGamePage
             
             _levelCapsStack.Children.Clear();
 
-            if (levelCaps.Count == 0)
+            var notSetUp = escalationCaps.FirstOrDefault(cap =>
+                cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp && !cap.Cap.LiftedAt.HasValue);
+            if (_setupEscalationButton != null)
+            {
+                _setupEscalationButton.IsVisible = _game.UseEscalationCaps && notSetUp != null && !_db.IsReadOnly;
+                if (notSetUp != null)
+                    _setupEscalationButton.Text = $"Set up Lv {notSetUp.Cap.Level} unlock";
+            }
+
+            if (levelCaps.Count == 0 && escalationCaps.Count == 0)
             {
                 _levelCapsFrame.IsVisible = false;
                 return;
@@ -293,11 +320,123 @@ public partial class ActivityGamePage
                 itemFrame.Content = itemGrid;
                 _levelCapsStack.Children.Add(itemFrame);
             }
+
+            foreach (var cap in escalationCaps)
+            {
+                var capFrame = (new Frame
+                {
+                    Padding = 8,
+                    CornerRadius = 8,
+                    HasShadow = false,
+                    BorderColor = Colors.Transparent
+                }).ThemeColor(VisualElement.BackgroundColorProperty,
+                    cap.Evaluation.IsBlocking ? ThemeKey.ErrorBackground : ThemeKey.SuccessBackground);
+                var capStack = new VerticalStackLayout { Spacing = 2 };
+                capStack.Children.Add((new Label
+                {
+                    Text = $"Escalation · Lv {cap.Cap.Level} · {cap.Cap.RequirementType}",
+                    FontSize = 12,
+                    FontAttributes = FontAttributes.Bold
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                capStack.Children.Add((new Label
+                {
+                    Text = $"{cap.RequirementText} — {cap.ProgressText} — {EscalationStatusText(cap.Evaluation, cap.Cap.Level)}",
+                    FontSize = 10,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                capFrame.Content = capStack;
+                _levelCapsStack.Children.Add(capFrame);
+            }
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"Error refreshing level caps panel: {ex.Message}");
+            if (_db.IsReadOnly && ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
+                await DisplayAlert("Fresh sync required", ex.Message, "OK");
         }
+    }
+
+    private static string EscalationStatusText(LevelCapEvaluation evaluation, int level) => evaluation.State switch
+    {
+        LevelCapState.Blocking => "Blocking now",
+        LevelCapState.WillBlock => $"Will block at Lv {level}",
+        LevelCapState.Satisfied => "Lifted",
+        _ => "Not enforced"
+    };
+
+    private async Task ShowNextEscalationSetupAsync(bool promptOnlyWhenMissing = false)
+    {
+        if (_game == null || !_game.UseEscalationCaps || _db.IsReadOnly || _showingEscalationSetup)
+            return;
+        _showingEscalationSetup = true;
+        try
+        {
+            int currentLevel = (await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId)).level;
+            if (currentLevel >= 100) return;
+            var caps = await _escalationCaps.GetCapsAsync(_auth.CurrentUsername, _game.GameId);
+            int nextLevel = EscalationCapService.NextMilestone(currentLevel);
+            int afterLifted = caps.Where(cap => cap.LiftedAt.HasValue)
+                .Select(cap => cap.Level + 10)
+                .DefaultIfEmpty(10)
+                .Max();
+            nextLevel = Math.Max(nextLevel, afterLifted);
+            var cap = caps.FirstOrDefault(item => item.Level == nextLevel);
+            if (cap == null)
+                cap = await _escalationCaps.EnsurePlaceholderAsync(_auth.CurrentUsername, _game.GameId, nextLevel);
+            else if (promptOnlyWhenMissing && cap.RequirementType != LevelCapRequirementType.NotSetUp)
+                return;
+
+            if (cap.RequirementType == LevelCapRequirementType.NotSetUp)
+                await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activities, cap);
+            await RefreshLevelCapsPanelAsync();
+            await RefreshActivitiesAsync();
+        }
+        finally
+        {
+            _showingEscalationSetup = false;
+        }
+    }
+
+    private void ShowEscalationCapsOption()
+    {
+        if (_game == null) return;
+        var body = new VerticalStackLayout { Spacing = 10 };
+        body.Children.Add((new Label
+        {
+            Text = "Use escalation caps for this game",
+            FontSize = 14,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        var toggle = new Switch
+        {
+            IsToggled = _game.UseEscalationCaps,
+            IsEnabled = !_db.IsReadOnly
+        };
+        body.Children.Add(toggle);
+        var save = (new Button { Text = "Save", CornerRadius = 8 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var cancel = (new Button { Text = "Cancel", CornerRadius = 8 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        footer.Children.Add(cancel);
+        footer.Children.Add(save);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += (_, _) => popup?.Close();
+        save.Clicked += async (_, _) =>
+        {
+            if (_db.IsReadOnly) return;
+            _game.UseEscalationCaps = toggle.IsToggled;
+            await _games.UpdateGameAsync(_game);
+            popup?.Close();
+            if (_game.UseEscalationCaps)
+                await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true);
+            await RefreshLevelCapsPanelAsync();
+        };
+        popup = ViewportPopup.Show(this, body, footer,
+            (new Label { Text = "Escalation caps", FontSize = 19, FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 520, 420);
     }
 
     /// <summary>

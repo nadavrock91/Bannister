@@ -113,6 +113,7 @@ public partial class ActivityGamePage
             await RefreshActivitiesAsync();
             await CheckAndShowMissingImagesPopup();
             await LoadChartDataAsync();
+            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true);
             
             System.Diagnostics.Debug.WriteLine($"[LOAD GAME] LoadGameAsync complete");
         }
@@ -680,6 +681,15 @@ public partial class ActivityGamePage
         filtered = ActivityFilterHelper.ApplyMetaFilter(filtered, _currentMetaFilter);
         filtered = ActivityFilterHelper.ApplySorting(filtered, sortPicker?.SelectedItem?.ToString() ?? "Last Used (Recent First)");
         filtered = ApplyManualPrioritySort(filtered);
+        var blockingUnlocks = _allActivities
+            .Where(vm => vm.Activity.IsLevelUnlock && vm.Activity.IsActive)
+            .OrderBy(vm => vm.Activity.ManualPriority ?? int.MaxValue)
+            .ToList();
+        if (blockingUnlocks.Count > 0)
+        {
+            var unlockIds = blockingUnlocks.Select(vm => vm.Id).ToHashSet();
+            filtered = blockingUnlocks.Concat(filtered.Where(vm => !unlockIds.Contains(vm.Id))).ToList();
+        }
         _currentlyVisibleActivities = filtered.ToList();
 
         System.Diagnostics.Debug.WriteLine(

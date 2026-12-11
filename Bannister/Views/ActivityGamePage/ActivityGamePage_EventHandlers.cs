@@ -31,6 +31,7 @@ public partial class ActivityGamePage
 
         // Calculate totals and process each activity
         int totalExp = 0;
+        bool escalationCapLifted = false;
         var details = new List<string>();
 
         await using (selected.Count > 1 ? ExpAwarder.Current.BeginBatch() : null)
@@ -51,6 +52,7 @@ public partial class ActivityGamePage
                 var displayName = activityVM.Activity.IsImageOnly ? "" : activityVM.Name;
                 string bonusDetails = award.BonusDetails;
                 totalExp += award.ExpAwarded;
+                escalationCapLifted |= award.EscalationCapLifted;
 
                 // Update ViewModel with new values from activity
                 activityVM.DisplayDayStreak = activityVM.Activity.DisplayDayStreak;
@@ -111,6 +113,8 @@ public partial class ActivityGamePage
         string sign2 = totalExp >= 0 ? "+" : "";
         string levelUpMsg = leveledUp ? $"\n\n🎉 LEVEL UP! Now Level {levelAfter}!" : "";
         await DisplayAlert("EXP Applied", $"Total: {sign2}{totalExp} EXP{levelUpMsg}\n\n{string.Join("\n", details)}", "OK");
+        if (escalationCapLifted)
+            await ShowNextEscalationSetupAsync();
         await PromptForAutoAwardSuggestionsAsync();
     }
 
@@ -898,6 +902,10 @@ public partial class ActivityGamePage
         else if (result == "Refresh")
         {
             await RefreshActivitiesAsync();
+        }
+        else if (result == "Escalation Caps")
+        {
+            ShowEscalationCapsOption();
         }
         else if (result == "Manual EXP Adjustment")
         {

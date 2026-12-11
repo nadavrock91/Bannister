@@ -45,6 +45,12 @@ public class Activity
     // Possible activity - idea for future, not yet active
     public bool IsPossible { get; set; } = false;
 
+    /// <summary>True for a generated one-click escalation unlock activity.</summary>
+    public bool IsLevelUnlock { get; set; } = false;
+
+    /// <summary>The escalation cap unlocked by this generated activity.</summary>
+    public int LevelUnlockCapId { get; set; } = 0;
+
     // Activity has not been tried in real life yet
     public bool IsToBeTested { get; set; } = false;
 

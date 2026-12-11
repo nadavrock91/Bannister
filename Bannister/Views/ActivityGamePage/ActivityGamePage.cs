@@ -34,6 +34,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
     private readonly IdeaLoggerService? _ideaLogger;
     private readonly ActivitySuggestionService _activitySuggestions;
     private readonly LastCalculatedLocationService _lastCalculated;
+    private readonly EscalationCapService _escalationCaps;
 
     // State
     private string _gameId = "";
@@ -134,7 +135,8 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
         StreakGoalService streakGoals, DailyCheckService dailyChecks, ActivityGroupingService groupingService,
         PendingActivityIdeaService pendingIdeas, IdeasService ideas,
         ActivitySuggestionService activitySuggestions,
-        LastCalculatedLocationService lastCalculated)
+        LastCalculatedLocationService lastCalculated,
+        EscalationCapService escalationCaps)
     {
         _auth = auth;
         _games = games;
@@ -153,6 +155,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
         _ideaLogger = Application.Current?.Handler?.MauiContext?.Services.GetService<IdeaLoggerService>();
         _activitySuggestions = activitySuggestions;
         _lastCalculated = lastCalculated;
+        _escalationCaps = escalationCaps;
 
         Title = "Game";
 

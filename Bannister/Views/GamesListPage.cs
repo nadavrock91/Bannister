@@ -31,6 +31,8 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
     private readonly PrivacyModeService _privacyMode;
     private readonly ActivitySuggestionService _activitySuggestions;
     private readonly LastCalculatedLocationService _lastCalculated;
+    private readonly AppSettingsService _appSettings;
+    private readonly EscalationCapService _escalationCaps;
     private bool _isNavigating = false;
     
     private FlexLayout _gamesGrid;
@@ -43,7 +45,9 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         ActivityGroupingService groupingService,
         PrivacyModeService privacyMode,
         ActivitySuggestionService activitySuggestions,
-        LastCalculatedLocationService lastCalculated)
+        LastCalculatedLocationService lastCalculated,
+        AppSettingsService appSettings,
+        EscalationCapService escalationCaps)
     {
         _auth = auth;
         _games = games;
@@ -54,6 +58,8 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         _privacyMode = privacyMode;
         _activitySuggestions = activitySuggestions;
         _lastCalculated = lastCalculated;
+        _appSettings = appSettings;
+        _escalationCaps = escalationCaps;
         
         Title = "Games";
 
@@ -210,7 +216,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
           .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         btnLevelCaps.Clicked += async (_, _) =>
             await Navigation.PushAsync(
-                new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode));
+                new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode, _escalationCaps));
         mainStack.Children.Add(btnLevelCaps);
 
         // ===== GROUPINGS SECTION =====
@@ -648,14 +654,57 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             };
             if (gameVisibility < 0) return;
 
+            string? escalationDefault = await _appSettings.GetAsync(
+                _auth.CurrentUsername, AppSettingsService.EscalationCapsNewGamesKey);
+            bool useEscalationCaps = await PromptEscalationCapsChoiceAsync(escalationDefault != "0");
+
             var game = await _games.CreateGameAsync(
                 _auth.CurrentUsername,
                 name.Trim());
             game.GameVisibility = gameVisibility;
+            game.UseEscalationCaps = useEscalationCaps;
             await _games.UpdateGameAsync(game);
+            if (useEscalationCaps)
+            {
+                var cap = await _escalationCaps.EnsurePlaceholderAsync(
+                    _auth.CurrentUsername, game.GameId, 10);
+                await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activities, cap);
+            }
             await ShowActivitySuggestionsAsync(game);
             await LoadGamesAsync();
         }
+    }
+
+    private Task<bool> PromptEscalationCapsChoiceAsync(bool initialValue)
+    {
+        var completion = new TaskCompletionSource<bool>();
+        var toggle = new Switch { IsToggled = initialValue };
+        var body = new VerticalStackLayout { Spacing = 10 };
+        body.Children.Add((new Label
+        {
+            Text = "Use escalation caps",
+            FontSize = 16,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        body.Children.Add((new Label
+        {
+            Text = "Adds milestone caps at Lv 10, 20, 30, and onward. You can change this later.",
+            FontSize = 12
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        body.Children.Add(toggle);
+        var continueButton = (new Button { Text = "Continue", CornerRadius = 8 })
+            .ThemeColor(BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        ViewportPopupHandle? popup = null;
+        continueButton.Clicked += (_, _) =>
+        {
+            popup?.Close();
+            completion.TrySetResult(toggle.IsToggled);
+        };
+        popup = ViewportPopup.Show(this, body, continueButton,
+            (new Label { Text = "New game", FontSize = 19, FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 520, 420);
+        return completion.Task;
     }
 
     private async Task ShowActivitySuggestionsAsync(Game game)

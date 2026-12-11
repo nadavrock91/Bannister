@@ -7,10 +7,27 @@ namespace Bannister.Views;
 public sealed class LevelCapsPage : ModeThemedPage
 {
     private sealed record CapRow(
-        Activity Activity,
+        Activity? Activity,
+        EscalationCapProgress? Escalation,
         string GameName,
         int CurrentLevel,
-        LevelCapEvaluation Evaluation);
+        LevelCapEvaluation Evaluation)
+    {
+        public int Level => Activity?.LevelCapAt ?? Escalation!.Cap.Level;
+        public string RequirementType => Activity != null ? "Streak" : Escalation!.Cap.RequirementType switch
+        {
+            LevelCapRequirementType.NotSetUp => "Not set up",
+            LevelCapRequirementType.UnlockOnce => "Unlock once",
+            LevelCapRequirementType.TotalAmount => "Total amount",
+            LevelCapRequirementType.TotalDays => "Total days",
+            _ => "Streak"
+        };
+        public string Requirement => Activity?.Name ?? Escalation!.RequirementText;
+        public string Progress => Activity != null
+            ? $"streak {Activity.DisplayDayStreak} / {Activity.LevelCapStreakRequired}"
+            : Escalation!.ProgressText;
+        public bool IsEscalation => Escalation != null;
+    }
 
     private readonly AuthService _auth;
     private readonly GameService _gamesService;
@@ -18,15 +35,19 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly ExpService _exp;
     private readonly DatabaseService _db;
     private readonly PrivacyModeService _privacyMode;
+    private readonly EscalationCapService _escalationCaps;
     private readonly string? _initialGameId;
 
     private readonly Picker _gameFilter = new();
     private readonly Switch _blockingOnly = new();
+    private readonly Switch _escalationEnabled = new();
+    private readonly Grid _escalationToggleRow = new() { IsVisible = false };
     private readonly VerticalStackLayout _gridHost = new() { Spacing = 8 };
     private readonly VerticalStackLayout _noCapsContent = new() { Spacing = 4, IsVisible = false };
     private readonly Label _summary;
     private readonly Label _readOnlyNotice;
     private readonly Button _addButton;
+    private readonly Button _addLegacyButton;
     private readonly Button _editButton;
     private readonly Button _removeButton;
     private readonly Button _toggleButton;
@@ -34,7 +55,8 @@ public sealed class LevelCapsPage : ModeThemedPage
     private List<Game> _games = [];
     private List<Activity> _allActivities = [];
     private List<CapRow> _visibleRows = [];
-    private Activity? _selectedActivity;
+    private HashSet<string> _gamesWithCaps = new(StringComparer.OrdinalIgnoreCase);
+    private CapRow? _selectedRow;
     private bool _loadedInitialFilter;
     private bool _noCapsExpanded;
     private bool _isLoading;
@@ -48,8 +70,9 @@ public sealed class LevelCapsPage : ModeThemedPage
         ActivityService activitiesService,
         ExpService exp,
         DatabaseService db,
-        PrivacyModeService privacyMode)
-        : this(auth, gamesService, activitiesService, exp, db, privacyMode, null)
+        PrivacyModeService privacyMode,
+        EscalationCapService escalationCaps)
+        : this(auth, gamesService, activitiesService, exp, db, privacyMode, escalationCaps, null)
     {
     }
 
@@ -60,6 +83,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         ExpService exp,
         DatabaseService db,
         PrivacyModeService privacyMode,
+        EscalationCapService escalationCaps,
         string? initialGameId)
     {
         _auth = auth;
@@ -68,6 +92,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         _exp = exp;
         _db = db;
         _privacyMode = privacyMode;
+        _escalationCaps = escalationCaps;
         _initialGameId = initialGameId;
         Title = "Level Caps";
 
@@ -79,12 +104,14 @@ public sealed class LevelCapsPage : ModeThemedPage
         _readOnlyNotice.IsVisible = _db.IsReadOnly;
 
         _addButton = ActionButton("Add cap", ThemeKey.SuccessButtonBackground);
+        _addLegacyButton = ActionButton("Add legacy streak cap", ThemeKey.SecondaryButtonBackground);
         _editButton = ActionButton("Edit", ThemeKey.SecondaryButtonBackground);
         _removeButton = ActionButton("Remove cap", ThemeKey.ErrorButtonBackground);
         _toggleButton = ActionButton("Enable activity", ThemeKey.WarningButtonBackground);
 
-        _addButton.Clicked += (_, _) => ShowCapEditor(null);
-        _editButton.Clicked += (_, _) => ShowCapEditor(_selectedActivity);
+        _addButton.Clicked += (_, _) => ShowEscalationAddEditor();
+        _addLegacyButton.Clicked += (_, _) => ShowCapEditor(null);
+        _editButton.Clicked += (_, _) => EditSelectedCap();
         _removeButton.Clicked += (_, _) => ShowRemoveConfirmation();
         _toggleButton.Clicked += async (_, _) => await ToggleActivityAsync();
 
@@ -100,7 +127,14 @@ public sealed class LevelCapsPage : ModeThemedPage
             PrivacyModeService.ModeChanged += OnDisplayModeChanged;
             _subscribedToModeChanges = true;
         }
-        await LoadAsync();
+        try
+        {
+            await LoadAsync();
+        }
+        catch (InvalidOperationException ex) when (_db.IsReadOnly && ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
+        {
+            await DisplayAlert("Fresh sync required", ex.Message, "OK");
+        }
     }
 
     protected override void OnDisappearing()
@@ -166,6 +200,13 @@ public sealed class LevelCapsPage : ModeThemedPage
         blockingStack.Children.Add(_blockingOnly);
         filters.Add(blockingStack, 1, 0);
         content.Children.Add(filters);
+        _escalationToggleRow.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        _escalationToggleRow.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        _escalationToggleRow.ColumnSpacing = 12;
+        _escalationToggleRow.Add(PageText("Use escalation caps for this game", 13, ThemeKey.PageText1, FontAttributes.Bold), 0, 0);
+        _escalationEnabled.Toggled += OnEscalationEnabledToggled;
+        _escalationToggleRow.Add(_escalationEnabled, 1, 0);
+        content.Children.Add(_escalationToggleRow);
         content.Children.Add(_summary);
 
         var gridScroll = new ScrollView
@@ -183,6 +224,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center
         };
         actions.Children.Add(_addButton);
+        actions.Children.Add(_addLegacyButton);
         actions.Children.Add(_editButton);
         actions.Children.Add(_removeButton);
         actions.Children.Add(_toggleButton);
@@ -242,8 +284,10 @@ public sealed class LevelCapsPage : ModeThemedPage
             ? 0
             : _games.FindIndex(game => string.Equals(game.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase)) + 1;
         _gameFilter.SelectedIndex = Math.Max(0, selectedIndex);
+        UpdateEscalationToggle();
         _isLoading = false;
-        RebuildGrid();
+        int rebuildVersion = ++_rebuildVersion;
+        await RebuildGridAsync(rebuildVersion);
     }
 
     private void RebuildGrid()
@@ -253,6 +297,37 @@ public sealed class LevelCapsPage : ModeThemedPage
 
         int rebuildVersion = ++_rebuildVersion;
         _ = RebuildGridAsync(rebuildVersion);
+        UpdateEscalationToggle();
+    }
+
+    private void UpdateEscalationToggle()
+    {
+        string? gameId = SelectedGameId();
+        var game = _games.FirstOrDefault(item => item.GameId == gameId);
+        _escalationToggleRow.IsVisible = game != null;
+        if (game != null)
+        {
+            _escalationEnabled.IsEnabled = !_db.IsReadOnly;
+            _escalationEnabled.IsToggled = game.UseEscalationCaps;
+        }
+    }
+
+    private async void OnEscalationEnabledToggled(object? sender, ToggledEventArgs e)
+    {
+        if (_isLoading || _db.IsReadOnly) return;
+        string? gameId = SelectedGameId();
+        var game = _games.FirstOrDefault(item => item.GameId == gameId);
+        if (game == null || game.UseEscalationCaps == e.Value) return;
+        game.UseEscalationCaps = e.Value;
+        await _gamesService.UpdateGameAsync(game);
+        if (e.Value)
+        {
+            int level = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
+            var cap = await _escalationCaps.EnsurePlaceholderAsync(
+                _auth.CurrentUsername, game.GameId, EscalationCapService.NextMilestone(level));
+            await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activitiesService, cap);
+        }
+        await LoadAsync();
     }
 
     private async Task RebuildGridAsync(int rebuildVersion)
@@ -275,19 +350,37 @@ public sealed class LevelCapsPage : ModeThemedPage
             .Select(activity =>
             {
                 int level = levels.GetValueOrDefault(activity.Game, 1);
-                return new CapRow(activity, gameNames[activity.Game], level, ExpService.EvaluateLevelCap(activity, level));
+                return new CapRow(activity, null, gameNames[activity.Game], level, ExpService.EvaluateLevelCap(activity, level));
             })
+            .ToList();
+
+        foreach (var game in relevantGames)
+        {
+            int level = levels.GetValueOrDefault(game.GameId, 1);
+            var escalationRows = await _escalationCaps.GetProgressAsync(
+                _auth.CurrentUsername, game.GameId, level, game.UseEscalationCaps);
+            visibleRows.AddRange(escalationRows.Select(progress =>
+                new CapRow(null, progress, game.DisplayName, level, progress.Evaluation)));
+        }
+
+        var gamesWithCaps = visibleRows
+            .Select(row => row.Activity?.Game ?? row.Escalation!.Cap.GameId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        visibleRows = visibleRows
             .Where(row => !_blockingOnly.IsToggled || row.Evaluation.IsBlocking)
-            .OrderBy(row => gameOrder[row.Activity.Game])
-            .ThenBy(row => row.Activity.Name, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(row => gameOrder[row.Activity?.Game ?? row.Escalation!.Cap.GameId])
+            .ThenBy(row => row.Level)
+            .ThenBy(row => row.Requirement, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (rebuildVersion != _rebuildVersion)
             return;
 
         _visibleRows = visibleRows;
+        _gamesWithCaps = gamesWithCaps;
 
-        _selectedActivity = null;
+        _selectedRow = null;
         _gridHost.Children.Clear();
         _summary.Text = _visibleRows.Count == 0 && !string.IsNullOrWhiteSpace(gameId)
             ? "No level caps in this game yet"
@@ -295,40 +388,38 @@ public sealed class LevelCapsPage : ModeThemedPage
 
         var headers = new List<string>
         {
-            "Game", "Activity", "Active", "Cap level", "Required streak",
-            "Current game level", "Current displayed streak", "Status"
+            "Game", "Cap level", "Requirement type", "Requirement",
+            "Progress", "Status", "Marker"
         };
         var rows = _visibleRows.Select(row => new List<string>
         {
             row.GameName,
-            row.Activity.Name,
-            row.Activity.IsActive ? "Yes" : "No",
-            row.Activity.LevelCapAt.ToString(CultureInfo.InvariantCulture),
-            row.Activity.LevelCapStreakRequired.ToString(CultureInfo.InvariantCulture),
-            row.CurrentLevel.ToString(CultureInfo.InvariantCulture),
-            row.Activity.DisplayDayStreak.ToString(CultureInfo.InvariantCulture),
-            StatusText(row)
+            row.Level.ToString(CultureInfo.InvariantCulture),
+            row.RequirementType,
+            row.Requirement,
+            row.Progress,
+            StatusText(row),
+            row.IsEscalation ? "Escalation" : "Legacy"
         }).ToList();
 
         var grid = DataGridView.Create(headers, rows)
             .WithSorting()
             .WithSortableTextColumn("Game", index => _visibleRows[index].GameName)
-            .WithSortableTextColumn("Activity", index => _visibleRows[index].Activity.Name)
-            .WithSortableTextColumn("Active", index => _visibleRows[index].Activity.IsActive ? "Yes" : "No")
-            .WithSortableNumberColumn("Cap level", index => _visibleRows[index].Activity.LevelCapAt)
-            .WithSortableNumberColumn("Required streak", index => _visibleRows[index].Activity.LevelCapStreakRequired)
-            .WithSortableNumberColumn("Current game level", index => _visibleRows[index].CurrentLevel)
-            .WithSortableNumberColumn("Current displayed streak", index => _visibleRows[index].Activity.DisplayDayStreak)
+            .WithSortableNumberColumn("Cap level", index => _visibleRows[index].Level)
+            .WithSortableTextColumn("Requirement type", index => _visibleRows[index].RequirementType)
+            .WithSortableTextColumn("Requirement", index => _visibleRows[index].Requirement)
+            .WithSortableTextColumn("Progress", index => _visibleRows[index].Progress)
             .WithSortableTextColumn("Status", index => StatusText(_visibleRows[index]))
+            .WithSortableTextColumn("Marker", index => _visibleRows[index].IsEscalation ? "Escalation" : "Legacy")
             .WithWrappedColumn("Status", 360)
-            .WithWrappedColumn("Activity", 260)
+            .WithWrappedColumn("Requirement", 300)
             .WithRowBackgroundColor(index => _visibleRows[index].Evaluation.IsBlocking
                 ? AppColors.Get(ThemeKey.ErrorBackground)
                 : null)
             .OnCellTapped((_, args) =>
             {
                 if (args.OriginalRowIndex >= 0 && args.OriginalRowIndex < _visibleRows.Count)
-                    _selectedActivity = _visibleRows[args.OriginalRowIndex].Activity;
+                    _selectedRow = _visibleRows[args.OriginalRowIndex];
                 UpdateActionState();
             })
             .Build();
@@ -341,12 +432,8 @@ public sealed class LevelCapsPage : ModeThemedPage
     private void BuildNoCapsList(IEnumerable<Game> relevantGames)
     {
         _noCapsContent.Children.Clear();
-        var cappedGameIds = _allActivities
-            .Where(activity => activity.HasLevelCap)
-            .Select(activity => activity.Game)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var noCaps = relevantGames
-            .Where(game => !cappedGameIds.Contains(game.GameId))
+            .Where(game => !_gamesWithCaps.Contains(game.GameId))
             .OrderBy(game => game.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -360,11 +447,14 @@ public sealed class LevelCapsPage : ModeThemedPage
             _noCapsContent.Children.Add(CardText(game.DisplayName, 13, ThemeKey.CardText1));
     }
 
-    private static string StatusText(CapRow row) => row.Evaluation.State switch
+    private static string StatusText(CapRow row) =>
+        row.IsEscalation && row.Escalation!.Cap.RequirementType == LevelCapRequirementType.NotSetUp
+            ? "Not set up"
+            : row.Evaluation.State switch
     {
-        LevelCapState.Blocking => $"Blocking now — Lv {row.Activity.LevelCapAt} reached, streak {row.Activity.DisplayDayStreak} of {row.Activity.LevelCapStreakRequired}",
-        LevelCapState.WillBlock => $"Will block at Lv {row.Activity.LevelCapAt}",
-        LevelCapState.Satisfied => "Satisfied",
+        LevelCapState.Blocking => "Blocking now",
+        LevelCapState.WillBlock => $"Will block at Lv {row.Level}",
+        LevelCapState.Satisfied => row.IsEscalation ? "Lifted" : "Satisfied",
         _ => "Inactive"
     };
 
@@ -377,12 +467,85 @@ public sealed class LevelCapsPage : ModeThemedPage
     private void UpdateActionState()
     {
         bool canWrite = !_db.IsReadOnly;
-        bool hasSelection = _selectedActivity != null;
+        bool hasSelection = _selectedRow != null;
         _addButton.IsEnabled = canWrite;
+        _addLegacyButton.IsEnabled = canWrite;
         _editButton.IsEnabled = canWrite && hasSelection;
         _removeButton.IsEnabled = canWrite && hasSelection;
-        _toggleButton.IsEnabled = canWrite && hasSelection;
-        _toggleButton.Text = _selectedActivity?.IsActive == true ? "Disable activity" : "Enable activity";
+        _toggleButton.IsEnabled = canWrite && _selectedRow?.Activity != null;
+        _toggleButton.Text = _selectedRow?.Activity?.IsActive == true ? "Disable activity" : "Enable activity";
+    }
+
+    private void EditSelectedCap()
+    {
+        if (_selectedRow?.Activity != null)
+        {
+            ShowCapEditor(_selectedRow.Activity);
+            return;
+        }
+        if (_selectedRow?.Escalation != null)
+            _ = EditEscalationAsync(_selectedRow.Escalation.Cap);
+    }
+
+    private async Task EditEscalationAsync(EscalationLevelCap cap)
+    {
+        if (!EnsureWritable()) return;
+        await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activitiesService, cap);
+        await LoadAsync();
+    }
+
+    private void ShowEscalationAddEditor()
+    {
+        if (!EnsureWritable()) return;
+        var body = new VerticalStackLayout { Spacing = 10 };
+        var gamePicker = InputPicker("Choose a game");
+        gamePicker.ItemsSource = _games.Select(game => game.DisplayName).ToList();
+        int gameIndex = _games.FindIndex(game => game.GameId == SelectedGameId());
+        gamePicker.SelectedIndex = gameIndex >= 0 ? gameIndex : (_games.Count > 0 ? 0 : -1);
+        var levelEntry = InputEntry("10");
+        var validation = CardText("", 12, ThemeKey.CardText2);
+        body.Children.Add(CardText("Game", 12, ThemeKey.CardText2, FontAttributes.Bold));
+        body.Children.Add(gamePicker);
+        body.Children.Add(CardText("Cap level", 12, ThemeKey.CardText2, FontAttributes.Bold));
+        body.Children.Add(levelEntry);
+        body.Children.Add(validation);
+        var next = ActionButton("Next", ThemeKey.SuccessButtonBackground);
+        var cancel = ActionButton("Cancel", ThemeKey.SecondaryButtonBackground);
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        footer.Children.Add(cancel);
+        footer.Children.Add(next);
+        ViewportPopupHandle? popup = null;
+        void Validate()
+        {
+            bool valid = gamePicker.SelectedIndex >= 0 && int.TryParse(
+                (levelEntry.Text ?? "").ReplaceLineEndings("\n").Trim(),
+                NumberStyles.Integer, CultureInfo.InvariantCulture, out int level) &&
+                level is >= 10 and <= 100 && level % 10 == 0;
+            next.IsEnabled = valid;
+            validation.Text = valid ? "Ready." : "Choose a game and enter a multiple of 10 from 10 to 100.";
+        }
+        gamePicker.SelectedIndexChanged += (_, _) => Validate();
+        levelEntry.TextChanged += (_, _) => Validate();
+        cancel.Clicked += (_, _) => popup?.Close();
+        next.Clicked += async (_, _) =>
+        {
+            int index = gamePicker.SelectedIndex;
+            int.TryParse((levelEntry.Text ?? "").ReplaceLineEndings("\n").Trim(), out int level);
+            var game = _games[index];
+            var existing = await _escalationCaps.GetCapAsync(_auth.CurrentUsername, game.GameId, level);
+            if (existing != null)
+            {
+                validation.Text = "An escalation cap already exists at that level.";
+                return;
+            }
+            var cap = await _escalationCaps.EnsurePlaceholderAsync(_auth.CurrentUsername, game.GameId, level);
+            popup?.Close();
+            await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activitiesService, cap);
+            await LoadAsync();
+        };
+        popup = ViewportPopup.Show(this, body, footer,
+            CardText("Add escalation cap", 19, ThemeKey.CardText1, FontAttributes.Bold), 520, 500);
+        Validate();
     }
 
     private void ShowCapEditor(Activity? existing)
@@ -513,13 +676,13 @@ public sealed class LevelCapsPage : ModeThemedPage
 
     private void ShowRemoveConfirmation()
     {
-        if (!EnsureWritable() || _selectedActivity == null)
+        if (!EnsureWritable() || _selectedRow == null)
             return;
 
-        Activity target = _selectedActivity;
+        CapRow selected = _selectedRow;
         var body = new VerticalStackLayout { Spacing = 8 };
         body.Children.Add(CardText(
-            $"Remove the cap from {target.Name}? The saved cap level and required streak values will be kept.",
+            $"Remove the Lv {selected.Level} cap for {selected.Requirement}?",
             14,
             ThemeKey.CardText1));
         var remove = ActionButton("Remove cap", ThemeKey.ErrorButtonBackground);
@@ -532,8 +695,15 @@ public sealed class LevelCapsPage : ModeThemedPage
         remove.Clicked += async (_, _) =>
         {
             if (!EnsureWritable()) return;
-            target.HasLevelCap = false;
-            await _activitiesService.UpdateActivityAsync(target);
+            if (selected.Activity != null)
+            {
+                selected.Activity.HasLevelCap = false;
+                await _activitiesService.UpdateActivityAsync(selected.Activity);
+            }
+            else if (selected.Escalation != null)
+            {
+                await _escalationCaps.RemoveAsync(selected.Escalation.Cap);
+            }
             popup?.Close();
             await LoadAsync();
         };
@@ -548,10 +718,10 @@ public sealed class LevelCapsPage : ModeThemedPage
 
     private async Task ToggleActivityAsync()
     {
-        if (!EnsureWritable() || _selectedActivity == null)
+        if (!EnsureWritable() || _selectedRow?.Activity == null)
             return;
-        _selectedActivity.IsActive = !_selectedActivity.IsActive;
-        await _activitiesService.UpdateActivityAsync(_selectedActivity);
+        _selectedRow.Activity.IsActive = !_selectedRow.Activity.IsActive;
+        await _activitiesService.UpdateActivityAsync(_selectedRow.Activity);
         await LoadAsync();
     }
 

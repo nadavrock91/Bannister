@@ -48,6 +48,9 @@ public class Game
     /// </summary>
     public int GameVisibility { get; set; } = 1;
 
+    /// <summary>Whether milestone escalation caps are enforced for this game.</summary>
+    public bool UseEscalationCaps { get; set; } = false;
+
     /// <summary>
     /// Last time GameVisibility was changed.
     /// Set to UtcNow on first load if null.

@@ -71,6 +71,7 @@ public class OptionsPopupPage : ContentPage
             ("🔧", "Run SQL (Dev)", AppColors.Get(ThemeKey.NeutralDarkButton)),
             ("📊", "View Activity Log", AppColors.Get(ThemeKey.InfoText)),
             ("🔄", "Refresh", AppColors.Get(ThemeKey.SuccessButtonBackground)),
+            ("🔒", "Escalation Caps", AppColors.Get(ThemeKey.WarningText)),
             ("✏️", "Manual EXP Adjustment", AppColors.Get(ThemeKey.WarningText)),
             ("📁", "Change Category (All on Page)", AppColors.Get(ThemeKey.WarningText)),
             ("💡", "Set All as Possible (All on Page)", AppColors.Get(ThemeKey.HighlightVioletText)),

@@ -14,6 +14,7 @@ public sealed class AppSetting
 
 public partial class AppSettingsService
 {
+    public const string EscalationCapsNewGamesKey = "escalation_caps_new_games";
     private readonly DatabaseService _db;
     private bool _initialized;
 

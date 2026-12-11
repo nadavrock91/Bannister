@@ -78,6 +78,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<ActivitySuggestionService>();
         builder.Services.AddSingleton<ExpService>();
         builder.Services.AddSingleton<ExpAwarder>();
+        builder.Services.AddSingleton<EscalationCapService>();
         builder.Services.AddSingleton<OuterGameService>();
         builder.Services.AddSingleton<DragonService>();
         builder.Services.AddSingleton<AttemptService>();

@@ -472,6 +472,10 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<User>();
             await _db!.CreateTableAsync<Game>();
             await _db!.CreateTableAsync<Activity>();
+            await _db!.CreateTableAsync<EscalationLevelCap>();
+            await _db!.ExecuteAsync(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_escalation_cap_game_level " +
+                "ON escalation_level_caps(Username, GameId, Level)");
             await _db!.CreateTableAsync<Dragon>();
             await _db!.CreateTableAsync<ExpState>();
             await _db!.CreateTableAsync<ExpLog>();
@@ -599,6 +603,12 @@ namespace Bannister.Services
             await _db!.ExecuteAsync("UPDATE dev_workflow_steps SET RequireGitUpToDate = 0 WHERE RequireGitUpToDate IS NULL");
             await _db!.ExecuteAsync("UPDATE dev_workflow_device_settings SET LegacyRepoMigrated = 0 WHERE LegacyRepoMigrated IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StreakTargetDays INTEGER DEFAULT 365"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE games ADD COLUMN UseEscalationCaps INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN IsLevelUnlock INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN LevelUnlockCapId INTEGER NOT NULL DEFAULT 0"); } catch { }
+            await _db!.ExecuteAsync("UPDATE games SET UseEscalationCaps = 0 WHERE UseEscalationCaps IS NULL");
+            await _db!.ExecuteAsync("UPDATE game_activities SET IsLevelUnlock = 0 WHERE IsLevelUnlock IS NULL");
+            await _db!.ExecuteAsync("UPDATE game_activities SET LevelUnlockCapId = 0 WHERE LevelUnlockCapId IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StreakTotalDaysCap INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StreakCapReachedNote TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE backup_locations ADD COLUMN RcloneRemote TEXT NOT NULL DEFAULT ''"); } catch { }

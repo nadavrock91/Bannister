@@ -81,6 +81,19 @@ namespace Bannister.Services
             return new(LevelCapState.WillBlock, false);
         }
 
+        public static LevelCapEvaluation EvaluateLevelCap(
+            EscalationLevelCap cap, int currentLevel, int currentAmount, bool enabled = true)
+        {
+            if (!enabled)
+                return new(LevelCapState.Inactive, false);
+            if (cap.LiftedAt.HasValue ||
+                cap.RequirementType != LevelCapRequirementType.NotSetUp && currentAmount >= cap.RequiredAmount)
+                return new(LevelCapState.Satisfied, false);
+            if (currentLevel >= cap.Level)
+                return new(LevelCapState.Blocking, true);
+            return new(LevelCapState.WillBlock, false);
+        }
+
         /// <summary>
         /// Check if there's an active level cap blocking EXP gain.
         /// Returns the blocking activity if capped, null otherwise.
@@ -170,7 +183,45 @@ namespace Bannister.Services
                         .ToList();
                     var blockingActivity = cappedActivities
                         .FirstOrDefault(a => EvaluateLevelCap(a, currentLevel).IsBlocking);
-                    if (blockingActivity != null)
+                    EscalationLevelCap? blockingEscalationCap = null;
+                    int escalationProgress = 0;
+                    Activity? escalationTarget = null;
+                    var gameRow = db.Table<Game>()
+                        .Where(row => row.Username == username && row.GameId == game)
+                        .FirstOrDefault();
+                    if (gameRow?.UseEscalationCaps == true)
+                    {
+                        var escalationCaps = db.Table<EscalationLevelCap>()
+                            .Where(cap => cap.Username == username && cap.GameId == game)
+                            .ToList();
+                        foreach (var escalationCap in escalationCaps.OrderBy(cap => cap.Level))
+                        {
+                            escalationTarget = escalationCap.TargetActivityId > 0
+                                ? db.Table<Activity>().FirstOrDefault(activity => activity.Id == escalationCap.TargetActivityId)
+                                : null;
+                            escalationProgress = escalationCap.RequirementType switch
+                            {
+                                LevelCapRequirementType.UnlockOnce or LevelCapRequirementType.TotalAmount =>
+                                    Math.Max(0, (escalationTarget?.TimesCompleted ?? escalationCap.BaselineAmount) - escalationCap.BaselineAmount),
+                                LevelCapRequirementType.Streak => escalationTarget?.DisplayDayStreak ?? 0,
+                                LevelCapRequirementType.TotalDays => db.Table<ExpLog>()
+                                    .Where(log => log.Username == username && log.Game == game &&
+                                        log.ActivityId == escalationCap.TargetActivityId && log.LoggedAt >= escalationCap.CreatedAt)
+                                    .ToList()
+                                    .Select(log => log.LoggedAt.ToLocalTime().Date)
+                                    .Distinct()
+                                    .Count(),
+                                _ => 0
+                            };
+                            if (EvaluateLevelCap(escalationCap, currentLevel, escalationProgress).IsBlocking)
+                            {
+                                blockingEscalationCap = escalationCap;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (blockingActivity != null || blockingEscalationCap != null)
                     {
                         // Calculate how much EXP would be needed to level up
                         int expForNextLevel = ExpEngine.CumulativeExpForLevel(currentLevel + 1);
@@ -182,9 +233,19 @@ namespace Bannister.Services
                             int maxAllowedExp = expForNextLevel - 1;
                             actualDeltaExp = Math.Max(0, maxAllowedExp - currentExp);
 
-                            blockedReason = $"Level capped at {blockingActivity.LevelCapAt} by '{blockingActivity.Name}' " +
-                                           $"(need {blockingActivity.LevelCapStreakRequired}-day streak, current: {blockingActivity.DisplayDayStreak})";
-                            capReason = $"Capped: Lv {blockingActivity.LevelCapAt} needs a {blockingActivity.LevelCapStreakRequired}-day streak on {blockingActivity.Name}";
+                            if (blockingActivity != null)
+                            {
+                                blockedReason = $"Level capped at {blockingActivity.LevelCapAt} by '{blockingActivity.Name}' " +
+                                               $"(need {blockingActivity.LevelCapStreakRequired}-day streak, current: {blockingActivity.DisplayDayStreak})";
+                                capReason = $"Capped: Lv {blockingActivity.LevelCapAt} needs a {blockingActivity.LevelCapStreakRequired}-day streak on {blockingActivity.Name}";
+                            }
+                            else
+                            {
+                                string requirement = EscalationCapService.RequirementText(blockingEscalationCap!, escalationTarget);
+                                string progress = EscalationCapService.ProgressText(blockingEscalationCap!, escalationProgress);
+                                blockedReason = $"Escalation level cap at Lv {blockingEscalationCap!.Level}: {requirement} ({progress})";
+                                capReason = $"Capped: {requirement} — {progress}";
+                            }
 
                             System.Diagnostics.Debug.WriteLine($"[LEVEL CAP] {blockedReason}");
                             System.Diagnostics.Debug.WriteLine($"[LEVEL CAP] Original EXP: {deltaExp}, Capped to: {actualDeltaExp}");

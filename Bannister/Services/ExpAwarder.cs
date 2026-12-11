@@ -19,7 +19,8 @@ public sealed record ExpAwardResult(
     string? FailureReason = null,
     bool AlreadyAwarded = false,
     string? CapReason = null,
-    int BonusExpAwarded = 0)
+    int BonusExpAwarded = 0,
+    bool EscalationCapLifted = false)
 {
     public bool Succeeded => FailureReason == null;
     public int BaseExpAwarded => ExpAwarded - BonusExpAwarded;
@@ -60,7 +61,8 @@ public sealed class ExpAwarder(
     StreakService streaks,
     NewHabitService newHabits,
     DragonService dragons,
-    AttemptService attempts)
+    AttemptService attempts,
+    EscalationCapService escalationCaps)
 {
     private sealed class BatchContext(BatchContext? parent)
     {
@@ -132,6 +134,7 @@ public sealed class ExpAwarder(
         string? resolvedGameId = null;
         bool capturedBefore = false;
         bool firstZeroCount = false;
+        bool escalationCapLifted = false;
         string bonusDetails = "";
         string? capReason = null;
         try
@@ -189,6 +192,7 @@ public sealed class ExpAwarder(
                 activity.Category = "Misc";
             }
             await activities.UpdateActivityAsync(activity);
+            escalationCapLifted = await escalationCaps.CompleteRequirementsForActivityAsync(username, activity);
             if (firstZeroCount && onZeroCountCompleted != null)
                 await onZeroCountCompleted(activity);
 
@@ -231,7 +235,8 @@ public sealed class ExpAwarder(
                 username, gameId, totalExpBefore, totalExpAfter, levelBefore, levelAfter));
 
             return new(awarded, baseRequested, bonusRequested, firstZeroCount, bonusDetails,
-                CapReason: capReason, BonusExpAwarded: bonusAwarded);
+                CapReason: capReason, BonusExpAwarded: bonusAwarded,
+                EscalationCapLifted: escalationCapLifted);
         }
         catch (Exception ex)
         {

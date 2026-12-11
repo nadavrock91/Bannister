@@ -11,8 +11,13 @@ namespace Bannister.Services
     public class GameService
     {
         private readonly DatabaseService _db;
+        private readonly AppSettingsService _settings;
 
-        public GameService(DatabaseService db) => _db = db;
+        public GameService(DatabaseService db, AppSettingsService settings)
+        {
+            _db = db;
+            _settings = settings;
+        }
 
         public async Task<List<Game>> GetGamesAsync(string username)
         {
@@ -56,6 +61,8 @@ namespace Bannister.Services
 
             var games = await GetGamesAsync(username);
             int sortOrder = games.Count > 0 ? games.Max(g => g.SortOrder) + 1 : 0;
+            string? escalationSetting = await _settings.GetAsync(
+                username, AppSettingsService.EscalationCapsNewGamesKey);
 
             var game = new Game
             {
@@ -64,6 +71,7 @@ namespace Bannister.Services
                 DisplayName = displayName,
                 SortOrder = sortOrder,
                 IsActive = true,
+                UseEscalationCaps = escalationSetting != "0",
                 CreatedAt = DateTime.UtcNow
             };
 

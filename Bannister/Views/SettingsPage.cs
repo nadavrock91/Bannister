@@ -32,6 +32,7 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout _frequencyOverridesStack;
     private Switch _diceModeSwitch;
     private Label _diceModeStatus;
+    private Switch _newGameEscalationCapsSwitch = null!;
     private bool _loadingSettings;
     private Picker _dailyResetPicker = null!;
     private TimePicker _sleepTimePicker = null!;
@@ -105,6 +106,12 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         base.OnAppearing();
         _syncDevicesSection.IsVisible = await _ownerMode.IsUnlockedAsync();
         await LoadHomeSettingsAsync();
+        _loadingSettings = true;
+        string? escalationCaps = await _appSettings.GetAsync(
+            _auth.CurrentUsername, AppSettingsService.EscalationCapsNewGamesKey);
+        _newGameEscalationCapsSwitch.IsToggled = escalationCaps != "0";
+        _newGameEscalationCapsSwitch.IsEnabled = !_db.IsReadOnly;
+        _loadingSettings = false;
         if (_dailyResetPicker != null)
         {
             _loadingSettings = true;
@@ -251,6 +258,38 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
             FontSize = 12
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         homeStack.Children.Add(_calendarBeforeGamesStatus);
+
+        var escalationCapsRow = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto)
+            },
+            ColumnSpacing = 12
+        };
+        var escalationCapsText = new VerticalStackLayout { Spacing = 4 };
+        escalationCapsText.Children.Add((new Label
+        {
+            Text = "Escalation level caps for new games",
+            FontSize = 15,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        escalationCapsText.Children.Add((new Label
+        {
+            Text = "Preselect milestone caps when creating a new game. Existing games are unchanged.",
+            FontSize = 12
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        escalationCapsRow.Add(escalationCapsText, 0, 0);
+        _newGameEscalationCapsSwitch = new Switch { IsToggled = true, VerticalOptions = LayoutOptions.Center };
+        _newGameEscalationCapsSwitch.Toggled += async (_, args) =>
+        {
+            if (_loadingSettings || _db.IsReadOnly) return;
+            await _appSettings.SetAsync(_auth.CurrentUsername,
+                AppSettingsService.EscalationCapsNewGamesKey, args.Value ? "1" : "0");
+        };
+        escalationCapsRow.Add(_newGameEscalationCapsSwitch, 1, 0);
+        homeStack.Children.Add(escalationCapsRow);
 
         var btnHomePopups = (new Button
         {

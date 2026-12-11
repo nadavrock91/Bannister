@@ -92,7 +92,7 @@ namespace Bannister.Services
             {
                 // Possible activities can have no image (they show black background)
                 // Regular activities must have image to be visible in grid
-                if (!a.IsPossible && string.IsNullOrEmpty(a.ImagePath))
+                if (!a.IsLevelUnlock && !a.IsPossible && string.IsNullOrEmpty(a.ImagePath))
                 {
                     System.Diagnostics.Debug.WriteLine($"[GET VISIBLE] '{a.Name}' HIDDEN - no image and not possible");
                     return false;
