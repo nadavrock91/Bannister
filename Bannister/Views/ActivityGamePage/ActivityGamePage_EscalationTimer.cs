@@ -141,6 +141,8 @@ public partial class ActivityGamePage
             var levelCaps = await _exp.GetAllLevelCapsAsync(_auth.CurrentUsername, _game.GameId, currentLevel);
             var escalationCaps = await _escalationCaps.GetProgressAsync(
                 _auth.CurrentUsername, _game.GameId, currentLevel, _game.UseEscalationCaps);
+            var capTimings = (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, _game.GameId))
+                .ToDictionary(status => status.CapKey);
             int blockingCount = levelCaps.Count(cap =>
                 ExpService.EvaluateLevelCap(cap.activity, currentLevel).IsBlocking);
             blockingCount += escalationCaps.Count(cap => cap.Evaluation.IsBlocking);
@@ -172,7 +174,6 @@ public partial class ActivityGamePage
 
             foreach (var (activity, isBlocking) in levelCaps)
             {
-                // Calculate days missing/blocking
                 int daysNeeded = activity.LevelCapStreakRequired;
                 int currentStreak = activity.DisplayDayStreak;
                 
@@ -218,51 +219,22 @@ public partial class ActivityGamePage
 
                 if (isBlocking)
                 {
-                    // BLOCKING: Show fire emojis - one per day it's been blocking
-                    // Calculate days blocking = days since we reached the cap level without required streak
-                    // We use (required - current streak) as days blocking, minimum 1
-                    int daysBlocking = Math.Max(1, daysNeeded - currentStreak);
-                    
-                    // Build the fire string - one 🔥 per day
-                    string fireEmojis = string.Concat(Enumerable.Repeat("🔥", daysBlocking));
-                    
                     var blockingStack = new VerticalStackLayout
                     {
                         HorizontalOptions = LayoutOptions.End,
                         Spacing = 2
                     };
                     
-                    // Fire emojis row with BIG blocking days number
-                    var fireRow = new HorizontalStackLayout
+                    var duration = capTimings.GetValueOrDefault(activity.CapKey)?.DurationText;
+                    var cappedLabel = (new Label
                     {
-                        HorizontalOptions = LayoutOptions.End,
-                        Spacing = 6
-                    };
-                    
-                    // Fire emojis - wrap them so they stack vertically if many
-                    var fireLabel = new Label
-                    {
-                        Text = fireEmojis,
-                        FontSize = 18,
-                        HorizontalOptions = LayoutOptions.End,
-                        HorizontalTextAlignment = TextAlignment.End,
-                        VerticalOptions = LayoutOptions.Center,
-                        LineBreakMode = LineBreakMode.WordWrap,
-                        MaximumWidthRequest = 60 // Forces wrapping after ~3 emojis
-                    };
-                    fireRow.Children.Add(fireLabel);
-                    
-                    // BIG blocking days number
-                    var bigDaysLabel = (new Label
-                    {
-                        Text = $"{daysBlocking}d",
-                        FontSize = 28,
+                        Text = duration ?? "Blocking now",
+                        FontSize = 16,
                         FontAttributes = FontAttributes.Bold,
-                        VerticalOptions = LayoutOptions.Center
+                        HorizontalOptions = LayoutOptions.End,
+                        LineBreakMode = LineBreakMode.WordWrap
                     }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
-                    fireRow.Children.Add(bigDaysLabel);
-                    
-                    blockingStack.Children.Add(fireRow);
+                    blockingStack.Children.Add(cappedLabel);
                     
                     // Progress toward unlock
                     var progressLabel = (new Label
@@ -344,6 +316,13 @@ public partial class ActivityGamePage
                     FontSize = 10,
                     LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                if (cap.Evaluation.IsBlocking)
+                    capStack.Children.Add((new Label
+                    {
+                        Text = capTimings.GetValueOrDefault(cap.Cap.CapKey)?.DurationText ?? "Blocking now",
+                        FontSize = 14,
+                        FontAttributes = FontAttributes.Bold
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText));
                 capFrame.Content = capStack;
                 _levelCapsStack.Children.Add(capFrame);
             }

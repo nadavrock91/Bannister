@@ -17,6 +17,24 @@ namespace Bannister.Services
 
     public sealed record LevelCapEvaluation(LevelCapState State, bool IsBlocking);
 
+    public sealed record LevelCapStatus(bool IsEscalation, int CapId, int Level, LevelCapState State,
+        DateTime? CappedSinceUtc, int? DaysCapped, bool IsEstimated, DateTime? EndedAtUtc)
+    {
+        public bool IsBlocking => State == LevelCapState.Blocking;
+        public bool WasCapped => State == LevelCapState.Satisfied && EndedAtUtc.HasValue;
+        public LevelCapKey CapKey => new(IsEscalation, CapId);
+        public string DurationText
+        {
+            get
+            {
+                if (DaysCapped is not int days) return "";
+                if (IsBlocking && days == 0) return "Capped today";
+                string duration = days == 1 ? "1 day" : $"{days} days";
+                return IsBlocking ? $"Capped for {duration}" : WasCapped ? $"Was capped {duration}" : "";
+            }
+        }
+    }
+
     public class ExpService
     {
         private readonly DatabaseService _db;
@@ -140,6 +158,204 @@ namespace Bannister.Services
             return result.OrderBy(x => x.Item1.LevelCapAt).ToList();
         }
 
+        private sealed record CapSnapshot(Activity? Legacy, EscalationLevelCap? Escalation,
+            Activity? Target = null, int Amount = 0, bool Enabled = true)
+        {
+            public LevelCapKey Key => Legacy?.CapKey ?? Escalation!.CapKey;
+            // Enforcement can apply throughout a level. Only time spent at its EXP ceiling counts.
+            public LevelCapEvaluation TimingAt(int totalExp)
+            {
+                int level = ExpEngine.GetLevelFromTotalExp(totalExp);
+                var evaluation = At(level);
+                return evaluation.IsBlocking && totalExp < MaxAllowedExp(level)
+                    ? new(LevelCapState.WillBlock, false)
+                    : evaluation;
+            }
+
+            public int Level => Legacy?.LevelCapAt ?? Escalation!.Level;
+            public LevelCapEvaluation At(int level) => Legacy != null
+                ? EvaluateLevelCap(Legacy, level)
+                : EvaluateLevelCap(Escalation!, level, Amount, Enabled);
+        }
+
+        private static int MaxAllowedExp(int currentLevel) =>
+            ExpEngine.CumulativeExpForLevel(currentLevel + 1) - 1;
+
+        private static List<CapSnapshot> LoadCaps(SQLite.SQLiteConnection db, string username, string game)
+        {
+            var caps = db.Table<Activity>()
+                .Where(a => a.Username == username && a.Game == game && a.HasLevelCap)
+                .ToList().Select(a => new CapSnapshot(a, null)).ToList();
+            bool enabled = db.Table<Game>().FirstOrDefault(g => g.Username == username && g.GameId == game)
+                ?.UseEscalationCaps == true;
+            foreach (var cap in db.Table<EscalationLevelCap>()
+                .Where(c => c.Username == username && c.GameId == game).OrderBy(c => c.Level).ToList())
+            {
+                if (!enabled || cap.LiftedAt.HasValue)
+                {
+                    caps.Add(new(null, cap, Enabled: enabled));
+                    continue;
+                }
+                var target = cap.TargetActivityId > 0 ? db.Find<Activity>(cap.TargetActivityId) : null;
+                int amount = cap.RequirementType switch
+                {
+                    LevelCapRequirementType.UnlockOnce or LevelCapRequirementType.TotalAmount =>
+                        Math.Max(0, (target?.TimesCompleted ?? cap.BaselineAmount) - cap.BaselineAmount),
+                    LevelCapRequirementType.Streak => target?.DisplayDayStreak ?? 0,
+                    LevelCapRequirementType.TotalDays => db.Table<ExpLog>()
+                        .Where(log => log.Username == username && log.Game == game &&
+                            log.ActivityId == cap.TargetActivityId && log.LoggedAt >= cap.CreatedAt)
+                        .ToList().Select(log => log.LoggedAt.ToLocalTime().Date).Distinct().Count(),
+                    _ => 0
+                };
+                caps.Add(new(null, cap, target, amount));
+            }
+            return caps;
+        }
+
+        private static List<LevelCapPeriod> OpenPeriods(SQLite.SQLiteConnection db, string username, string game) =>
+            db.Query<LevelCapPeriod>(@"SELECT Id, Username, GameId, IsEscalation, CapId, Level,
+                CappedSinceUtc, EndedAtUtc, IsEstimated FROM level_cap_periods
+                WHERE Username = ? AND GameId = ? AND EndedAtUtc IS NULL", username, game);
+
+        private static List<LevelCapPeriod> TrackCaps(SQLite.SQLiteConnection db, string username, string game,
+            int totalExp, List<CapSnapshot> caps, DateTime now, bool backfill = false)
+        {
+            var blocking = caps.Where(c => c.TimingAt(totalExp).IsBlocking).ToDictionary(c => c.Key);
+            var periods = OpenPeriods(db, username, game);
+            foreach (var period in periods)
+            {
+                var key = new LevelCapKey(period.IsEscalation, period.CapId);
+                if (blocking.TryGetValue(key, out var cap) && cap.Level == period.Level)
+                {
+                    blocking.Remove(key);
+                    continue;
+                }
+                period.EndedAtUtc = now;
+                db.Update(period);
+            }
+            periods.RemoveAll(p => p.EndedAtUtc.HasValue);
+            var logs = backfill && blocking.Count > 0
+                ? db.Table<ExpLog>().Where(l => l.Username == username && l.Game == game)
+                    .OrderByDescending(l => l.Id).ToList()
+                : null;
+            foreach (var cap in blocking.Values)
+            {
+                var period = new LevelCapPeriod
+                {
+                    Username = username, GameId = game, IsEscalation = cap.Key.IsEscalation,
+                    CapId = cap.Key.CapId, Level = cap.Level, IsEstimated = backfill,
+                    CappedSinceUtc = logs == null ? now : EstimateStart(logs, cap, totalExp, now)
+                };
+                db.Insert(period);
+                periods.Add(period);
+            }
+            return periods;
+        }
+
+        // Insertion order follows state changes even when catch-up awards are backdated.
+        // Walk back only through the current stay at this ceiling. Reaching the level
+        // itself is insufficient. A marked capped award can cover a missing total.
+        private static DateTime EstimateStart(List<ExpLog> logs, CapSnapshot cap, int totalExp, DateTime now)
+        {
+            int level = ExpEngine.GetLevelFromTotalExp(totalExp);
+            int ceiling = MaxAllowedExp(level);
+            DateTime start = now;
+            foreach (var log in logs)
+            {
+                bool cappedAward = log.ActivityName?.Contains("[CAPPED:", StringComparison.OrdinalIgnoreCase) == true;
+                if (log.LevelAfter <= 0 && log.TotalExp == 0 && log.DeltaExp == 0 && !cappedAward) continue;
+                if (log.LevelAfter > 0 && log.LevelAfter != level) break;
+                if (log.TotalExp < ceiling && !(cappedAward && log.TotalExp == 0)) break;
+                if (log.LoggedAt > DateTime.MinValue && log.LoggedAt <= now)
+                    start = DateTime.SpecifyKind(log.LoggedAt, DateTimeKind.Utc);
+                if (log.DeltaExp > 0 && log.TotalExp - (long)log.DeltaExp < ceiling) break;
+            }
+            if (cap.Escalation is { } escalation && escalation.CreatedAt > start)
+                return escalation.CreatedAt > now ? now : DateTime.SpecifyKind(escalation.CreatedAt, DateTimeKind.Utc);
+            return start;
+        }
+
+        internal static void BackfillCapPeriods(SQLite.SQLiteConnection db)
+        {
+            var games = db.Query<ExpState>(@"SELECT Username, Game FROM game_activities WHERE HasLevelCap = 1
+                UNION SELECT Username, GameId FROM escalation_level_caps");
+            foreach (var row in games)
+            {
+                int totalExp = CurrentTotalExp(db, row.Username, row.Game);
+                TrackCaps(db, row.Username, row.Game, totalExp, LoadCaps(db, row.Username, row.Game),
+                    DateTime.UtcNow, backfill: true);
+            }
+        }
+
+        private static int CurrentTotalExp(SQLite.SQLiteConnection db, string username, string game) =>
+            db.Table<ExpState>()
+                .FirstOrDefault(s => s.Username == username && s.Game == game)?.TotalExp ?? 0;
+
+        internal static void RefreshCapPeriods(SQLite.SQLiteConnection db, string username, string game) =>
+            TrackCaps(db, username, game, CurrentTotalExp(db, username, game),
+                LoadCaps(db, username, game), DateTime.UtcNow);
+
+        /// <summary>Current blocking period or latest closed period, measured in local calendar days.</summary>
+        public async Task<List<LevelCapStatus>> GetLevelCapStatusesAsync(string username, string gameId)
+        {
+            var conn = await _db.GetConnectionAsync();
+            var result = new List<LevelCapStatus>();
+            void Read(SQLite.SQLiteConnection db, bool readOnly)
+            {
+                int totalExp = CurrentTotalExp(db, username, gameId);
+                var caps = LoadCaps(db, username, gameId);
+                var now = DateTime.UtcNow;
+                var periods = readOnly ? OpenPeriods(db, username, gameId)
+                    : TrackCaps(db, username, gameId, totalExp, caps, now);
+                var closed = db.Query<LevelCapPeriod>(@"SELECT * FROM level_cap_periods WHERE Id IN (
+                    SELECT MAX(Id) FROM level_cap_periods
+                    WHERE Username = ? AND GameId = ? AND EndedAtUtc IS NOT NULL
+                    GROUP BY IsEscalation, CapId, Level)",
+                    username, gameId);
+                foreach (var cap in caps.OrderBy(c => c.Level))
+                {
+                    var evaluation = cap.TimingAt(totalExp);
+                    var candidates = evaluation.State switch
+                    {
+                        LevelCapState.Blocking => periods,
+                        LevelCapState.Satisfied => closed,
+                        _ => null
+                    };
+                    var period = candidates?.FirstOrDefault(p => p.IsEscalation == cap.Key.IsEscalation &&
+                        p.CapId == cap.Key.CapId && p.Level == cap.Level);
+                    DateTime? start = period == null ? null : DateTime.SpecifyKind(period.CappedSinceUtc, DateTimeKind.Utc);
+                    DateTime? end = period?.EndedAtUtc is DateTime ended ? DateTime.SpecifyKind(ended, DateTimeKind.Utc) : null;
+                    int? days = start.HasValue
+                        ? Math.Max(0, ((end ?? now).ToLocalTime().Date - start.Value.ToLocalTime().Date).Days)
+                        : null;
+                    result.Add(new(cap.Key.IsEscalation, cap.Key.CapId, cap.Level, evaluation.State,
+                        start, days, period?.IsEstimated == true, end));
+                }
+            }
+
+            if (!_db.IsReadOnly)
+                await conn.RunInTransactionAsync(db => Read(db, false));
+            else
+            {
+                // The secondary connection disallows transactions, including read transactions.
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        var db = conn.GetConnection();
+                        using (db.Lock()) Read(db, true);
+                    });
+                }
+                catch (SQLite.SQLiteException ex) when (EscalationCapService.IsMissingSchema(ex))
+                {
+                    throw new InvalidOperationException(
+                        "This secondary device needs a fresh sync before level cap durations can be shown.", ex);
+                }
+            }
+            return result;
+        }
+
         internal async Task<(int Awarded, bool AlreadyAwarded, string? CapReason)> ApplyExpAsync(
             string username, string game, string activityName, int deltaExp, int activityId = 0,
             DateTime? backdatedTo = null, Func<SQLite.SQLiteConnection, bool>? markAward = null)
@@ -176,61 +392,20 @@ namespace Bannister.Services
                 int actualDeltaExp = deltaExp;
                 string blockedReason = null;
 
+                var caps = LoadCaps(db, username, game);
                 if (deltaExp > 0)
                 {
-                    var cappedActivities = db.Table<Activity>()
-                        .Where(a => a.Username == username && a.Game == game && a.HasLevelCap && a.IsActive)
-                        .ToList();
-                    var blockingActivity = cappedActivities
-                        .FirstOrDefault(a => EvaluateLevelCap(a, currentLevel).IsBlocking);
-                    EscalationLevelCap? blockingEscalationCap = null;
-                    int escalationProgress = 0;
-                    Activity? escalationTarget = null;
-                    var gameRow = db.Table<Game>()
-                        .Where(row => row.Username == username && row.GameId == game)
-                        .FirstOrDefault();
-                    if (gameRow?.UseEscalationCaps == true)
-                    {
-                        var escalationCaps = db.Table<EscalationLevelCap>()
-                            .Where(cap => cap.Username == username && cap.GameId == game)
-                            .ToList();
-                        foreach (var escalationCap in escalationCaps.OrderBy(cap => cap.Level))
-                        {
-                            escalationTarget = escalationCap.TargetActivityId > 0
-                                ? db.Table<Activity>().FirstOrDefault(activity => activity.Id == escalationCap.TargetActivityId)
-                                : null;
-                            escalationProgress = escalationCap.RequirementType switch
-                            {
-                                LevelCapRequirementType.UnlockOnce or LevelCapRequirementType.TotalAmount =>
-                                    Math.Max(0, (escalationTarget?.TimesCompleted ?? escalationCap.BaselineAmount) - escalationCap.BaselineAmount),
-                                LevelCapRequirementType.Streak => escalationTarget?.DisplayDayStreak ?? 0,
-                                LevelCapRequirementType.TotalDays => db.Table<ExpLog>()
-                                    .Where(log => log.Username == username && log.Game == game &&
-                                        log.ActivityId == escalationCap.TargetActivityId && log.LoggedAt >= escalationCap.CreatedAt)
-                                    .ToList()
-                                    .Select(log => log.LoggedAt.ToLocalTime().Date)
-                                    .Distinct()
-                                    .Count(),
-                                _ => 0
-                            };
-                            if (EvaluateLevelCap(escalationCap, currentLevel, escalationProgress).IsBlocking)
-                            {
-                                blockingEscalationCap = escalationCap;
-                                break;
-                            }
-                        }
-                    }
+                    var blockingActivity = caps.FirstOrDefault(c => c.Legacy != null && c.At(currentLevel).IsBlocking)?.Legacy;
+                    var blocking = caps.FirstOrDefault(c => c.Escalation != null && c.At(currentLevel).IsBlocking);
+                    var blockingEscalationCap = blocking?.Escalation;
+                    int escalationProgress = blocking?.Amount ?? 0;
+                    var escalationTarget = blocking?.Target;
 
                     if (blockingActivity != null || blockingEscalationCap != null)
                     {
-                        // Calculate how much EXP would be needed to level up
-                        int expForNextLevel = ExpEngine.CumulativeExpForLevel(currentLevel + 1);
-
-                        // If gaining this EXP would push us to next level, cap it
-                        if (currentExp + deltaExp >= expForNextLevel)
+                        int maxAllowedExp = MaxAllowedExp(currentLevel);
+                        if (currentExp + deltaExp > maxAllowedExp)
                         {
-                            // Cap EXP so we stay at exactly the threshold minus 1
-                            int maxAllowedExp = expForNextLevel - 1;
                             actualDeltaExp = Math.Max(0, maxAllowedExp - currentExp);
 
                             if (blockingActivity != null)
@@ -296,6 +471,11 @@ namespace Bannister.Services
                     LoggedAt = loggedAtUtc
                 });
 
+                // TotalDays includes the log inserted above, even for a zero-EXP unlock.
+                if (caps.Any(c => c.Escalation?.RequirementType == LevelCapRequirementType.TotalDays &&
+                                  c.Escalation.TargetActivityId == activityId))
+                    caps = LoadCaps(db, username, game);
+                TrackCaps(db, username, game, newTotal, caps, DateTime.UtcNow);
                 awarded = actualDeltaExp;
             });
             return (awarded, alreadyAwarded, capReason);
@@ -338,7 +518,7 @@ namespace Bannister.Services
         internal async Task<(bool leveledDown, int fromLevel, int toLevel, int expLost)>
             HandleStreakBreakLevelDownAsync(string username, string game, Activity activity)
         {
-            if (!activity.HasLevelCap || !activity.LevelDownOnStreakBreak)
+            if (_db.IsReadOnly || !activity.HasLevelCap || !activity.LevelDownOnStreakBreak)
             {
                 return (false, 0, 0, 0);
             }
@@ -366,20 +546,24 @@ namespace Bannister.Services
             // Set EXP to start of cap level
             state.TotalExp = targetExp;
             state.UpdatedAt = DateTime.UtcNow;
-            await conn.UpdateAsync(state);
-
-            // Log the level down
-            await conn.InsertAsync(new ExpLog
+            await conn.RunInTransactionAsync(db =>
             {
-                Username = username,
-                Game = game,
-                ActivityId = activity.Id,
-                ActivityName = $"⚠️ LEVEL DOWN: Broke streak on '{activity.Name}'",
-                DeltaExp = -expLost,
-                TotalExp = targetExp,
-                LevelBefore = currentLevel,
-                LevelAfter = activity.LevelCapAt,
-                LoggedAt = DateTime.UtcNow
+                db.Update(state);
+
+                // Log the level down
+                db.Insert(new ExpLog
+                {
+                    Username = username,
+                    Game = game,
+                    ActivityId = activity.Id,
+                    ActivityName = $"⚠️ LEVEL DOWN: Broke streak on '{activity.Name}'",
+                    DeltaExp = -expLost,
+                    TotalExp = targetExp,
+                    LevelBefore = currentLevel,
+                    LevelAfter = activity.LevelCapAt,
+                    LoggedAt = DateTime.UtcNow
+                });
+                TrackCaps(db, username, game, targetExp, LoadCaps(db, username, game), DateTime.UtcNow);
             });
 
             System.Diagnostics.Debug.WriteLine($"[LEVEL DOWN] {activity.Name} streak broken!");

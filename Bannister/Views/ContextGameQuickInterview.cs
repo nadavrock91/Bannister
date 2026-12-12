@@ -20,11 +20,12 @@ public static class ContextGameQuickInterview
     public static bool HasPending(EscalationLevelCap cap) => Preferences.Default.Get(Key(cap), 0) > 0;
 
     /// <summary>Run one interaction. Returns true only after the user applies a reviewed extraction.</summary>
-    public static async Task<bool> ShowAsync(ModeThemedPage page, EscalationLevelCap cap)
+    public static async Task<bool> ShowAsync(ModeThemedPage page, EscalationLevelCap cap,
+        Action<string>? onPromptCopied = null)
     {
         try
         {
-            return await RunStepAsync(page, cap);
+            return await RunStepAsync(page, cap, onPromptCopied);
         }
         catch (Exception ex)
         {
@@ -33,7 +34,8 @@ public static class ContextGameQuickInterview
         }
     }
 
-    private static async Task<bool> RunStepAsync(ModeThemedPage page, EscalationLevelCap cap)
+    private static async Task<bool> RunStepAsync(ModeThemedPage page, EscalationLevelCap cap,
+        Action<string>? onPromptCopied)
     {
         var services = page.Handler?.MauiContext?.Services
             ?? throw new InvalidOperationException("Open the interview from an active page.");
@@ -104,10 +106,11 @@ public static class ContextGameQuickInterview
             case CopyInterview:
                 var prompt = await service.BuildInterviewPromptAsync(username, persona, interview.QuestionCount,
                     Scope(target), allGames, privacy.GetDisplayMode(username));
-                await Clipboard.SetTextAsync(prompt.Prompt);
-                await NoticeAsync(page, "Step 1 of 3 · Interview Prompt Copied",
-                    "Run the interview in your LLM. Choose Continue Interview for step 2 to paste the conversation."
-                    + OmittedPointsNote(prompt.OmittedPointCount));
+                if (await ClipboardFeedback.CopyAsync(page, prompt.Prompt, "Interview prompt copied to clipboard."))
+                    onPromptCopied?.Invoke("Interview prompt copied. Run it in your LLM, then click Continue interview to paste the conversation."
+                        + OmittedPointsNote(prompt.OmittedPointCount));
+                else
+                    onPromptCopied?.Invoke("Could not copy the interview prompt. Click Continue interview and try again.");
                 return false;
 
             case PasteConversation:
@@ -123,10 +126,13 @@ public static class ContextGameQuickInterview
 
             case CopyExtraction:
                 var (visible, omitted) = await TargetPointsAsync(service, privacy, interview, target);
-                await Clipboard.SetTextAsync(CompanionService.BuildExtractionPrompt(persona, interview, visible, [target]));
-                await NoticeAsync(page, "Step 2 of 3 · Extraction Prompt Copied",
-                    "Conversation saved. Run the copied prompt in your LLM, then choose Continue Interview for step 3 to paste and review the result."
-                    + OmittedPointsNote(omitted));
+                if (await ClipboardFeedback.CopyAsync(page,
+                    CompanionService.BuildExtractionPrompt(persona, interview, visible, [target]),
+                    "Extraction prompt copied to clipboard."))
+                    onPromptCopied?.Invoke("Extraction prompt copied. Run it in your LLM, then click Continue interview to paste the extraction answer."
+                        + OmittedPointsNote(omitted));
+                else
+                    onPromptCopied?.Invoke("Could not copy the extraction prompt. Click Continue interview and try again.");
                 return false;
 
             case PasteResult:

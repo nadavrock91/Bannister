@@ -59,7 +59,11 @@ public sealed class EscalationCapService(
             RequiredAmount = 1,
             CreatedAt = DateTime.UtcNow
         };
-        await (await _db.GetConnectionAsync()).InsertAsync(cap);
+        await (await _db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+        {
+            connection.Insert(cap);
+            ExpService.RefreshCapPeriods(connection, username, gameId);
+        });
         return cap;
     }
 
@@ -112,7 +116,11 @@ public sealed class EscalationCapService(
                 : 0;
         }
 
-        await conn.UpdateAsync(cap);
+        await conn.RunInTransactionAsync(connection =>
+        {
+            connection.Update(cap);
+            ExpService.RefreshCapPeriods(connection, cap.Username, cap.GameId);
+        });
     }
 
     public async Task RemoveAsync(EscalationLevelCap cap)
@@ -120,7 +128,11 @@ public sealed class EscalationCapService(
         EnsureWritable();
         if (cap.UnlockActivityId > 0)
             await ArchiveUnlockActivityAsync(cap.UnlockActivityId);
-        await (await _db.GetConnectionAsync()).DeleteAsync(cap);
+        await (await _db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+        {
+            connection.Delete(cap);
+            ExpService.RefreshCapPeriods(connection, cap.Username, cap.GameId);
+        });
     }
 
     public async Task<List<EscalationCapProgress>> GetProgressAsync(
@@ -154,7 +166,11 @@ public sealed class EscalationCapService(
                 amount >= cap.RequiredAmount)
             {
                 cap.LiftedAt = DateTime.UtcNow;
-                await (await _db.GetConnectionAsync()).UpdateAsync(cap);
+                await (await _db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+                {
+                    connection.Update(cap);
+                    ExpService.RefreshCapPeriods(connection, username, activity.Game);
+                });
                 lifted = true;
                 if (cap.UnlockActivityId == activity.Id)
                 {
@@ -164,6 +180,10 @@ public sealed class EscalationCapService(
                 }
             }
         }
+        // Streak requirements can become blocking again, so they have no permanent LiftedAt.
+        if (caps.Any(c => c.TargetActivityId == activity.Id && c.RequirementType == LevelCapRequirementType.Streak))
+            await (await _db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+                ExpService.RefreshCapPeriods(connection, username, activity.Game));
         return lifted;
     }
 
@@ -244,7 +264,7 @@ public sealed class EscalationCapService(
         throw new InvalidOperationException("Escalation caps cannot be changed on a read-only device.");
     }
 
-    private static bool IsMissingSchema(SQLiteException ex) =>
+    internal static bool IsMissingSchema(SQLiteException ex) =>
         ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
         ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase);
 }

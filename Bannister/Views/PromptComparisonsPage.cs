@@ -234,7 +234,7 @@ public class PromptComparisonsPage : ModeThemedPage
             if (!string.IsNullOrWhiteSpace(template.ApproachDescription)) body.Children.Add(CardText(template.ApproachDescription, 13, FontAttributes.None, ThemeKey.CardText2));
             var buttons = ButtonRow();
             var copy = MakeButton("Copy template", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
-            copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(template.TemplateText);
+            copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this, template.TemplateText, "Template copied.");
             buttons.Children.Add(copy);
             var edit = MakeButton("Edit", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
             edit.Clicked += async (_, _) => { if (await ShowTemplateEditorAsync(template, allTemplates)) await RenderAsync(); };
@@ -326,8 +326,8 @@ public class PromptComparisonsPage : ModeThemedPage
         var export = MakeButton("Export for improvement", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
         export.Clicked += async (_, _) =>
         {
-            await Clipboard.SetTextAsync(await BuildImprovementPromptAsync(targets.First(item => item.Id == _compareTargetId)));
-            await DisplayAlert("Copied", "The improvement prompt was copied.", "OK");
+            var prompt = await BuildImprovementPromptAsync(targets.First(item => item.Id == _compareTargetId));
+            await ClipboardFeedback.CopyAsync(this, prompt, "Improvement prompt copied.");
         };
         actions.Children.Add(export);
         var import = MakeButton("Import variants", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
@@ -383,7 +383,7 @@ public class PromptComparisonsPage : ModeThemedPage
             body.Children.Add(CardText(index == 0 ? $"Current best - {row.Template.Name}" : row.Template.Name, 15, FontAttributes.Bold, ThemeKey.CardText1));
             body.Children.Add(CardText($"Overall: {FormatScore(row.OverallAverage)} - Trials: {row.TrialCount}", 13, FontAttributes.None, ThemeKey.CardText2));
             var copy = MakeButton("Copy template", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
-            copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(row.Template.TemplateText);
+            copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this, row.Template.TemplateText, "Template copied.");
             body.Children.Add(copy);
             _content.Children.Add(Card(body));
         }
@@ -734,11 +734,15 @@ public class PromptComparisonsPage : ModeThemedPage
             body.Children.Add(CardText($"{index + 1}. {template.Name}", 14, FontAttributes.Bold, ThemeKey.CardText1));
             body.Children.Add(CardText(trial.FilledPrompt, 13, FontAttributes.None, ThemeKey.CardText2));
             var copy = MakeButton($"Copy prompt {index + 1}", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
-            copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(trial.FilledPrompt);
+            copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this, trial.FilledPrompt, "Prompt copied.");
             body.Children.Add(copy);
         }
         var all = MakeButton("Copy all", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
-        all.Clicked += async (_, _) => await Clipboard.SetTextAsync(string.Join("\n\n", trials.Select((trial, index) => $"PROMPT {index + 1}\n{trial.FilledPrompt}")));
+        all.Clicked += async (_, _) =>
+        {
+            var prompts = string.Join("\n\n", trials.Select((trial, index) => $"PROMPT {index + 1}\n{trial.FilledPrompt}"));
+            await ClipboardFeedback.CopyAsync(this, prompts, "All prompts copied.");
+        };
         await ShowReadOnlyPopupAsync($"Batch {batch.Id}", body, all);
     }
 

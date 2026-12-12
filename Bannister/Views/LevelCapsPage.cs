@@ -11,7 +11,8 @@ public sealed class LevelCapsPage : ModeThemedPage
         EscalationCapProgress? Escalation,
         string GameName,
         int CurrentLevel,
-        LevelCapEvaluation Evaluation)
+        LevelCapEvaluation Evaluation,
+        LevelCapStatus? Timing)
     {
         public int Level => Activity?.LevelCapAt ?? Escalation!.Cap.Level;
         public string RequirementType => Activity != null ? "Streak" : Escalation!.Cap.RequirementType switch
@@ -347,8 +348,13 @@ public sealed class LevelCapsPage : ModeThemedPage
             : _games.Where(game => string.Equals(game.GameId, gameId, StringComparison.OrdinalIgnoreCase)).ToList();
 
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var timings = new Dictionary<string, Dictionary<LevelCapKey, LevelCapStatus>>(StringComparer.OrdinalIgnoreCase);
         foreach (var game in relevantGames)
+        {
             levels[game.GameId] = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
+            timings[game.GameId] = (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, game.GameId))
+                .ToDictionary(status => status.CapKey);
+        }
 
         var gameNames = relevantGames.ToDictionary(game => game.GameId, game => game.DisplayName, StringComparer.OrdinalIgnoreCase);
         var gameOrder = relevantGames
@@ -359,7 +365,9 @@ public sealed class LevelCapsPage : ModeThemedPage
             .Select(activity =>
             {
                 int level = levels.GetValueOrDefault(activity.Game, 1);
-                return new CapRow(activity, null, gameNames[activity.Game], level, ExpService.EvaluateLevelCap(activity, level));
+                return new CapRow(activity, null, gameNames[activity.Game], level,
+                    ExpService.EvaluateLevelCap(activity, level),
+                    timings[activity.Game].GetValueOrDefault(activity.CapKey));
             })
             .ToList();
 
@@ -369,7 +377,8 @@ public sealed class LevelCapsPage : ModeThemedPage
             var escalationRows = await _escalationCaps.GetProgressAsync(
                 _auth.CurrentUsername, game.GameId, level, game.UseEscalationCaps);
             visibleRows.AddRange(escalationRows.Select(progress =>
-                new CapRow(null, progress, game.DisplayName, level, progress.Evaluation)));
+                new CapRow(null, progress, game.DisplayName, level, progress.Evaluation,
+                    timings[game.GameId].GetValueOrDefault(progress.Cap.CapKey))));
         }
 
         var gamesWithCaps = visibleRows
@@ -397,7 +406,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         var headers = new List<string>
         {
             "Game", "Cap level", "Requirement type", "Requirement",
-            "Progress", "Status", "Marker"
+            "Progress", "Status", "Days capped", "Marker"
         };
         var rows = _visibleRows.Select(row => new List<string>
         {
@@ -407,6 +416,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             row.Requirement,
             row.Progress,
             StatusText(row),
+            row.Timing?.DurationText ?? "",
             row.IsEscalation ? "Escalation" : "Legacy"
         }).ToList();
 
@@ -426,6 +436,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             .WithSortableTextColumn("Requirement", index => _visibleRows[index].Requirement)
             .WithSortableTextColumn("Progress", index => _visibleRows[index].Progress)
             .WithSortableTextColumn("Status", index => StatusText(_visibleRows[index]))
+            .WithSortableNumberColumn("Days capped", index => _visibleRows[index].Timing?.DaysCapped ?? -1)
             .WithSortableTextColumn("Marker", index => _visibleRows[index].IsEscalation ? "Escalation" : "Legacy")
             .WithWrappedColumn("Status", 360)
             .WithWrappedColumn("Requirement", 300)

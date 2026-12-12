@@ -5,7 +5,8 @@ namespace Bannister.Views;
 
 public sealed class EscalationCapsByGamePage : ModeThemedPage
 {
-    private sealed record Row(Game Game, int Level, int Milestone, EscalationCapProgress? Cap)
+    private sealed record Row(Game Game, int Level, int Milestone, EscalationCapProgress? Cap,
+        LevelCapStatus? Timing)
     {
         public bool NeedsSetup => Game.UseEscalationCaps &&
             (Cap == null || Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp);
@@ -103,7 +104,10 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
                 int level = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
                 int milestone = EscalationCapService.NextMilestone(level);
                 var progress = await _caps.GetProgressAsync(_auth.CurrentUsername, game.GameId, level, game.UseEscalationCaps);
-                rows.Add(new Row(game, level, milestone, progress.FirstOrDefault(cap => cap.Cap.Level == milestone)));
+                var cap = progress.FirstOrDefault(item => item.Cap.Level == milestone);
+                var timing = cap == null ? null : (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, game.GameId))
+                    .FirstOrDefault(status => status.CapKey == cap.Cap.CapKey);
+                rows.Add(new Row(game, level, milestone, cap, timing));
             }
             if (request != _request) return;
             _rows = rows;
@@ -128,10 +132,11 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
     {
         if (_loading) return;
         _shownRows = Shown();
-        var headers = new List<string> { "Game", "Opted in", "Current level", "Next milestone", "Next cap status", "Action" };
+        var headers = new List<string> { "Game", "Opted in", "Current level", "Next milestone", "Next cap status", "Days capped", "Action" };
         var rows = _shownRows.Select(row => new List<string> { row.Game.DisplayName,
             row.Game.UseEscalationCaps ? "On" : "Off", row.Level.ToString(),
-            $"Lv {row.Milestone}", row.Status, row.NeedsSetup ? "Set up" : "" }).ToList();
+            $"Lv {row.Milestone}", row.Status, row.Timing?.DurationText ?? "",
+            row.NeedsSetup ? "Set up" : "" }).ToList();
         if (_grid != null)
         {
             _grid.SetData(headers, rows, resetView);
@@ -144,6 +149,7 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
             .WithSortableNumberColumn("Current level", index => _shownRows[index].Level)
             .WithSortableNumberColumn("Next milestone", index => _shownRows[index].Milestone)
             .WithSortableTextColumn("Next cap status", index => _shownRows[index].Status)
+            .WithSortableNumberColumn("Days capped", index => _shownRows[index].Timing?.DaysCapped ?? -1)
             .WithWrappedColumn("Next cap status", 400)
             .WithFillColumn("Next cap status")
             .WithCellView((index, column) => Cell(_shownRows[index], column))
@@ -180,7 +186,7 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
             };
             return toggle;
         }
-        if (column != 5 || !row.NeedsSetup) return null;
+        if (column != 6 || !row.NeedsSetup) return null;
         var button = Button("Set up", ThemeKey.InfoButtonBackground);
         button.IsEnabled = !_db.IsReadOnly;
         button.Clicked += async (_, _) =>

@@ -107,6 +107,9 @@ public class Activity
     /// If true, this activity enforces a level cap until streak requirement is met.
     /// </summary>
     public bool HasLevelCap { get; set; } = false;
+
+    [Ignore]
+    public LevelCapKey CapKey => new(false, Id);
     
     /// <summary>
     /// The level at which progress is capped until streak requirement is met.

@@ -699,9 +699,9 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
             var taskLines = links.Where(l => tasks.ContainsKey(l.TaskItemId))
                 .Select((l, i) => $"{i + 1}. {FormatTaskForPrompt(tasks[l.TaskItemId])}");
             var prompt = (group.ExportPromptTemplate ?? "{tasks}").Replace("{tasks}", string.Join("\n", taskLines));
-            await Clipboard.SetTextAsync(prompt);
+            if (!await ClipboardFeedback.CopyAsync(this, prompt, "Export prompt copied.")) return;
             await _service.ArchiveGroupAsync(group.Id); _openGroup = null;
-            await DisplayAlert("Exported", "Prompt copied and group archived.", "OK"); await RefreshAsync();
+            await RefreshAsync();
         };
         body.Children.Add(export);
         var close = MakeButton("Close Group", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
@@ -1044,7 +1044,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
         var numbered = string.Join("\n", selected.Select((task, index) =>
             $"{index + 1}. {FormatTaskForPrompt(task)}"));
         var prompt = (group.ExportPromptTemplate ?? "{task}").Replace("{task}", numbered);
-        await Clipboard.SetTextAsync(prompt);
+        if (!await ClipboardFeedback.CopyAsync(this, prompt, $"Prompt copied for {selected.Count} tasks. Paste it into your LLM.")) return;
         _busy = true;
         try
         {
@@ -1053,7 +1053,6 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
         }
         finally { _busy = false; }
         _selectedTaskIds.Clear();
-        await DisplayAlert("Prompt Copied", $"Prompt copied for {selected.Count} tasks — paste into LLM before continuing", "OK");
         await RefreshAsync();
     }
 
@@ -1106,7 +1105,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
         var copy = MakeButton("Copy", ThemeKey.InfoBackground, ThemeKey.InfoText);
         copy.Clicked += async (_, _) =>
         {
-            await Clipboard.SetTextAsync(link.PendingTemplatePrompt ?? "");
+            if (!await ClipboardFeedback.CopyAsync(this, link.PendingTemplatePrompt ?? "", "Template prompt copied.")) return;
             await _service.ClearItemPendingTemplateAsync(link.Id);
             await RefreshAsync();
         };
@@ -1155,7 +1154,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
             var copyText = (publicMode && task.IsPrivate)
                 ? (string.IsNullOrWhiteSpace(task.Impact) ? "(private)" : task.Impact)
                 : FormatTaskForPrompt(task);
-            await Clipboard.SetTextAsync(copyText);
+            await ClipboardFeedback.CopyAsync(this, copyText, "Task copied.");
         };
         row.Add(copy, 1, 0);
         if (!task.IsCompleted && pendingTest)
@@ -1175,10 +1174,9 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
                 if (_busy) return; _busy = true;
                 try
                 {
-                    await _tasks.CompleteTaskAsync(task);
                     var prompt = (group.ExportPromptTemplate ?? "").Replace("{task}", FormatTaskForPrompt(task));
-                    await Clipboard.SetTextAsync(prompt);
-                    await DisplayAlert("Prompt Copied", "✓ Prompt copied to clipboard — paste into your LLM before continuing to the next task.", "OK");
+                    if (!await ClipboardFeedback.CopyAsync(this, prompt, "Prompt copied. Paste it into your LLM.")) return;
+                    await _tasks.CompleteTaskAsync(task);
                 }
                 finally { _busy = false; }
                 await RefreshAsync();
@@ -1188,8 +1186,7 @@ public partial class SequenceTaskPage : Bannister.Views.ModeThemedPage
             pending.Clicked += async (_, _) =>
             {
                 var prompt = (group.ExportPromptTemplate ?? "{task}").Replace("{task}", FormatTaskForPrompt(task));
-                await Clipboard.SetTextAsync(prompt);
-                await DisplayAlert("Prompt Copied", "✓ Prompt copied to clipboard — paste into your LLM before continuing to the next task.", "OK");
+                if (!await ClipboardFeedback.CopyAsync(this, prompt, "Prompt copied. Paste it into your LLM.")) return;
                 await _service.UpdateItemPendingTestAsync(link.Id, true);
                 await RefreshAsync();
             };

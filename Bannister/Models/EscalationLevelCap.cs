@@ -2,6 +2,25 @@ using SQLite;
 
 namespace Bannister.Models;
 
+public readonly record struct LevelCapKey(bool IsEscalation, int CapId);
+
+// The open period owns the start time. Whole-row activity saves after an award
+// must never overwrite it with a stale value from the UI.
+[Table("level_cap_periods")]
+public sealed class LevelCapPeriod
+{
+    [PrimaryKey, AutoIncrement]
+    public int Id { get; set; }
+    public string Username { get; set; } = "";
+    public string GameId { get; set; } = "";
+    public bool IsEscalation { get; set; }
+    public int CapId { get; set; }
+    public int Level { get; set; }
+    public DateTime CappedSinceUtc { get; set; }
+    public DateTime? EndedAtUtc { get; set; }
+    public bool IsEstimated { get; set; }
+}
+
 public enum LevelCapRequirementType
 {
     NotSetUp = 0,
@@ -14,6 +33,9 @@ public enum LevelCapRequirementType
 [Table("escalation_level_caps")]
 public sealed class EscalationLevelCap
 {
+    [Ignore]
+    public LevelCapKey CapKey => new(true, Id);
+
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
     [Indexed]

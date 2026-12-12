@@ -140,8 +140,7 @@ public partial class SequenceTaskPage
         var explore = MakeButton("Copy exploration prompt", ThemeKey.HighlightIndigo, ThemeKey.HighlightIndigoText);
         explore.Clicked += async (_, _) =>
         {
-            await Clipboard.SetTextAsync(await BuildExplorationPromptAsync(group));
-            await DisplayAlert("Copied", "Exploration prompt copied.", "OK");
+            await ClipboardFeedback.CopyAsync(this, await BuildExplorationPromptAsync(group), "Exploration prompt copied.");
         };
         var convert = MakeButton("Convert agent answer", ThemeKey.InfoBackground, ThemeKey.InfoText);
         convert.Clicked += async (_, _) => await ShowDataPointConversionAsync(group);
@@ -285,9 +284,9 @@ public partial class SequenceTaskPage
                 await DisplayAlert("Missing answer", "Paste the agent's answer first.", "OK");
                 return;
             }
-            await Clipboard.SetTextAsync(await BuildDataPointConversionPromptAsync(group, normalized));
-            Finish();
-            await DisplayAlert("Copied", "Conversion prompt copied. Paste the LLM's converted response into Import data points.", "OK");
+            var prompt = await BuildDataPointConversionPromptAsync(group, normalized);
+            if (await ClipboardFeedback.CopyAsync(this, prompt, "Conversion prompt copied. Paste the LLM response into Import data points."))
+                Finish();
         };
         var header = new VerticalStackLayout
         {
@@ -592,8 +591,7 @@ public partial class SequenceTaskPage
                     : $": {CleanPromptField(candidate.Brief)}"));
         }
         if (candidateTasks.Count == 0) prompt.AppendLine("- (none)");
-        await Clipboard.SetTextAsync(prompt.ToString());
-        await DisplayAlert("Copied", "Task-ideas prompt copied.", "OK");
+        await ClipboardFeedback.CopyAsync(this, prompt.ToString(), "Task-ideas prompt copied.");
     }
 
     private async Task ImportTaskIdeasAsync(SequenceTaskGroup group)

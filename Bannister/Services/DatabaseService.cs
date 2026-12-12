@@ -13,7 +13,7 @@ namespace Bannister.Services
     /// Uses SQLCipher for at-rest encryption. The encryption key is the user's login password.
     /// ConversationPractice module manages its own tables separately for modularity.
     /// </summary>
-    public class DatabaseService
+    public partial class DatabaseService
     {
         private SQLiteAsyncConnection? _db;
         private ISQLiteAsyncConnection? _guardedReadOnlyDb;
@@ -188,6 +188,8 @@ namespace Bannister.Services
 
             await CreateTablesAsync();
             await CreateIndexesAsync();
+            if (!IsReadOnly)
+                await _db.RunInTransactionAsync(InitializeCapPeriods);
 
             _isInitialized = true;
         }
@@ -755,6 +757,41 @@ namespace Bannister.Services
         #endregion
 
         #region Public API
+
+        private static void InitializeCapPeriods(SQLiteConnection db)
+        {
+            db.CreateTable<LevelCapPeriod>();
+            db.Execute(@"CREATE UNIQUE INDEX IF NOT EXISTS ix_level_cap_open
+                ON level_cap_periods(Username, GameId, IsEscalation, CapId) WHERE EndedAtUtc IS NULL");
+
+            // Activity and game edits also happen outside the cap services. Close the
+            // period in the editing transaction, even if no status page is opened.
+            db.Execute(@"CREATE TRIGGER IF NOT EXISTS cap_activity_change AFTER UPDATE ON game_activities
+                WHEN OLD.HasLevelCap = 1 AND (NEW.HasLevelCap IS NOT 1 OR NEW.IsActive IS NOT 1
+                    OR NEW.LevelCapAt IS NOT OLD.LevelCapAt OR NEW.DisplayDayStreak >= NEW.LevelCapStreakRequired
+                    OR NEW.Game IS NOT OLD.Game OR NEW.Username IS NOT OLD.Username)
+                BEGIN
+                    UPDATE level_cap_periods SET EndedAtUtc = strftime('%Y-%m-%d %H:%M:%f','now')
+                    WHERE IsEscalation = 0 AND CapId = OLD.Id AND EndedAtUtc IS NULL;
+                END");
+            db.Execute(@"CREATE TRIGGER IF NOT EXISTS cap_activity_delete AFTER DELETE ON game_activities
+                WHEN OLD.HasLevelCap = 1 BEGIN
+                    UPDATE level_cap_periods SET EndedAtUtc = strftime('%Y-%m-%d %H:%M:%f','now')
+                    WHERE IsEscalation = 0 AND CapId = OLD.Id AND EndedAtUtc IS NULL;
+                END");
+            db.Execute(@"CREATE TRIGGER IF NOT EXISTS cap_game_disable AFTER UPDATE OF UseEscalationCaps ON games
+                WHEN OLD.UseEscalationCaps = 1 AND NEW.UseEscalationCaps IS NOT 1 BEGIN
+                    UPDATE level_cap_periods SET EndedAtUtc = strftime('%Y-%m-%d %H:%M:%f','now')
+                    WHERE Username = OLD.Username AND GameId = OLD.GameId
+                        AND IsEscalation = 1 AND EndedAtUtc IS NULL;
+                END");
+
+            BackfillLevelCapPeriods(db);
+        }
+
+        // The app supplies its cap-specific backfill; tools that link this service
+        // can create the schema without marking an unperformed backfill complete.
+        static partial void BackfillLevelCapPeriods(SQLiteConnection db);
 
         public async Task<ISQLiteAsyncConnection> GetConnectionAsync()
         {

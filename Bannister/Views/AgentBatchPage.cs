@@ -574,7 +574,7 @@ public class AgentBatchPage : ModeThemedPage
             12, FontAttributes.None, ThemeKey.CardText2);
         var content = new VerticalStackLayout { Spacing = 8, Children = { summary, message } };
         var copy = Button("Copy message", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
-        copy.Clicked += async (_, _) => await Clipboard.SetTextAsync(exported.Message);
+        copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this, exported.Message, "Message copied.");
         var share = Button("Share zip", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
         share.Clicked += async (_, _) => await _files.ShareFileAsync(exported.ZipPath, "Share agent batch");
         var open = Button("Open folder", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
@@ -674,11 +674,7 @@ public class AgentBatchPage : ModeThemedPage
             var exampleText = CardLabel(example.Text, 10, FontAttributes.None, ThemeKey.CardText1);
             exampleText.FontFamily = "Consolas";
             var copy = Button("Copy example", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
-            copy.Clicked += async (_, _) =>
-            {
-                await Clipboard.SetTextAsync(example.Text);
-                copy.Text = "Copied";
-            };
+            copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this, example.Text, "Example copied.");
             content.Children.Add(Card(new VerticalStackLayout
             {
                 Spacing = 6,

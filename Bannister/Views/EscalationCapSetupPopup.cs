@@ -90,8 +90,13 @@ public static class EscalationCapSetupPopup
         {
             var prompt = await EscalationRecommendationFlow.BuildPromptAsync(cap);
             if (prompt == null) { await RefreshConsultAsync(); return; }
-            await Clipboard.SetTextAsync(prompt);
-            guidance.Text = "Recommendation prompt copied. Paste the LLM answer when ready.";
+            if (await ClipboardFeedback.CopyAsync(page, prompt, "Recommendation prompt copied to clipboard."))
+            {
+                guidance.Text = "Prompt copied. Paste it into your LLM, then click Paste recommendation.";
+                pasteRecommendation.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground);
+            }
+            else
+                guidance.Text = "Could not copy the recommendation prompt. Click Consult LLM to try again.";
         };
         pasteRecommendation.Clicked += async (_, _) =>
         {
@@ -116,10 +121,17 @@ public static class EscalationCapSetupPopup
         };
         quickInterview.Clicked += async (_, _) =>
         {
-            bool applied = await ContextGameQuickInterview.ShowAsync(page, cap);
+            string? copyMessage = null;
+            bool applied = await ContextGameQuickInterview.ShowAsync(page, cap,
+                message => copyMessage = message);
             await RefreshConsultAsync();
             if (applied)
                 guidance.Text = "Interview data points are available. Consult LLM to get cap recommendations.";
+            else if (copyMessage != null)
+            {
+                guidance.Text = copyMessage;
+                quickInterview.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground);
+            }
         };
 
         async Task LoadActivitiesAsync()
