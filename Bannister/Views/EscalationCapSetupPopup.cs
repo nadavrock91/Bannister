@@ -72,11 +72,10 @@ public static class EscalationCapSetupPopup
 
         async Task RefreshConsultAsync()
         {
-            var companion = Resolve<CompanionService>();
-            var points = new List<CompanionDataPoint>();
-            foreach (var persona in await companion.GetCompanionsAsync(cap.Username))
-                points.AddRange((await companion.GetPointsAsync(cap.Username, persona.Id))
-                    .Where(point => string.Equals(point.GameId, cap.GameId, StringComparison.OrdinalIgnoreCase)));
+            var game = (await Resolve<GameService>().GetGamesAsync(cap.Username))
+                .FirstOrDefault(item => item.GameId == cap.GameId);
+            var points = game == null ? new List<CompanionDataPoint>()
+                : await Resolve<LevelMeaningService>().GetGamePointsAsync(game);
             bool hasPoints = points.Count > 0;
             interviewPanel.IsVisible = !hasPoints;
             pasteRecommendation.IsVisible = hasPoints;

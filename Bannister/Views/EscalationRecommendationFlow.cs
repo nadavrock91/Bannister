@@ -12,15 +12,11 @@ internal static class EscalationRecommendationFlow
 {
     public static async Task<string?> BuildPromptAsync(EscalationLevelCap cap)
     {
-        var companions = Resolve<CompanionService>();
-        var points = new List<CompanionDataPoint>();
-        foreach (var persona in await companions.GetCompanionsAsync(cap.Username))
-            points.AddRange((await companions.GetPointsAsync(cap.Username, persona.Id))
-                .Where(point => string.Equals(point.GameId, cap.GameId, StringComparison.OrdinalIgnoreCase)));
-        if (points.Count == 0) return null;
         var game = (await Resolve<GameService>().GetGamesAsync(cap.Username))
             .FirstOrDefault(item => item.GameId == cap.GameId);
         if (game == null) return null;
+        var points = await Resolve<LevelMeaningService>().GetGamePointsAsync(game);
+        if (points.Count == 0) return null;
         var activities = (await Resolve<ActivityService>().GetActivitiesIncludingInactiveAsync(cap.Username))
             .Where(item => item.Game == cap.GameId).ToList();
         var exp = Resolve<ExpService>();

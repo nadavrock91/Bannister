@@ -73,6 +73,8 @@ public class CompanionInterview
     public int QuestionCount { get; set; } = 10;
     public int? IdeaId { get; set; }
     public string Transcript { get; set; } = "";
+    // Null means the interview predates mode tracking; do not infer its provenance.
+    public string? VisibilityMode { get; set; }
     public string Notes { get; set; } = "";
     public int PointsAdded { get; set; }
     public int PointsReprioritized { get; set; }

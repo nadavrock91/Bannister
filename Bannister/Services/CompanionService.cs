@@ -477,10 +477,22 @@ public class CompanionService
     public async Task DeletePointAsync(CompanionDataPoint point) =>
         await (await ConnectionAsync()).DeleteAsync(point);
 
-    public async Task<List<CompanionInterview>> GetInterviewsAsync(string username, int companionId) =>
-        await (await ConnectionAsync()).Table<CompanionInterview>()
+    public async Task<List<CompanionInterview>> GetInterviewsAsync(string username, int companionId)
+    {
+        var conn = await ConnectionAsync();
+        if (_db.IsReadOnly)
+        {
+            try { await conn.ExecuteScalarAsync<string>("SELECT VisibilityMode FROM companion_interviews LIMIT 1"); }
+            catch { throw new InvalidOperationException("Context Game interview visibility requires a fresh sync from the primary device."); }
+        }
+        return await conn.Table<CompanionInterview>()
             .Where(x => x.Username == username && x.CompanionId == companionId)
             .OrderByDescending(x => x.StartedAt).ToListAsync();
+    }
+
+    public static ActivityDisplayMode? RecordedMode(CompanionInterview? interview) =>
+        Enum.TryParse<ActivityDisplayMode>(interview?.VisibilityMode, out var mode) &&
+        Enum.IsDefined(mode) ? mode : null;
 
     public async Task SaveInterviewAsync(CompanionInterview interview)
     {
@@ -581,7 +593,8 @@ public class CompanionService
         int questionCount,
         string scopeLabel,
         IReadOnlyList<Game> games,
-        ActivityDisplayMode displayMode)
+        ActivityDisplayMode displayMode,
+        Func<CompanionDataPoint, bool>? pointScope = null)
     {
         var gamesById = games.ToDictionary(x => x.GameId, StringComparer.OrdinalIgnoreCase);
         int omitted = 0;
@@ -602,7 +615,8 @@ public class CompanionService
         sb.AppendLine();
         sb.AppendLine("WHAT THE USER HAS TOLD YOU ABOUT THEMSELVES (in their own words):");
         var allPoints = await GetPointsAsync(username, companion.Id);
-        var points = allPoints.Where(x => IsVisibleInDisplayMode(x, gamesById, displayMode)).ToList();
+        var points = allPoints.Where(x => IsVisibleInDisplayMode(x, gamesById, displayMode) &&
+            (pointScope == null || pointScope(x))).ToList();
         omitted = allPoints.Count - points.Count;
         if (points.Count == 0) sb.AppendLine("- Nothing yet.");
         foreach (var point in points) sb.AppendLine($"- (Priority {point.Priority}) {point.Text}");

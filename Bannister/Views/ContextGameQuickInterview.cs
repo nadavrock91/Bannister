@@ -104,8 +104,15 @@ public static class ContextGameQuickInterview
         switch (action)
         {
             case CopyInterview:
+                var mode = privacy.GetDisplayMode(username);
+                var byId = allGames.ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
+                var sameVisibilityIds = GameDisplayRules.Apply(allGames, mode)
+                    .Where(game => game.GameVisibility == target.GameVisibility)
+                    .Select(game => game.GameId).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var prompt = await service.BuildInterviewPromptAsync(username, persona, interview.QuestionCount,
-                    Scope(target), allGames, privacy.GetDisplayMode(username));
+                    Scope(target), allGames, mode,
+                    point => point.GameId != null && sameVisibilityIds.Contains(point.GameId) &&
+                        CompanionService.GetEffectiveVisibility(point, byId) == target.GameVisibility);
                 if (await ClipboardFeedback.CopyAsync(page, prompt.Prompt, "Interview prompt copied to clipboard."))
                     onPromptCopied?.Invoke("Interview prompt copied. Run it in your LLM, then click Continue interview to paste the conversation."
                         + OmittedPointsNote(prompt.OmittedPointCount));
@@ -119,6 +126,8 @@ public static class ContextGameQuickInterview
                     "Step 2 of 3 · " + action, "Paste the complete interview transcript.", "Save and Copy Extraction Prompt");
                 if (string.IsNullOrWhiteSpace(transcript)) return false;
                 EnsureWritable(page);
+                if (string.IsNullOrWhiteSpace(interview.Transcript) && interview.VisibilityMode == null)
+                    interview.VisibilityMode = privacy.GetDisplayMode(username).ToString();
                 interview.Transcript = transcript.Trim();
                 await service.SaveInterviewAsync(interview);
                 await TryLogAsync(page, service, persona, interview, target);
@@ -150,7 +159,9 @@ public static class ContextGameQuickInterview
         var mode = privacy.GetDisplayMode(interview.Username);
         var scoped = points.Where(point =>
             string.Equals(point.GameId, target.GameId, StringComparison.OrdinalIgnoreCase)).ToList();
-        var visible = scoped.Where(point => CompanionService.IsVisibleInDisplayMode(point, games, mode)).ToList();
+        var visible = scoped.Where(point =>
+            CompanionService.IsVisibleInDisplayMode(point, games, mode) &&
+            CompanionService.GetEffectiveVisibility(point, games) == target.GameVisibility).ToList();
         return (visible, scoped.Count - visible.Count);
     }
 

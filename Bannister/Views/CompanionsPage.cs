@@ -38,7 +38,14 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
-        var migration = await _service.EnsureSinglePersonaAsync(_auth.CurrentUsername);
+        ContextGameMigrationResult migration;
+        try { migration = await _service.EnsureSinglePersonaAsync(_auth.CurrentUsername); }
+        catch (InvalidOperationException ex) when (_service.IsReadOnly &&
+            ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
+        {
+            await DisplayAlert("Fresh sync required", ex.Message, "OK");
+            return;
+        }
         _selected = migration.Persona;
         if (migration.MergedPersonas > 0)
         {
@@ -47,7 +54,12 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
                 $"Kept {migration.Persona.Nickname} as your persona and merged {migration.MergedPersonas} other persona record{(migration.MergedPersonas == 1 ? "" : "s")}. Reassigned {migration.ReassignedPoints} data point{(migration.ReassignedPoints == 1 ? "" : "s")} and {migration.ReassignedInterviews} interview{(migration.ReassignedInterviews == 1 ? "" : "s")}.",
                 "OK");
         }
-        await RefreshAsync();
+        try { await RefreshAsync(); }
+        catch (InvalidOperationException ex) when (_service.IsReadOnly &&
+            ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
+        {
+            await DisplayAlert("Fresh sync required", ex.Message, "OK");
+        }
     }
 
     private async Task RefreshAsync()
@@ -324,7 +336,9 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
         var rephrase = Button("Rephrase with LLM", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         rephrase.Clicked += async (_, _) => await ChooseRephraseScopeAsync(
             companion, scopeLabel, allPoints, gamesById, displayMode);
-        foreach (var action in new[] { addPoint, archived, rephrase })
+        var checkVisibility = Button("Check visibility", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        checkVisibility.Clicked += async (_, _) => await ShowVisibilityReportAsync(companion);
+        foreach (var action in new[] { addPoint, archived, rephrase, checkVisibility })
         {
             action.Margin = 3;
             pointActions.Children.Add(action);
@@ -743,6 +757,8 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
     {
         var extraction = CompanionService.ParseExtraction(response.ReplaceLineEndings("\n"));
         CompanionService.ResolveExtractionGames(extraction, games);
+        var recordedMode = CompanionService.RecordedMode(interview);
+        var flagged = FlaggedExtractionAdds(extraction.Adds, games, recordedMode);
         int recognizedCount = extraction.Adds.Count + extraction.Priorities.Count + extraction.Archives.Count + extraction.Updates.Count;
         if (recognizedCount == 0)
         {
@@ -753,9 +769,36 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
             return;
         }
 
-        var reviewPoints = await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true);
-        var applied = await CompanionExtractionReviewPage.ShowAsync(Navigation, extraction, reviewPoints, async (adds, priorities, archives, updates) =>
+        var reviewMode = recordedMode ?? _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        var byId = games.ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
+        var reviewPoints = (await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true))
+            .Where(point => CompanionService.IsVisibleInDisplayMode(point, byId, reviewMode)).ToList();
+        var allowedPointIds = reviewPoints.Select(point => point.Id).ToHashSet();
+        int hiddenChanges = extraction.Priorities.RemoveAll(item => !allowedPointIds.Contains(item.PointId)) +
+            extraction.Archives.RemoveAll(item => !allowedPointIds.Contains(item.PointId)) +
+            extraction.Updates.RemoveAll(item => !allowedPointIds.Contains(item.PointId));
+        if (hiddenChanges > 0)
+            extraction.Warnings.Add($"Skipped {hiddenChanges} changes to data points outside this interview's visibility.");
+        var applied = await CompanionExtractionReviewPage.ShowAsync(Navigation, extraction, reviewPoints, games, flagged, async (adds, priorities, archives, updates) =>
         {
+            var currentPoints = await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true);
+            var stillAllowed = currentPoints.Where(point =>
+                CompanionService.IsVisibleInDisplayMode(point, byId, reviewMode))
+                .Select(point => point.Id).ToHashSet();
+            if (priorities.Any(item => !stillAllowed.Contains(item.PointId)) ||
+                archives.Any(item => !stillAllowed.Contains(item.PointId)) ||
+                updates.Any(item => !stillAllowed.Contains(item.PointId)))
+                throw new InvalidOperationException("A point's visibility changed. Reopen the extraction review before applying.");
+            var currentGames = await GetAllGamesAsync();
+            var currentFlags = FlaggedExtractionAdds(extraction.Adds, currentGames, recordedMode);
+            foreach (var add in adds.Where(add => currentFlags.Contains(add.Index)).ToList())
+            {
+                var destination = currentGames.FirstOrDefault(game => game.GameId == add.GameId);
+                bool confirmed = await DisplayAlert("Confirm point visibility",
+                    $"Different visibility than this interview. Apply this point to {destination?.DisplayName ?? add.GameName} ({(destination == null ? "Unknown" : VisibilityName(destination.GameVisibility))})?\n\n{add.Text}",
+                    "Apply point", "Skip point");
+                if (!confirmed) adds.Remove(add);
+            }
             var result = await _service.ApplyExtractionAsync(
                 _auth.CurrentUsername, companion, interview, scopeLabel, adds, priorities, archives, updates);
             if (interview != null)
@@ -776,6 +819,81 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
         await RefreshAsync();
     }
 
+    private static HashSet<int> FlaggedExtractionAdds(
+        IReadOnlyList<CompanionAddProposal> adds, IReadOnlyList<Game> games,
+        ActivityDisplayMode? recordedMode)
+    {
+        var byId = games.ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
+        var visible = recordedMode.HasValue
+            ? GameDisplayRules.Apply(games, recordedMode.Value).Select(game => game.GameId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int? majorityVisibility = null;
+        if (recordedMode == ActivityDisplayMode.All)
+        {
+            var counts = adds.Where(add => add.GameId != null && byId.ContainsKey(add.GameId))
+                .Select(add => byId[add.GameId!].GameVisibility)
+                .Where(value => value is 0 or 1).GroupBy(value => value)
+                .ToDictionary(group => group.Key, group => group.Count());
+            int privateCount = counts.GetValueOrDefault(0);
+            int publicCount = counts.GetValueOrDefault(1);
+            if (privateCount != publicCount)
+                majorityVisibility = privateCount > publicCount ? 0 : 1;
+        }
+        return adds.Where(add => add.GameId != null &&
+            (!visible.Contains(add.GameId) ||
+             majorityVisibility.HasValue && byId.TryGetValue(add.GameId, out var game) &&
+                 game.GameVisibility is 0 or 1 && game.GameVisibility != majorityVisibility.Value))
+            .Select(add => add.Index).ToHashSet();
+    }
+
+    private async Task ShowVisibilityReportAsync(Companion companion)
+    {
+        var allGames = await GetAllGamesAsync();
+        var byId = allGames.ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
+        var interviews = (await _service.GetInterviewsAsync(_auth.CurrentUsername, companion.Id))
+            .ToDictionary(interview => interview.Id);
+        var points = await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true);
+        var flagged = new List<(CompanionDataPoint Point, Game Game, CompanionInterview Interview)>();
+        int unknown = 0;
+        foreach (var point in points.Where(point => point.Source == "interview"))
+        {
+            if (!point.InterviewId.HasValue ||
+                !interviews.TryGetValue(point.InterviewId.Value, out var interview) ||
+                CompanionService.RecordedMode(interview) is not { } mode ||
+                point.GameId == null || !byId.TryGetValue(point.GameId, out var game))
+            {
+                unknown++;
+                continue;
+            }
+            if (GameDisplayRules.Apply([game], mode).Count == 0)
+                flagged.Add((point, game, interview));
+        }
+        var body = new VerticalStackLayout { Spacing = 9 };
+        body.Children.Add((new Label
+        {
+            Text = $"{flagged.Count} point(s) have a target game outside their interview's recorded mode. " +
+                $"{unknown} interview point(s) cannot be checked because the old interview mode, game, or source link is unknown. No points were changed.",
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        foreach (var (point, game, interview) in flagged)
+        {
+            body.Children.Add((new Label
+            {
+                Text = $"{point.Text}\nGame: {game.DisplayName} ({VisibilityName(game.GameVisibility)}) · " +
+                    $"Interview: {CompanionService.RecordedMode(interview)} · {interview.StartedAt.ToLocalTime():d} · {point.Status}",
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.WarningText, ThemeKey.CardText1));
+        }
+        var close = Button("Close", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        var popup = ViewportPopup.Show(this, body,
+            new VerticalStackLayout { Children = { close } },
+            (new Label { Text = "Check visibility", FontSize = 19, FontAttributes = FontAttributes.Bold })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+            maximumWidth: 680, maximumHeight: 720);
+        close.Clicked += (_, _) => popup.Close();
+    }
+
     private static string AwardMessage(IReadOnlyList<ExpAwardResult> awards)
     {
         if (awards.Count == 0) return "";
@@ -793,14 +911,18 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
     {
         var transcript = await CompanionTextInputPage.ShowAsync(Navigation, "Paste Conversation", interview.Transcript, "Paste the complete interview transcript...");
         if (string.IsNullOrWhiteSpace(transcript)) return;
+        if (string.IsNullOrWhiteSpace(interview.Transcript) && interview.VisibilityMode == null)
+            interview.VisibilityMode = _privacyMode.GetDisplayMode(_auth.CurrentUsername).ToString();
         interview.Transcript = transcript.Trim();
         await _service.SaveInterviewAsync(interview);
         await TrySaveInterviewIdeaAsync(companion, interview, scopeLabel);
         var allPoints = await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id);
         var gamesById = games.ToDictionary(x => x.GameId, StringComparer.OrdinalIgnoreCase);
-        var displayMode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        var displayMode = CompanionService.RecordedMode(interview)
+            ?? _privacyMode.GetDisplayMode(_auth.CurrentUsername);
         var points = allPoints.Where(x => CompanionService.IsVisibleInDisplayMode(x, gamesById, displayMode)).ToList();
-        await Clipboard.SetTextAsync(CompanionService.BuildExtractionPrompt(companion, interview, points, games));
+        var visibleGames = GameDisplayRules.Apply(games, displayMode);
+        await Clipboard.SetTextAsync(CompanionService.BuildExtractionPrompt(companion, interview, points, visibleGames));
         await DisplayAlert("Extraction Prompt Copied",
             "Run the copied prompt in your LLM, then return and paste the extraction result." + OmittedPointsNote(allPoints.Count - points.Count), "OK");
         await RefreshAsync();
@@ -1399,14 +1521,22 @@ internal sealed class CompanionTextInputPage : ModeThemedPage
 internal sealed class CompanionExtractionReviewPage : ModeThemedPage
 {
     private readonly TaskCompletionSource<CompanionApplyResult?> _completion = new();
-    private CompanionExtractionReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points, Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply)
+    private CompanionExtractionReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points,
+        IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
+        Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply)
     {
         Title = "Review Extraction";
         var stack = new VerticalStackLayout { Padding = 16, Spacing = 8 };
         stack.Children.Add((new Label { Text = "Review Proposed Changes", FontSize = 22, FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+        var byId = games.ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
         var adds = AddRows(stack, "Add points", result.Adds, x =>
-            $"P{x.Priority}: {x.Text}\nGame: {(string.IsNullOrWhiteSpace(x.GameName) ? "No game" : x.GameName)} · Category: {(string.IsNullOrWhiteSpace(x.Category) ? "No category" : x.Category)}");
+            $"P{x.Priority}: {x.Text}\nGame: {(string.IsNullOrWhiteSpace(x.GameName) ? "No game" : x.GameName)}" +
+            (x.GameId != null && byId.TryGetValue(x.GameId, out var game)
+                ? $" ({game.GameVisibility switch { 0 => "Private", 1 => "Public", _ => "Both" }})" : "") +
+            $" · Category: {(string.IsNullOrWhiteSpace(x.Category) ? "No category" : x.Category)}" +
+            (flagged.Contains(x.Index) ? "\n⚠ Different visibility than this interview. Explicit confirmation required." : ""),
+            x => flagged.Contains(x.Index));
         var priorities = AddRows(stack, "Priority changes", result.Priorities, x => $"Point {x.PointId} → priority {x.Priority}");
         var archives = AddRows(stack, "Archives", result.Archives, x => $"Point {x.PointId}: {x.Reason}");
         var updates = AddUpdateRows(stack, result.Updates, points.ToDictionary(x => x.Id));
@@ -1432,7 +1562,26 @@ internal sealed class CompanionExtractionReviewPage : ModeThemedPage
         cancel.Clicked += async (_, _) => await CloseAsync(null);
         stack.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { applyButton, cancel } }); Content = new ScrollView { Content = stack };
     }
-    private static List<CheckBox> AddRows<T>(VerticalStackLayout stack, string title, List<T> values, Func<T, string> text) { var checks = new List<CheckBox>(); if (values.Count == 0) return checks; stack.Children.Add((new Label { Text = title, FontSize = 17, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1)); foreach (var value in values) { var check = new CheckBox { IsChecked = true }; checks.Add(check); stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { check, (new Label { Text = text(value), VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.WordWrap }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2) } }); } return checks; }
+    private static List<CheckBox> AddRows<T>(VerticalStackLayout stack, string title, List<T> values,
+        Func<T, string> text, Func<T, bool>? flagged = null)
+    {
+        var checks = new List<CheckBox>();
+        if (values.Count == 0) return checks;
+        stack.Children.Add((new Label { Text = title, FontSize = 17, FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+        foreach (var value in values)
+        {
+            bool warning = flagged?.Invoke(value) == true;
+            var check = new CheckBox { IsChecked = !warning };
+            checks.Add(check);
+            var label = (new Label { Text = text(value), VerticalOptions = LayoutOptions.Center,
+                LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(Label.TextColorProperty, warning ? ThemeKey.WarningText : ThemeKey.PageText2,
+                    ThemeKey.PageText2, classifyPageText: true);
+            stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { check, label } });
+        }
+        return checks;
+    }
     private static List<CheckBox> AddUpdateRows(
         VerticalStackLayout stack,
         List<CompanionUpdateProposal> values,
@@ -1471,5 +1620,12 @@ internal sealed class CompanionExtractionReviewPage : ModeThemedPage
     private static List<T> Selected<T>(List<T> values, List<CheckBox> checks) => values.Where((_, i) => checks[i].IsChecked).ToList();
     private async Task CloseAsync(CompanionApplyResult? result) { await Navigation.PopModalAsync(); _completion.TrySetResult(result); }
     private async Task CloseWithErrorAsync(Exception exception) { await Navigation.PopModalAsync(); _completion.TrySetException(exception); }
-    public static async Task<CompanionApplyResult?> ShowAsync(INavigation navigation, CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points, Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply) { var page = new CompanionExtractionReviewPage(result, points, apply); await navigation.PushModalAsync(page); return await page._completion.Task; }
+    public static async Task<CompanionApplyResult?> ShowAsync(INavigation navigation, CompanionExtraction result,
+        IReadOnlyList<CompanionDataPoint> points, IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
+        Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply)
+    {
+        var page = new CompanionExtractionReviewPage(result, points, games, flagged, apply);
+        await navigation.PushModalAsync(page);
+        return await page._completion.Task;
+    }
 }

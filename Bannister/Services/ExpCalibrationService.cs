@@ -33,7 +33,7 @@ public sealed class ExpCalibrationService(
         if (tiers.Count != 10)
             throw new InvalidOperationException("Complete all ten level meaning tiers before calibrating EXP.");
         var reflections = await meanings.GetReflectionsAsync(game.Username, game.GameId);
-        var points = await meanings.GetGamePointsAsync(game, includeAllVisibilities: true);
+        var points = await meanings.GetGamePointsAsync(game);
         var activityRows = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
             .Where(item => item.Game == game.GameId).OrderBy(item => item.Id).ToList();
         var conn = await db.GetConnectionAsync();
