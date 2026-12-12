@@ -155,13 +155,54 @@ public sealed partial class ExpAwarder(
     public static long GetCompletionPreviewExp(Activity activity, int level) =>
         (long)GetBaseExp(activity, level) * activity.Multiplier;
 
+    public static int FixedExpForMeaningfulLevel(int meaningfulLevel)
+    {
+        if (meaningfulLevel is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(meaningfulLevel), "Meaningful level must be 1–100.");
+        return meaningfulLevel * 2;
+    }
+
+    public static bool UsesMeaningfulLevelFormula(Activity activity) =>
+        activity.RewardType == "Fixed" && activity.MeaningfulUntilLevel is >= 1 and <= 100 &&
+        activity.ExpGain == FixedExpForMeaningfulLevel(activity.MeaningfulUntilLevel);
+
+    public static string? ResolveFixedCalibrationReward(ExpCalibrationChange change,
+        int existingMeaningfulLevel, out int meaningfulLevel, out int flatExp)
+    {
+        meaningfulLevel = existingMeaningfulLevel;
+        flatExp = 0;
+        string directive = (change.FixedRewardDirective ?? "").Trim();
+        if (change.RewardType == "PercentOfLevel")
+            return directive.Equals("NONE", StringComparison.OrdinalIgnoreCase)
+                ? null : "PercentOfLevel requires NONE in the fixed reward field.";
+        if (change.RewardType != "Fixed") return "Reward type must be Fixed or PercentOfLevel.";
+        if (int.TryParse(directive, out int level) && level is >= 1 and <= 100)
+        {
+            meaningfulLevel = level;
+            flatExp = FixedExpForMeaningfulLevel(level);
+            return null;
+        }
+        string[] parts = directive.Split(':');
+        if (parts.Length == 3 && parts[0].Equals("CUSTOM", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(parts[1], out level) && level is >= 1 and <= 100 &&
+            int.TryParse(parts[2], out int customExp))
+        {
+            meaningfulLevel = level;
+            flatExp = customExp;
+            return null;
+        }
+        return "Fixed reward must be a meaningful level 1–100 or CUSTOM:<level>:<EXP>.";
+    }
+
     public static string? ValidateCalibrationSettings(ExpCalibrationChange change, int? existingStop)
     {
         string? stopError = change.ResolveStopLevel(existingStop, out int? stop);
         if (stopError != null) return stopError;
-        if (change.RewardType == "PercentOfLevel" && change.ExpGain != 0)
-            return "PercentOfLevel requires flat EXP 0; that field is not awarded.";
-        return ValidateExpSettings(change.RewardType, change.ExpGain, change.PercentOfLevel,
+        string? fixedError = ResolveFixedCalibrationReward(change, 100, out _, out int flatExp);
+        if (fixedError != null) return fixedError;
+        if (change.RewardType == "Fixed" && change.PercentOfLevel != 0)
+            return "Fixed rewards require 0 in the percent field.";
+        return ValidateExpSettings(change.RewardType, flatExp, change.PercentOfLevel,
             change.PercentCutoffLevel, change.Multiplier, stop);
     }
 

@@ -169,7 +169,6 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             if (fields.Length != 10 ||
                 !int.TryParse(fields[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ||
                 !activities.TryGetValue(id, out var activity) ||
-                !int.TryParse(fields[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int flat) ||
                 !double.TryParse(fields[4].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double percent) ||
                 !int.TryParse(fields[5].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int cutoff) ||
                 !int.TryParse(fields[6].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int multiplier) ||
@@ -179,7 +178,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             return new(true, new ExpCalibrationChange
             {
                 ActivityId = id, ActivityName = activity.Name, RewardType = type,
-                ExpGain = flat, PercentOfLevel = percent, PercentCutoffLevel = cutoff,
+                FixedRewardDirective = fields[3].Trim(), PercentOfLevel = percent, PercentCutoffLevel = cutoff,
                 Multiplier = multiplier, TargetLevel = target,
                 StopLevelDirective = fields[8].Trim(), Reason = fields[9].Trim()
             });
@@ -208,8 +207,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     {
         var stack = new VerticalStackLayout { Spacing = 4 };
         Add("Reward type (Fixed or PercentOfLevel)", row.RewardType, value => row.RewardType = value);
-        Add("Flat EXP", row.ExpGain.ToString(CultureInfo.InvariantCulture), value =>
-            row.ExpGain = int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) ? number : int.MinValue);
+        Add("Fixed: meaningful level 1–100 or CUSTOM:<level>:<EXP>; percent: NONE",
+            row.FixedRewardDirective, value => row.FixedRewardDirective = value);
         Add("Percent of level", row.PercentOfLevel.ToString(CultureInfo.InvariantCulture), value =>
             row.PercentOfLevel = double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? number : double.NaN);
         Add("Cutoff level", row.PercentCutoffLevel.ToString(CultureInfo.InvariantCulture), value =>
@@ -347,10 +346,16 @@ public sealed class ExpCalibrationPage : ModeThemedPage
 
     private static string Format(Activity row) => row.RewardType == "PercentOfLevel"
         ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
-        : $"{row.ExpGain} flat, x{row.Multiplier}";
+        : $"Lv {row.MeaningfulUntilLevel} {(ExpAwarder.UsesMeaningfulLevelFormula(row) ? "formula" : "custom")} = {row.ExpGain} EXP, x{row.Multiplier}";
     private static string Format(ExpCalibrationChange row) => (row.RewardType == "PercentOfLevel"
         ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
-        : $"{row.ExpGain} flat, x{row.Multiplier}") + $", stop {row.StopLevelDirective}";
+        : FormatFixed(row)) + $", stop {row.StopLevelDirective}";
+    private static string FormatFixed(ExpCalibrationChange row)
+    {
+        string? error = ExpAwarder.ResolveFixedCalibrationReward(row, 100, out int level, out int exp);
+        return error == null ? $"Lv {level} {(row.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase) ? "custom" : "formula")} = {exp} EXP, x{row.Multiplier}"
+            : row.FixedRewardDirective;
+    }
     private static Label Text(string text, ThemeKey key, double size) =>
         (new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap })
         .ThemeColor(Label.TextColorProperty, key);

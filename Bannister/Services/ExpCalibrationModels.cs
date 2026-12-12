@@ -7,7 +7,7 @@ public sealed class ExpCalibrationChange
     public int ActivityId { get; set; }
     public string ActivityName { get; set; } = "";
     public string RewardType { get; set; } = "Fixed";
-    public int ExpGain { get; set; }
+    public string FixedRewardDirective { get; set; } = "20";
     public double PercentOfLevel { get; set; }
     public int PercentCutoffLevel { get; set; } = 100;
     public int Multiplier { get; set; } = 1;

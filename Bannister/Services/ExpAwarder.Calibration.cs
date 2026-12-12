@@ -84,8 +84,12 @@ public sealed partial class ExpAwarder
                 {
                     var activity = connection.Find<Activity>(change.ActivityId)
                         ?? throw new InvalidOperationException($"Activity {change.ActivityId} was removed.");
+                    string? rewardError = ResolveFixedCalibrationReward(change,
+                        activity.MeaningfulUntilLevel, out int meaningfulLevel, out int flatExp);
+                    if (rewardError != null) throw new InvalidOperationException(rewardError);
                     activity.RewardType = change.RewardType;
-                    activity.ExpGain = change.ExpGain;
+                    activity.MeaningfulUntilLevel = meaningfulLevel;
+                    activity.ExpGain = flatExp;
                     activity.PercentOfLevel = change.PercentOfLevel;
                     activity.PercentCutoffLevel = change.PercentCutoffLevel;
                     activity.Multiplier = change.Multiplier;
@@ -230,9 +234,12 @@ public sealed partial class ExpAwarder
             int nextDelta = original.DeltaExp;
             if (selected.TryGetValue(original.ActivityId, out var proposal))
             {
+                string? rewardError = ResolveFixedCalibrationReward(proposal,
+                    byId[original.ActivityId].MeaningfulUntilLevel, out _, out int proposedFlatExp);
+                if (rewardError != null) throw new InvalidOperationException(rewardError);
                 var newActivity = new Activity
                 {
-                    RewardType = proposal.RewardType, ExpGain = proposal.ExpGain,
+                    RewardType = proposal.RewardType, ExpGain = proposedFlatExp,
                     StopsContributingAtLevel = ResolveProposedStop(proposal, byId[original.ActivityId].StopsContributingAtLevel),
                     PercentOfLevel = proposal.PercentOfLevel,
                     PercentCutoffLevel = proposal.PercentCutoffLevel
