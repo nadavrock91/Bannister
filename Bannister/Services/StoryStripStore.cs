@@ -30,8 +30,9 @@ public sealed class StoryStripProject
     public string MakeGridPrompt { get; set; } = StoryStripPromptTemplates.MakeGrid;
     public string NextPrompt { get; set; } = StoryStripPromptTemplates.NextEvents;
     public string AlternativePrompt { get; set; } = StoryStripPromptTemplates.Alternatives;
-    public string FinalPrompt { get; set; } = "Generate the video in chronological order using these numbered frames as the visual story reference. Preserve character, location and style continuity.";
+    public string FinalPrompt { get; set; } = StoryStripPromptTemplates.FinalVideo;
     public string ReferencePattern { get; set; } = "Beat{00}";
+    public int LastPanelWidth { get; set; } = 520;
     public List<StoryGridPreset> Presets { get; set; } = [];
     public List<StoryRound> Rounds { get; set; } = [];
     public List<StoryGrid> Grids { get; set; } = [];
@@ -53,6 +54,7 @@ public sealed class StoryGridPreset
 
 public static class StoryStripPromptTemplates
 {
+    public const string FinalVideo = "Generate the video in chronological order using these numbered frames as the visual story reference. Preserve character, location and style continuity.";
     public const string LegacyNextEvents = "Create a grid of possible next events after the numbered story frames. Keep characters, setting and visual continuity consistent. Explore distinct plausible developments.";
     public const string LegacyAlternatives = "Create a grid of alternatives for the missing position between the numbered preceding and following frames. Preserve continuity while exploring different visual beats.";
     public const string MakeGrid = "{concept}. Create a single {aspect} image containing {panelCount} separate panels in an exact {columns}-column by {rows}-row grid, equal-size panels, thin uniform white borders. {panelDirection} Keep the same main character design in every panel: {character}. Cinematic realistic, high detail. No text, no numbers, no captions.";
@@ -67,17 +69,6 @@ public static class StoryStripPromptTemplates
         _ => value
     };
 
-    public static string Fill(string template, StoryGridPreset preset, string? concept = null, string? character = null) =>
-        template.Replace("{concept}", (concept ?? "").Trim(), StringComparison.OrdinalIgnoreCase)
-            .Replace("{aspect}", preset.AspectRatio, StringComparison.OrdinalIgnoreCase)
-            .Replace("{panelCount}", (preset.Rows * preset.Columns).ToString(), StringComparison.OrdinalIgnoreCase)
-            .Replace("{columns}", preset.Columns.ToString(), StringComparison.OrdinalIgnoreCase)
-            .Replace("{rows}", preset.Rows.ToString(), StringComparison.OrdinalIgnoreCase)
-            .Replace("{panelDirection}", preset.RowsAreStrips
-                ? $"Each row is a different story told left to right in {preset.Columns} chronological moments, ending on a surprising reveal."
-                : "Each panel shows a completely different idea, composition, story moment, camera angle, environment, mood and visual hook; prioritize variety of ideas over small changes.",
-                StringComparison.OrdinalIgnoreCase)
-            .Replace("{character}", (character ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class StoryRound

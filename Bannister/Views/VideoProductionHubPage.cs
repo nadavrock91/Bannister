@@ -12,13 +12,16 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
     private readonly IPanelSaver _panelSaver;
     private readonly HookPrefixService _prefixes;
     private readonly DatabaseService _database;
+    private readonly TemplatePromptStore _promptTemplates;
+    private readonly DoNotService _doNots;
     public VideoProductionHubPage(
         AuthService auth,
         PromptTechniqueService promptTechniqueService,
         StoryStripStore storyStrips,
         GridCutPresetStore gridCutPresets,
         IAgentBatchFilePlatform files, IPanelSaver panelSaver,
-        HookPrefixService prefixes, DatabaseService database)
+        HookPrefixService prefixes, DatabaseService database,
+        TemplatePromptStore promptTemplates, DoNotService doNots)
     {
         _auth = auth;
         _promptTechniqueService = promptTechniqueService;
@@ -28,6 +31,8 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
         _panelSaver = panelSaver;
         _prefixes = prefixes;
         _database = database;
+        _promptTemplates = promptTemplates;
+        _doNots = doNots;
         Title = "Video Production";
 
         BuildUI();
@@ -54,7 +59,7 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
             "Import concept grids, review frames, build alternative strips and export video references.",
             ThemeKey.HighlightPinkText,
             async () => await Navigation.PushAsync(new StoryStripsPage(_storyStrips, _gridCutPresets,
-                _files, _auth, _panelSaver, _prefixes, _database))));
+                _files, _auth, _panelSaver, _prefixes, _database, _promptTemplates, _doNots))));
         stack.Children.Add(BuildHubCard(
             "Slideshow",
             "Turn a folder of images into an MP4 video with configurable slide duration and playback order.",

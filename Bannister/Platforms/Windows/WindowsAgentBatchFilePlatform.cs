@@ -55,6 +55,20 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
         return result.FilePath;
     }
 
+    public Task<string?> SaveToDefaultFolderAsync(string sourcePath, string suggestedName)
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Bannister Exports");
+        Directory.CreateDirectory(folder);
+        string baseName = Path.GetFileNameWithoutExtension(suggestedName);
+        string extension = Path.GetExtension(suggestedName);
+        string target = Path.Combine(folder, suggestedName);
+        for (int suffix = 2; File.Exists(target); suffix++)
+            target = Path.Combine(folder, $"{baseName}_{suffix}{extension}");
+        File.Copy(sourcePath, target);
+        Preferences.Default.Set(LastFolderKey, folder);
+        return Task.FromResult<string?>(target);
+    }
+
     public Task ShareFileAsync(string path, string title) => Share.Default.RequestAsync(
         new ShareFileRequest { Title = title, File = new ShareFile(path) });
 

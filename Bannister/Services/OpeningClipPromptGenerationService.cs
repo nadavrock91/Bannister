@@ -18,7 +18,7 @@ public class OpeningClipPromptGenerationService
         _initialized = true;
     }
 
-    public async Task SaveAsync(
+    public async Task<int?> SaveAsync(
         string username,
         int? imageSessionItemId,
         IReadOnlyList<string> titles,
@@ -28,7 +28,7 @@ public class OpeningClipPromptGenerationService
         if (_db.IsReadOnly)
         {
             ReadOnlyModeNotifier.ShowBlockedWriteMessage();
-            return;
+            return null;
         }
         await InitAsync();
         var generation = new OpeningClipPromptGeneration
@@ -45,6 +45,7 @@ public class OpeningClipPromptGenerationService
         };
         var conn = await _db.GetConnectionAsync();
         await conn.InsertAsync(generation);
+        return generation.Id;
     }
 
     public async Task<List<OpeningClipPromptGeneration>> GetAllAsync(string username)

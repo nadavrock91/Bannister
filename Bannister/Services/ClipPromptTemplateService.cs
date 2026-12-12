@@ -8,12 +8,12 @@ public class ClipPromptTemplateService
     private bool _initialized;
 
     public ClipPromptTemplateService(DatabaseService db) => _db = db;
+    public bool IsReadOnly => _db.IsReadOnly;
 
     public async Task InitAsync()
     {
         if (_initialized) return;
-        var conn = await _db.GetConnectionAsync();
-        await conn.CreateTableAsync<ClipPromptTemplate>();
+        if (!_db.IsReadOnly) await _db.EnsureTableAsync<ClipPromptTemplate>();
         _initialized = true;
     }
 
@@ -21,13 +21,23 @@ public class ClipPromptTemplateService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ClipPromptTemplate>()
-            .OrderBy(t => t.Name)
-            .ToListAsync();
+        try
+        {
+            return await conn.Table<ClipPromptTemplate>()
+                .OrderBy(t => t.Name)
+                .ToListAsync();
+        }
+        catch (SQLite.SQLiteException ex) when (_db.IsReadOnly &&
+            ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
     }
 
     public async Task SaveTemplateAsync(ClipPromptTemplate template)
     {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         if (template.Id == 0)
@@ -38,6 +48,7 @@ public class ClipPromptTemplateService
 
     public async Task DeleteTemplateAsync(int id)
     {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var template = await conn.FindAsync<ClipPromptTemplate>(id);

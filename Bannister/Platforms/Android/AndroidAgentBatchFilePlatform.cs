@@ -28,6 +28,9 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
         return result.IsSuccessful ? result.FilePath : null;
     }
 
+    public Task<string?> SaveToDefaultFolderAsync(string sourcePath, string suggestedName) =>
+        Task.FromResult<string?>(null);
+
     public Task ShareFileAsync(string path, string title) => Share.Default.RequestAsync(
         new ShareFileRequest { Title = title, File = new ShareFile(path) });
 

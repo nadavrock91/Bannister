@@ -11,14 +11,18 @@ public sealed class StoryStripsPage : ModeThemedPage
     private readonly IPanelSaver _panelSaver;
     private readonly HookPrefixService _prefixes;
     private readonly DatabaseService _database;
+    private readonly TemplatePromptStore _promptTemplates;
+    private readonly DoNotService _doNots;
     private readonly VerticalStackLayout _projects = new() { Spacing = 10 };
 
     public StoryStripsPage(StoryStripStore store, GridCutPresetStore gridCutPresets,
         IAgentBatchFilePlatform files, AuthService auth, IPanelSaver panelSaver,
-        HookPrefixService prefixes, DatabaseService database)
+        HookPrefixService prefixes, DatabaseService database,
+        TemplatePromptStore promptTemplates, DoNotService doNots)
     {
         _store = store; _gridCutPresets = gridCutPresets; _files = files; _auth = auth;
         _panelSaver = panelSaver; _prefixes = prefixes; _database = database;
+        _promptTemplates = promptTemplates; _doNots = doNots;
         Title = "Story strips";
         var root = new VerticalStackLayout { Padding = 16, Spacing = 12 };
         root.Children.Add(StoryStripDialogs.Label("Story strips", ThemeKey.PageText1, 22));
@@ -31,7 +35,7 @@ public sealed class StoryStripsPage : ModeThemedPage
             var project = await _store.CreateAsync(_auth.CurrentUsername,
                 name.Length == 0 ? "Untitled story" : name);
             await Navigation.PushAsync(new StoryStripWorkspacePage(project, _store, _gridCutPresets,
-                _files, _panelSaver, _prefixes, _database));
+                _files, _panelSaver, _prefixes, _database, _promptTemplates, _doNots));
             await RefreshAsync();
         };
         root.Children.Add(create);
@@ -63,7 +67,8 @@ public sealed class StoryStripsPage : ModeThemedPage
             var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
             var open = StoryStripDialogs.Button("Open");
             open.Clicked += async (_, _) => await Navigation.PushAsync(new StoryStripWorkspacePage(
-                project, _store, _gridCutPresets, _files, _panelSaver, _prefixes, _database));
+                project, _store, _gridCutPresets, _files, _panelSaver, _prefixes, _database,
+                _promptTemplates, _doNots));
             actions.Children.Add(open);
             var rename = StoryStripDialogs.Button("Rename");
             rename.Clicked += async (_, _) =>

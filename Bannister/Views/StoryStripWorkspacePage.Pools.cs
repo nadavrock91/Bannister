@@ -56,10 +56,12 @@ public sealed partial class StoryStripWorkspacePage
         string? action = frame == null
             ? await ChooseAsync("Start frame", "Choose an image for slot 1.", "Change start frame")
             : await ChooseAsync("Start frame", "Slot 1 is the full-resolution start frame.",
-                "Change start frame", "View full size");
+                "Change start frame", "View full size", "Grid from this frame");
         if (action == "Change start frame") await ChooseStartFrameAsync();
         else if (action == "View full size" && frame != null)
             await ShowStripViewerAsync(0);
+        else if (action == "Grid from this frame" && frame != null)
+            await MakeGridAsync(frame);
     }
 
     private async Task<StoryRound?> ChooseImportPoolAsync()

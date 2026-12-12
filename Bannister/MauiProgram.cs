@@ -267,6 +267,7 @@ public static class MauiProgram
         builder.Services.AddTransient<TargetedHooksPage>();
         builder.Services.AddSingleton<DoNotService>();
         builder.Services.AddSingleton<ClipPromptTemplateService>();
+        builder.Services.AddSingleton<TemplatePromptStore>();
         builder.Services.AddSingleton<OpeningClipImageSessionService>();
         builder.Services.AddSingleton<OpeningClipPromptGenerationService>();
         builder.Services.AddSingleton<AgentBatchService>();

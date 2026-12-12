@@ -13,6 +13,8 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private readonly IPanelSaver _panelSaver;
     private readonly HookPrefixService _prefixes;
     private readonly DatabaseService _database;
+    private readonly TemplatePromptStore _promptTemplates;
+    private readonly DoNotService _doNots;
     private ObservableCollection<StoryTile> _tiles = [];
     private readonly Picker _roundPicker = new();
     private readonly Picker _stripPicker = new();
@@ -39,10 +41,12 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
 
     public StoryStripWorkspacePage(StoryStripProject project, StoryStripStore store,
         GridCutPresetStore gridCutPresets, IAgentBatchFilePlatform files,
-        IPanelSaver panelSaver, HookPrefixService prefixes, DatabaseService database)
+        IPanelSaver panelSaver, HookPrefixService prefixes, DatabaseService database,
+        TemplatePromptStore promptTemplates, DoNotService doNots)
     {
         _project = project; _store = store; _gridCutPresets = gridCutPresets; _files = files;
         _panelSaver = panelSaver; _prefixes = prefixes; _database = database;
+        _promptTemplates = promptTemplates; _doNots = doNots;
         Title = project.Name;
         if (_project.Rounds.All(r => r.Id != _project.ActiveRoundId))
             _project.ActiveRoundId = _project.Rounds[0].Id;
@@ -230,9 +234,10 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
 
     private View CreateTile()
     {
-        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 275 : 300,
+        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 315 : 340,
             RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) }, RowSpacing = 2 };
+                new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto) }, RowSpacing = 2 };
         var image = new Image { Aspect = Aspect.AspectFit };
         image.SetBinding(Image.SourceProperty, nameof(StoryTile.Path));
         var tap = new TapGestureRecognizer();
@@ -286,6 +291,16 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             if ((sender as Button)?.BindingContext is StoryTile item) await RunAsync(() => GenerateNextFromAsync(item.Frame));
         };
         Grid.SetRow(nextFrom, 3); tile.Children.Add(nextFrom);
+        var gridFromFrame = StoryStripDialogs.Button("Grid from this frame");
+        gridFromFrame.MinimumHeightRequest = 36;
+        gridFromFrame.FontSize = 11;
+        gridFromFrame.Padding = new Thickness(2);
+        gridFromFrame.Clicked += async (sender, _) =>
+        {
+            if ((sender as Button)?.BindingContext is StoryTile item)
+                await RunAsync(() => MakeGridAsync(item.Frame));
+        };
+        Grid.SetRow(gridFromFrame, 4); tile.Children.Add(gridFromFrame);
         return tile;
     }
 
@@ -297,6 +312,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         var outer = new VerticalStackLayout { Spacing = 3 };
         var header = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         header.Children.Add(_stripTitle);
+        var exportStrip = StoryStripDialogs.Button("Export strip", ThemeKey.SuccessButtonBackground);
+        exportStrip.Clicked += async (_, _) => await RunAsync(ExportStripAsync);
+        header.Children.Add(exportStrip);
         if (DeviceInfo.Idiom == DeviceIdiom.Phone)
         {
             _stripContents.IsVisible = false;
@@ -494,8 +512,20 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
                 startActions.Children.Add(menu);
                 contents.Add(startActions, 0, 1);
             }
-            else contents.Add(StoryStripDialogs.Label(
-                $"{i + 1}{(frame == null ? " · empty" : "")}", ThemeKey.CardText1, 11), 0, 1);
+            else
+            {
+                var slotActions = new HorizontalStackLayout { Spacing = 2 };
+                slotActions.Children.Add(StoryStripDialogs.Label(
+                    $"{i + 1}{(frame == null ? " · empty" : "")}", ThemeKey.CardText1, 11));
+                if (frame != null)
+                {
+                    var menu = StoryStripDialogs.Button("⋯", ThemeKey.NeutralButtonBackground);
+                    menu.WidthRequest = 44; menu.Padding = new Thickness(1);
+                    menu.Clicked += async (_, _) => await RunAsync(() => OpenStripSlotMenuAsync(index));
+                    slotActions.Children.Add(menu);
+                }
+                contents.Add(slotActions, 0, 1);
+            }
             slot.Content = contents;
             var tap = new TapGestureRecognizer();
             tap.Tapped += async (_, _) => await RunAsync(() => ShowStripViewerAsync(index));

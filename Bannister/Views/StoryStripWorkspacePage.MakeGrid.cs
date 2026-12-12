@@ -4,7 +4,9 @@ namespace Bannister.Views;
 
 public sealed partial class StoryStripWorkspacePage
 {
-    private async Task MakeGridAsync()
+    private Task MakeGridAsync() => MakeGridAsync(null);
+
+    private async Task MakeGridAsync(StoryFrame? referenceFrame)
     {
         var selected = _project.Presets.FirstOrDefault(p => p.Id == _project.LastPresetId) ?? _project.Presets[0];
         var body = new VerticalStackLayout { Spacing = 7 };
@@ -41,6 +43,23 @@ public sealed partial class StoryStripWorkspacePage
                 ? StoryStripPromptTemplates.MakeGrid : _project.MakeGridPrompt,
             AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = 165
         });
+        var promptSelection = await AddPromptTemplateControlsAsync(body, "grid generation",
+            StoryStripPromptTemplates.MakeGrid, _project.MakeGridPrompt, template);
+        if (referenceFrame != null)
+        {
+            body.Children.Add(StoryStripDialogs.Label(
+                "Attach this frame to your LLM when using the prompt.", ThemeKey.CardText2, 12));
+            body.Children.Add(new Image { Source = ImageSource.FromFile(_store.ImagePath(_project, referenceFrame.ThumbnailFile)),
+                Aspect = Aspect.AspectFit, HeightRequest = 130 });
+            var shareReference = StoryStripDialogs.Button("Share reference image");
+            shareReference.Clicked += async (_, _) =>
+            {
+                string relative = referenceFrame.FullResolutionFile.Length > 0
+                    ? referenceFrame.FullResolutionFile : referenceFrame.ImageFile;
+                await _files.ShareFileAsync(_store.ImagePath(_project, relative), "Frame reference");
+            };
+            body.Children.Add(shareReference);
+        }
         body.Children.Add(template);
         var status = StoryStripDialogs.Label("", ThemeKey.CardText2, 12);
         body.Children.Add(status);
@@ -72,8 +91,23 @@ public sealed partial class StoryStripWorkspacePage
             }
             var chosen = new StoryGridPreset { Rows = selected.Rows, Columns = selected.Columns,
                 RowsAreStrips = selected.RowsAreStrips, AspectRatio = ratio };
-            prompt = StoryStripPromptTemplates.Fill(
-                (template.Text ?? "").ReplaceLineEndings("\n").Trim(), chosen, idea, person);
+            string panelDirection = chosen.RowsAreStrips
+                ? $"Each row is a different story told left to right in {chosen.Columns} chronological moments, ending on a surprising reveal."
+                : "Each panel shows a completely different idea, composition, story moment, camera angle, environment, mood and visual hook; prioritize variety of ideas over small changes.";
+            var placeholders = new Dictionary<string, string>
+            {
+                ["concept"] = idea, ["character"] = person, ["aspect"] = ratio,
+                ["panelCount"] = (chosen.Rows * chosen.Columns).ToString(),
+                ["rows"] = chosen.Rows.ToString(), ["columns"] = chosen.Columns.ToString(),
+                ["cols"] = chosen.Columns.ToString(), ["panelDirection"] = panelDirection,
+                ["frame_count"] = ActiveStrip.Slots.Count.ToString()
+            };
+            IReadOnlyList<PromptContextBlock> context = referenceFrame == null ? [] :
+                [new("reference", "Use the attached frame as the visual reference for variations or follow-ups. Preserve its character design, setting and visual continuity.",
+                    AppendIfUnused: true)];
+            prompt = TemplatePromptBuilder.Build(WithEditorBody(promptSelection,
+                    (template.Text ?? "").ReplaceLineEndings("\n").Trim()),
+                placeholders, context, SelectedDoNots(promptSelection));
             if (prompt.Length > 0) return true;
             status.Text = "Enter a prompt template.";
             return false;
@@ -86,6 +120,7 @@ public sealed partial class StoryStripWorkspacePage
             _project.GridConcept = idea;
             _project.MainCharacterDescription = (character.Text ?? "").ReplaceLineEndings("\n").Trim();
             _project.MakeGridPrompt = (template.Text ?? "").ReplaceLineEndings("\n").Trim();
+            await SavePromptDraftAsync(promptSelection, _project.MakeGridPrompt);
             _project.GridAspectRatio = ratio;
             selected.AspectRatio = ratio;
             _project.LastPresetId = selected.Id;
@@ -119,7 +154,7 @@ public sealed partial class StoryStripWorkspacePage
             {
                 if (action == "Copy")
                 {
-                    if (!await ClipboardFeedback.CopyAsync(this, prompt, "Grid prompt copied.")) return;
+                    if (!await promptSelection.Workbench.CopyBuiltAsync(prompt, "Grid prompt copied.")) return;
                 }
                 else
                 {
