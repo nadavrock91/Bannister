@@ -153,12 +153,13 @@ public sealed partial class StoryStripWorkspacePage
         body.Children.Add(picker);
         var items = new ObservableCollection<StoryTile>();
         var list = new CollectionView { ItemsSource = items, HeightRequest = 490,
-            ItemsLayout = new GridItemsLayout(DeviceInfo.Idiom == DeviceIdiom.Phone ? 2 : 5,
+            ItemsLayout = new GridItemsLayout(DeviceInfo.Idiom == DeviceIdiom.Phone ? 2 : 4,
                 ItemsLayoutOrientation.Vertical),
             ItemTemplate = new DataTemplate(() =>
             {
                 var stack = new VerticalStackLayout { Spacing = 2 };
-                var image = new Image { Aspect = Aspect.AspectFill, HeightRequest = 110 };
+                var image = new Image { Aspect = Aspect.AspectFit,
+                    HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 220 : 250 };
                 image.SetBinding(Image.SourceProperty, nameof(StoryTile.Path));
                 stack.Children.Add(image);
                 var place = StoryStripDialogs.Button("Place +");

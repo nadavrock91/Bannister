@@ -20,6 +20,7 @@ public sealed class StoryStripProject
     public string ActiveView { get; set; } = "Grid";
     public int SelectedSlot { get; set; } = -1;
     public string LastPresetId { get; set; } = "";
+    public bool AlsoSaveCroppedPanels { get; set; } = true;
     public StoryGridPreset? LastGridConfiguration { get; set; }
     public string GridConcept { get; set; } = "";
     public string MainCharacterDescription { get; set; } = "";

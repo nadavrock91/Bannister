@@ -41,7 +41,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
             {
                 string captured = path;
                 return new AgentBatchInputFile(Path.GetFileName(captured),
-                    () => Task.FromResult<Stream>(File.OpenRead(captured)));
+                    () => Task.FromResult<Stream>(File.OpenRead(captured)), captured);
             }).ToList();
     }
 
@@ -67,5 +67,5 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
     }
 
     private static AgentBatchInputFile ToInput(FileResult file) =>
-        new(file.FileName, file.OpenReadAsync);
+        new(file.FileName, file.OpenReadAsync, file.FullPath);
 }

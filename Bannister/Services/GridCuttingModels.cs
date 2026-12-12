@@ -10,6 +10,42 @@ public sealed record GridCutPanel(int Row, int Column, string FileName, byte[] B
 public sealed record GridCuttingResult(GridCuttingSource Source, byte[] OriginalBytes,
     GridGeometry Geometry, IReadOnlyList<GridCutPanel> Panels);
 
+public sealed record GridPanelSaveFailure(string FileName, string Error);
+
+public sealed record GridPanelSaveOutcome(int Saved, IReadOnlyList<GridPanelSaveFailure> Failures);
+
+public static class GridPanelOutput
+{
+    public static string Destination(GridCuttingSource source, string fallbackBase) =>
+        Path.Combine(Path.GetDirectoryName(source.OriginalPath) ?? fallbackBase, "cropped_panels");
+
+    public static Task<string> SaveAsync(IPanelSaver saver, GridCuttingResult output,
+        string fallbackBase) =>
+        saver.SavePanelsAsync(output.Panels.Select(panel => (panel.FileName, panel.Bytes)).ToList(),
+            Destination(output.Source, fallbackBase));
+
+    public static async Task<GridPanelSaveOutcome> SaveBestEffortAsync(IPanelSaver saver,
+        GridCuttingResult output, string fallbackBase)
+    {
+        var failed = new List<GridPanelSaveFailure>();
+        int saved = 0;
+        string destination = Destination(output.Source, fallbackBase);
+        foreach (var panel in output.Panels)
+        {
+            try
+            {
+                await saver.SavePanelsAsync([(panel.FileName, panel.Bytes)], destination);
+                saved++;
+            }
+            catch (Exception ex)
+            {
+                failed.Add(new GridPanelSaveFailure(panel.FileName, ex.Message));
+            }
+        }
+        return new GridPanelSaveOutcome(saved, failed);
+    }
+}
+
 public sealed class GridGeometry
 {
     public int Cols;

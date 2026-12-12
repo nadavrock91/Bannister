@@ -4,7 +4,8 @@ using Bannister.Models;
 
 namespace Bannister.Services;
 
-public sealed record AgentBatchInputFile(string FileName, Func<Task<Stream>> OpenReadAsync);
+public sealed record AgentBatchInputFile(string FileName, Func<Task<Stream>> OpenReadAsync,
+    string? OriginalPath = null);
 public sealed record AgentBatchExport(string ZipPath, string Message, int ImageCount, int PromptCount, int TargetPerImage);
 public class AgentBatchService : IAgentBatchStore
 {

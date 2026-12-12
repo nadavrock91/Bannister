@@ -10,6 +10,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private readonly StoryStripStore _store;
     private readonly GridCutPresetStore _gridCutPresets;
     private readonly IAgentBatchFilePlatform _files;
+    private readonly IPanelSaver _panelSaver;
+    private readonly HookPrefixService _prefixes;
+    private readonly DatabaseService _database;
     private ObservableCollection<StoryTile> _tiles = [];
     private readonly Picker _roundPicker = new();
     private readonly Picker _stripPicker = new();
@@ -30,9 +33,11 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private StoryFrame? SelectedFrame => _reviewGrid.SelectedItems?.OfType<StoryTile>().FirstOrDefault()?.Frame;
 
     public StoryStripWorkspacePage(StoryStripProject project, StoryStripStore store,
-        GridCutPresetStore gridCutPresets, IAgentBatchFilePlatform files)
+        GridCutPresetStore gridCutPresets, IAgentBatchFilePlatform files,
+        IPanelSaver panelSaver, HookPrefixService prefixes, DatabaseService database)
     {
         _project = project; _store = store; _gridCutPresets = gridCutPresets; _files = files;
+        _panelSaver = panelSaver; _prefixes = prefixes; _database = database;
         Title = project.Name;
         if (_project.Rounds.All(r => r.Id != _project.ActiveRoundId))
             _project.ActiveRoundId = _project.Rounds[0].Id;
@@ -43,7 +48,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         {
             ItemsSource = _tiles,
             SelectionMode = SelectionMode.Multiple,
-            ItemsLayout = new GridItemsLayout(DeviceInfo.Idiom == DeviceIdiom.Phone ? 3 : 6,
+            ItemsLayout = new GridItemsLayout(DeviceInfo.Idiom == DeviceIdiom.Phone ? 2 : 5,
                 ItemsLayoutOrientation.Vertical) { VerticalItemSpacing = 5, HorizontalItemSpacing = 5 },
             ItemTemplate = new DataTemplate(CreateTile)
         };
@@ -177,9 +182,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
 
     private View CreateTile()
     {
-        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 125 : 155,
+        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 240 : 265,
             RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
-        var image = new Image { Aspect = Aspect.AspectFill };
+        var image = new Image { Aspect = Aspect.AspectFit };
         image.SetBinding(Image.SourceProperty, nameof(StoryTile.Path));
         var tap = new TapGestureRecognizer();
         tap.Tapped += async (sender, _) =>
@@ -224,7 +229,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         }
         outer.Children.Add(header);
         var scroll = new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _slots,
-            HeightRequest = 100 };
+            HeightRequest = 160 };
         _stripContents.Children.Add(scroll);
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         void Add(string text, Func<Task> action)
@@ -359,21 +364,39 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         {
             int index = i;
             var frame = _project.Frames.FirstOrDefault(f => f.Id == strip.Slots[index]);
-            var button = StoryStripDialogs.Button($"{i + 1}{(_project.SelectedSlot == i ? " ●" : "")}");
-            button.WidthRequest = 92; button.HeightRequest = 90;
+            var slot = (new Frame
+            {
+                WidthRequest = 108, HeightRequest = 150, Padding = 4,
+                CornerRadius = 8, HasShadow = false
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+                .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty,
+                    _project.SelectedSlot == i ? ThemeKey.ButtonPrimaryBackground : ThemeKey.Separator);
+            var contents = new Grid
+            {
+                RowDefinitions = { new RowDefinition(GridLength.Star),
+                    new RowDefinition(GridLength.Auto) }
+            };
             if (frame != null)
             {
-                button.ContentLayout = new Button.ButtonContentLayout(Button.ButtonContentLayout.ImagePosition.Top, 0);
-                button.ImageSource = ImageSource.FromFile(_store.ImagePath(_project, frame.ThumbnailFile));
+                contents.Add(new Image
+                {
+                    Source = ImageSource.FromFile(_store.ImagePath(_project, frame.ThumbnailFile)),
+                    Aspect = Aspect.AspectFit
+                }, 0, 0);
             }
-            button.Clicked += async (_, _) =>
+            contents.Add(StoryStripDialogs.Label(
+                $"{i + 1}{(frame == null ? " · empty" : "")}", ThemeKey.CardText1, 11), 0, 1);
+            slot.Content = contents;
+            var tap = new TapGestureRecognizer();
+            tap.Tapped += async (_, _) =>
             {
                 _project.SelectedSlot = _project.SelectedSlot == index ? -1 : index;
                 await _store.SaveAsync(_project); RefreshStrip();
             };
+            slot.GestureRecognizers.Add(tap);
             var drag = new DragGestureRecognizer();
             drag.DragStarting += (_, _) => _dragSlot = index;
-            button.GestureRecognizers.Add(drag);
+            slot.GestureRecognizers.Add(drag);
             var drop = new DropGestureRecognizer();
             drop.Drop += async (_, _) =>
             {
@@ -384,8 +407,8 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
                 _project.SelectedSlot = index; _dragSlot = -1;
                 await SaveStripAsync();
             };
-            button.GestureRecognizers.Add(drop);
-            _slots.Children.Add(button);
+            slot.GestureRecognizers.Add(drop);
+            _slots.Children.Add(slot);
         }
         var end = StoryStripDialogs.Button("+ end");
         end.Clicked += async (_, _) => { _project.SelectedSlot = -1; await _store.SaveAsync(_project); RefreshStrip(); };

@@ -25,6 +25,22 @@ public sealed partial class StoryStripWorkspacePage
             RowsAreStrips = last.RowsAreStrips, AspectRatio = last.AspectRatio
         };
         var rowMode = new Switch { IsToggled = last.RowsAreStrips };
+        var alsoSave = new Switch { IsToggled = _project.AlsoSaveCroppedPanels };
+        var prefix = new GridCropPrefixExtension(_project.Username, _prefixes, _database.IsReadOnly);
+        var prefixSection = new VerticalStackLayout { Spacing = 4, IsVisible = alsoSave.IsToggled };
+        prefixSection.Children.Add(StoryStripDialogs.Label("Prefix tracking", ThemeKey.CardText2, 12));
+        prefixSection.Children.Add(prefix.View);
+        alsoSave.Toggled += async (_, _) =>
+        {
+            _project.AlsoSaveCroppedPanels = alsoSave.IsToggled;
+            prefixSection.IsVisible = alsoSave.IsToggled;
+            await _store.SaveAsync(_project);
+            if (alsoSave.IsToggled)
+            {
+                try { await prefix.InitializeAsync(); }
+                catch (Exception ex) { await StoryStripDialogs.NoticeAsync(this, "Prefix tracking", ex.Message); }
+            }
+        };
         var generatedWith = StoryStripDialogs.StyleEntry(new Entry
         {
             Placeholder = "e.g. batch alternative strips"
@@ -42,10 +58,22 @@ public sealed partial class StoryStripWorkspacePage
         extra.Children.Add(StoryStripDialogs.Label(
             "Generated with (model/tool and method)", ThemeKey.CardText2, 12));
         extra.Children.Add(generatedWith);
+        extra.Children.Add(new HorizontalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                alsoSave,
+                StoryStripDialogs.Label("Also save to cropped panels folder", ThemeKey.CardText1)
+            }
+        });
+        extra.Children.Add(prefixSection);
 
         GridCutPreset selected = initial;
+        GridPanelSaveOutcome? panelSave = null;
         IReadOnlyList<GridCuttingSource> Sources(IReadOnlyList<AgentBatchInputFile> inputs) =>
-            inputs.Select(file => new GridCuttingSource(file.FileName, file.OpenReadAsync)).ToList();
+            inputs.Select(file => new GridCuttingSource(file.FileName, file.OpenReadAsync,
+                file.OriginalPath)).ToList();
 
         var options = new GridCuttingOptions
         {
@@ -68,6 +96,12 @@ public sealed partial class StoryStripWorkspacePage
             PickSourcesAsync = async () => Sources(await _files.PickImagesAsync()),
             ImportedPresets = projectPresets,
             InitialPreset = initial,
+            InitializeAsync = async () =>
+            {
+                if (alsoSave.IsToggled) await prefix.InitializeAsync();
+            },
+            BeforeCropAsync = async () =>
+                alsoSave.IsToggled ? await prefix.ValidateAsync() : null,
             OnPresetSelected = preset =>
             {
                 selected = preset;
@@ -81,6 +115,7 @@ public sealed partial class StoryStripWorkspacePage
             },
             OutputAsync = async output =>
             {
+                panelSave = null;
                 var configuration = new StoryGridPreset
                 {
                     Name = selected.Name,
@@ -98,7 +133,29 @@ public sealed partial class StoryStripWorkspacePage
                     selected.MigrationKey == $"story:{_project.Id}:{p.Id}");
                 if (matchingProjectPreset != null) _project.LastPresetId = matchingProjectPreset.Id;
                 await SaveRefreshAsync();
-                return $"{output.Panels.Count} frames imported from {output.Source.Name}";
+                if (alsoSave.IsToggled)
+                    panelSave = await GridPanelOutput.SaveBestEffortAsync(_panelSaver, output,
+                        FileSystem.AppDataDirectory);
+                return $"{output.Panels.Count} frames imported from {output.Source.Name}" +
+                    (panelSave == null ? "" : $"; {panelSave.Saved} also saved to cropped panels");
+            },
+            AfterCropAsync = async (page, output) =>
+            {
+                if (alsoSave.IsToggled && panelSave is { } saved)
+                {
+                    if (saved.Failures.Count > 0)
+                        await page.DisplayAlert("Some cropped panels were not saved",
+                            "The Story strips import completed. These files were not saved to cropped panels:\n" +
+                            string.Join("\n", saved.Failures.Select(f => $"{f.FileName}: {f.Error}")),
+                            "OK");
+                    try { await prefix.RecordCropAsync(page, saved.Saved); }
+                    catch (Exception ex)
+                    {
+                        await page.DisplayAlert("Prefix tracking",
+                            "The Story strips import completed, but prefix tracking failed: " + ex.Message,
+                            "OK");
+                    }
+                }
             }
         };
         await Navigation.PushAsync(new GridCuttingPage(options, _gridCutPresets));

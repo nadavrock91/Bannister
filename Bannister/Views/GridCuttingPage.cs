@@ -991,9 +991,16 @@ public class GridCuttingPage : ModeThemedPage
             return;
         }
 
-        if (_options.BeforeCropAsync != null && await _options.BeforeCropAsync() is { } reason)
+        string? validationError = null;
+        try
         {
-            await DisplayAlert("Cannot crop", reason, "OK");
+            if (_options.BeforeCropAsync != null)
+                validationError = await _options.BeforeCropAsync();
+        }
+        catch (Exception ex) { validationError = ex.Message; }
+        if (validationError != null)
+        {
+            await DisplayAlert("Cannot crop", validationError, "OK");
             return;
         }
 
