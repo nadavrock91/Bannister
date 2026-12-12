@@ -30,6 +30,7 @@ public sealed class LlmTableImportRequest<T>
     public bool ShowReview { get; init; }
     public bool SingleSelection { get; init; }
     public string ReviewTitle { get; init; } = "Review estimates";
+    public Func<string>? ReviewIntroText { get; init; }
     public required Func<T, string> ReviewPrimaryText { get; init; }
     public Func<T, string>? ReviewSecondaryText { get; init; }
     public Func<T, IReadOnlyList<LlmTableReviewLine>>? ReviewLines { get; init; }
@@ -463,6 +464,10 @@ public static class LlmTableImportFlow
             Spacing = 10,
             Children = { title, instructions, sortRow, selectionControls }
         };
+        string intro = request.ReviewIntroText?.Invoke() ?? "";
+        if (!string.IsNullOrWhiteSpace(intro))
+            header.Children.Insert(1, (new Label { Text = intro, LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
         var footer = new VerticalStackLayout
         {
             Spacing = 8,

@@ -54,7 +54,7 @@ public sealed class ExpAwardBatch : IAsyncDisposable
     }
 }
 
-public sealed class ExpAwarder(
+public sealed partial class ExpAwarder(
     DatabaseService db,
     ExpService exp,
     ActivityService activities,
@@ -62,7 +62,8 @@ public sealed class ExpAwarder(
     NewHabitService newHabits,
     DragonService dragons,
     AttemptService attempts,
-    EscalationCapService escalationCaps)
+    EscalationCapService escalationCaps,
+    LevelMeaningService meanings)
 {
     private sealed class BatchContext(BatchContext? parent)
     {

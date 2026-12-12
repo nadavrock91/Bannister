@@ -80,7 +80,7 @@ public sealed class LevelMeaningService(
         await (await db.GetConnectionAsync()).InsertAsync(reflection);
     }
 
-    public async Task<List<CompanionDataPoint>> GetGamePointsAsync(Game game)
+    public async Task<List<CompanionDataPoint>> GetGamePointsAsync(Game game, bool includeAllVisibilities = false)
     {
         var points = new List<CompanionDataPoint>();
         var byId = new Dictionary<string, Game>(StringComparer.OrdinalIgnoreCase) { [game.GameId] = game };
@@ -88,7 +88,7 @@ public sealed class LevelMeaningService(
         foreach (var persona in await companions.GetCompanionsAsync(game.Username))
             points.AddRange((await companions.GetPointsAsync(game.Username, persona.Id))
                 .Where(point => string.Equals(point.GameId, game.GameId, StringComparison.OrdinalIgnoreCase) &&
-                    CompanionService.IsVisibleInDisplayMode(point, byId, mode)));
+                    (includeAllVisibilities || CompanionService.IsVisibleInDisplayMode(point, byId, mode))));
         return points.OrderByDescending(point => point.Priority)
             .ThenByDescending(point => point.CreatedAt).ToList();
     }

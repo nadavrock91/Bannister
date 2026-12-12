@@ -18,6 +18,7 @@ public partial class ActivityGamePage
     {
         _dataPointsButton.IsVisible = false;
         if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = false;
+        if (_calibrateExpButton != null) _calibrateExpButton.IsVisible = false;
         try
         {
             // GROUPING MODE: Load activities by grouping instead of game
@@ -78,6 +79,7 @@ public partial class ActivityGamePage
             lblGameTitle.Text = $"{_game.DisplayName} Game";
             _dataPointsButton.IsVisible = true;
             if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = true;
+            if (_calibrateExpButton != null) _calibrateExpButton.IsVisible = true;
             await expBarView.SetGameAsync(_game.GameId);
 
             // Record that this game was visited today

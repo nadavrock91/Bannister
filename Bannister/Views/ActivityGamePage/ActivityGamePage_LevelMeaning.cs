@@ -9,6 +9,7 @@ public partial class ActivityGamePage
 {
     private Label? _levelMeaningTitle;
     private Button? _levelMeaningButton;
+    private Button? _calibrateExpButton;
     private bool _showingLevelMeaningReflection;
 
     private LevelMeaningService MeaningService =>
@@ -36,6 +37,29 @@ public partial class ActivityGamePage
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         _levelMeaningButton.Clicked += async (_, _) => await OpenLevelMeaningAsync(false);
         stack.Children.Add(_levelMeaningButton);
+    }
+
+    private void AddExpCalibrationButton(VerticalStackLayout stack)
+    {
+        _calibrateExpButton = (new Button { Text = "Calibrate EXP", CornerRadius = 8, FontSize = 13 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _calibrateExpButton.Clicked += async (_, _) =>
+        {
+            if (_isGroupingMode || _game == null) return;
+            try
+            {
+                if ((await MeaningService.GetTiersAsync(_auth.CurrentUsername, _game.GameId)).Count != 10)
+                {
+                    await OpenLevelMeaningAsync(true);
+                    return;
+                }
+                await Navigation.PushAsync(new ExpCalibrationPage(_game, MeaningService, _db,
+                    ExpAwarder.Current, _exp));
+            }
+            catch (Exception ex) { await DisplayAlert("Calibrate EXP", ex.Message, "OK"); }
+        };
+        stack.Children.Add(_calibrateExpButton);
     }
 
     private async Task OpenLevelMeaningAsync(bool startGeneration)

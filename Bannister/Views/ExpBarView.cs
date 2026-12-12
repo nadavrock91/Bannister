@@ -18,6 +18,10 @@ public sealed class ExpBarLevelChangedEventArgs(int previousLevel, int currentLe
 
 public sealed class ExpBarView : ContentView
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> ImmediateRefreshes = new();
+
+    public static void RefreshNextAppearanceImmediately(string username, string gameId) =>
+        ImmediateRefreshes[$"{username}\0{gameId}"] = 1;
     private readonly ExpService _exp;
     private readonly ExpAwarder _awarder;
     private readonly string _username;
@@ -130,6 +134,11 @@ public sealed class ExpBarView : ContentView
         }
 
         int currentTotal = await _exp.GetTotalExpAsync(_username, _gameId);
+        if (ImmediateRefreshes.TryRemove($"{_username}\0{_gameId}", out _))
+        {
+            Render(currentTotal);
+            return;
+        }
         await _animationLock.WaitAsync();
         try
         {

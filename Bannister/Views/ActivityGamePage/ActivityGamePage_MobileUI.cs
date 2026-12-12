@@ -188,6 +188,7 @@ public partial class ActivityGamePage
 
         AddLevelCapsButton(stack);
         AddLevelMeaningButton(stack);
+        AddExpCalibrationButton(stack);
 
         var btnViewLog = (new Button
         {

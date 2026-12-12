@@ -483,6 +483,7 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<Dragon>();
             await _db!.CreateTableAsync<ExpState>();
             await _db!.CreateTableAsync<ExpLog>();
+            await _db!.CreateTableAsync<ExpCalibrationIteration>();
             await _db!.CreateTableAsync<Attempt>();
             await _db!.CreateTableAsync<StreakAttempt>();
             await _db!.CreateTableAsync<StreakTargetCompletion>();

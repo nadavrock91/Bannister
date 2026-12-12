@@ -1,0 +1,327 @@
+using System.Globalization;
+using Bannister.Models;
+using Bannister.Services;
+using Microsoft.Maui.Storage;
+
+namespace Bannister.Views;
+
+public sealed class ExpCalibrationPage : ModeThemedPage
+{
+    private readonly Game _game;
+    private readonly LevelMeaningService _meanings;
+    private readonly DatabaseService _db;
+    private readonly ExpAwarder _awarder;
+    private readonly ExpService _exp;
+    private readonly Label _status;
+    private readonly VerticalStackLayout _historyHost = new() { Spacing = 7 };
+    private readonly Button _paste;
+    private List<ExpCalibrationIteration> _history = [];
+    private DataGridView? _grid;
+    private bool _loading;
+
+    public ExpCalibrationPage(Game game, LevelMeaningService meanings, DatabaseService db,
+        ExpAwarder awarder, ExpService exp)
+    {
+        _game = game; _meanings = meanings; _db = db; _awarder = awarder; _exp = exp;
+        Title = $"Calibrate EXP · {game.DisplayName}";
+        _status = Text("Loading…", ThemeKey.PageText2, 13);
+        var heading = Text("EXP calibration", ThemeKey.PageText1, 24);
+        heading.FontAttributes = FontAttributes.Bold;
+        var export = Button("Copy calibration prompt", ThemeKey.InfoButtonBackground);
+        _paste = Button("Paste recommendations", ThemeKey.SuccessButtonBackground);
+        export.Clicked += async (_, _) => await ExportAsync();
+        _paste.Clicked += async (_, _) => await ImportAsync();
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { export, _paste } };
+        var content = new VerticalStackLayout { Padding = 20, Spacing = 12,
+            Children = { heading, _status, actions, Text("Calibration history", ThemeKey.PageText1, 18), _historyHost } };
+        Content = new ScrollView { Orientation = ScrollOrientation.Both, Content = content };
+    }
+
+    protected override async void OnAppearing()
+    {
+        base.OnAppearing();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_loading) return;
+        _loading = true;
+        try
+        {
+            var tiers = await _meanings.GetTiersAsync(_game.Username, _game.GameId);
+            _history = await _awarder.GetCalibrationHistoryAsync(_game.Username, _game.GameId);
+            bool hasLadder = tiers.Count == 10;
+            _paste.IsEnabled = hasLadder && !_db.IsReadOnly;
+            _status.Text = hasLadder
+                ? _db.IsReadOnly ? "View only on this secondary device. Copying the prompt and viewing history are available."
+                    : "Review recommendations and a full EXP replay before applying anything."
+                : "Define all ten level meaning tiers first. Tap Copy calibration prompt to open the ladder screen.";
+            RenderHistory();
+        }
+        catch (Exception ex)
+        {
+            _status.Text = ex.Message;
+            _historyHost.Children.Clear();
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task ExportAsync()
+    {
+        try
+        {
+            if ((await _meanings.GetTiersAsync(_game.Username, _game.GameId)).Count != 10)
+            {
+                await Navigation.PushAsync(new LevelMeaningPage(_game, _meanings, _exp, _db, true));
+                return;
+            }
+            var prompt = await _awarder.BuildCalibrationPromptAsync(_game);
+            if (await ClipboardFeedback.CopyAsync(this, prompt, "Calibration prompt copied to clipboard."))
+                _status.Text = "Prompt copied. Paste it into your LLM, then click Paste recommendations.";
+        }
+        catch (Exception ex) { _status.Text = ex.Message; }
+    }
+
+    private async Task ImportAsync()
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
+        var activityRows = (await Resolve<ActivityService>().GetActivitiesIncludingInactiveAsync(_game.Username))
+            .Where(item => item.Game == _game.GameId).ToDictionary(item => item.Id);
+        var games = await Resolve<GameService>().GetGamesAsync(_game.Username);
+        string assessment = "";
+        try
+        {
+            await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<ExpCalibrationChange>
+            {
+                BuildPrompt = _ => "", SkipPromptStep = true, CopiedMessage = "",
+                PasteTitle = "Paste EXP calibration",
+                PasteInstructions = $"Paste the GAME, ASSESS and EXP rows for {_game.DisplayName}.",
+                ValidateBeforeReviewAsync = answer => LlmImportHeader.ValidateAsync(answer, "GAME",
+                    _game.GameId, _game.DisplayName, "Game mismatch", "Unverified game",
+                    key => Task.FromResult(games.FirstOrDefault(item =>
+                        string.Equals(item.GameId, key, StringComparison.OrdinalIgnoreCase))?.DisplayName),
+                    (title, message) => DisplayAlert(title, message, "Continue", "Cancel")),
+                Parse = answer => Parse(answer, activityRows, out assessment),
+                ShowReview = true, ReviewTitle = "Review EXP recommendations",
+                ReviewIntroText = () => assessment,
+                ReviewPrimaryText = row => $"{row.ActivityName}: {Format(activityRows[row.ActivityId])} → {Format(row)}",
+                ReviewSecondaryText = row => $"Target Lv {row.TargetLevel} · {row.Reason}",
+                ReviewEditor = Edit,
+                ApplyButtonText = "Preview selected",
+                ApplyAsync = async selected =>
+                {
+                    var preview = await _awarder.PreviewCalibrationAsync(_game, selected, assessment);
+                    if (!await ShowPreviewAsync(preview)) return;
+                    var iteration = await _awarder.ApplyCalibrationAsync(preview);
+                    MarkImmediateRefresh(iteration.AfterLevel);
+                    await NoticeAsync("Calibration applied", iteration.Summary);
+                    await LoadAsync();
+                }
+            });
+        }
+        catch (Exception ex) { await NoticeAsync("Calibration not applied", ex.Message); }
+    }
+
+    private static LlmTableParseResult<ExpCalibrationChange> Parse(string text,
+        Dictionary<int, Activity> activities, out string assessment)
+    {
+        string normalized = text.ReplaceLineEndings("\n");
+        var assess = normalized.Split('\n').Select(line => line.Trim())
+            .Where(line => line.StartsWith("ASSESS|", StringComparison.OrdinalIgnoreCase)).ToList();
+        string[] parts = assess.Count == 1 ? assess[0].Split('|') : [];
+        int matchingTier = 0;
+        bool validAssessment = parts.Length == 4 &&
+            int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out matchingTier) &&
+            (matchingTier == 1 || matchingTier is >= 10 and <= 90 && matchingTier % 10 == 0) &&
+            new[] { "Too high", "Too low", "Accurate" }
+                .Contains(parts[2].Trim(), StringComparer.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(parts[3]);
+        assessment = validAssessment
+            ? $"Matching tier: Lv {matchingTier} · {parts[2].Trim()} · {parts[3].Trim()}"
+            : "";
+        var parsed = LlmTableImportFlow.ParsePipeRows(normalized, (fields, line) =>
+        {
+            if (!string.Equals(fields[0].Trim(), "EXP", StringComparison.OrdinalIgnoreCase))
+                return new LlmPipeRowResult<ExpCalibrationChange>(false);
+            if (fields.Length != 9 ||
+                !int.TryParse(fields[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ||
+                !activities.TryGetValue(id, out var activity) ||
+                !int.TryParse(fields[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int flat) ||
+                !double.TryParse(fields[4].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double percent) ||
+                !int.TryParse(fields[5].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int cutoff) ||
+                !int.TryParse(fields[6].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int multiplier) ||
+                !int.TryParse(fields[7].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int target))
+                return new(true, Error: $"Line {line}: invalid EXP row or unknown activity ID.");
+            string type = fields[2].Trim();
+            if (type is not ("Fixed" or "PercentOfLevel") || cutoff is < 1 or > 100 ||
+                multiplier is < 1 or > 999 || target is < 1 or > 100 || !double.IsFinite(percent))
+                return new(true, Error: $"Line {line}: invalid reward type, cutoff, multiplier, target or percent.");
+            return new(true, new ExpCalibrationChange
+            {
+                ActivityId = id, ActivityName = activity.Name, RewardType = type,
+                ExpGain = flat, PercentOfLevel = percent, PercentCutoffLevel = cutoff,
+                Multiplier = multiplier, TargetLevel = target, Reason = fields[8].Trim()
+            });
+        });
+        var errors = parsed.Errors.ToList();
+        if (assessment.Length == 0) errors.Add("Expected one ASSESS|valid tier|Too high/Too low/Accurate|why row.");
+        if (parsed.Rows.GroupBy(item => item.ActivityId).Any(group => group.Count() > 1))
+            errors.Add("Each activity may have only one EXP recommendation.");
+        return new(parsed.Rows, errors);
+    }
+
+    private static View Edit(ExpCalibrationChange row)
+    {
+        var stack = new VerticalStackLayout { Spacing = 4 };
+        Add("Reward type (Fixed or PercentOfLevel)", row.RewardType, value => row.RewardType = value);
+        Add("Flat EXP", row.ExpGain.ToString(CultureInfo.InvariantCulture), value =>
+            row.ExpGain = int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) ? number : int.MinValue);
+        Add("Percent of level", row.PercentOfLevel.ToString(CultureInfo.InvariantCulture), value =>
+            row.PercentOfLevel = double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? number : double.NaN);
+        Add("Cutoff level", row.PercentCutoffLevel.ToString(CultureInfo.InvariantCulture), value =>
+            row.PercentCutoffLevel = int.TryParse(value, out int number) ? number : 0);
+        Add("Multiplier (future awards)", row.Multiplier.ToString(CultureInfo.InvariantCulture), value =>
+            row.Multiplier = int.TryParse(value, out int number) ? number : 0);
+        Add("Target level", row.TargetLevel.ToString(CultureInfo.InvariantCulture), value =>
+            row.TargetLevel = int.TryParse(value, out int number) ? number : 0);
+        Add("Reason", row.Reason, value => row.Reason = value);
+        return stack;
+        void Add(string label, string value, Action<string> update)
+        {
+            stack.Children.Add((new Label { Text = label, FontSize = 11 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+            var entry = (new Entry { Text = value })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+            entry.TextChanged += (_, _) => update((entry.Text ?? "").ReplaceLineEndings("\n").Trim());
+            stack.Children.Add(entry);
+        }
+    }
+
+    private async Task<bool> ShowPreviewAsync(ExpCalibrationPreview preview)
+    {
+        var body = new VerticalStackLayout { Spacing = 7 };
+        body.Children.Add(Card($"Total EXP: {preview.BeforeTotalExp:N0} → {preview.AfterTotalExp:N0}", 16));
+        body.Children.Add(Card($"Lv {preview.BeforeLevel} → Lv {preview.AfterLevel} (tier: {preview.BeforeTier} → {preview.AfterTier})", 15));
+        body.Children.Add(Card($"{preview.ChangedLogs.Count} log entries change; {preview.UnchangedLogs.Count} selected entries stay unchanged.", 13));
+        foreach (var total in preview.ActivityTotals)
+            body.Children.Add(Card($"{total.ActivityName}: {total.BeforeExp:N0} → {total.AfterExp:N0} EXP", 12));
+        foreach (var warning in preview.Warnings)
+            body.Children.Add(Card("⚠ " + warning, 12));
+        if (preview.UnchangedLogs.Count > 0)
+        {
+            body.Children.Add(Card("Entries kept unchanged because their original inputs are missing:", 13));
+            foreach (var row in preview.UnchangedLogs)
+                body.Children.Add(Card($"#{row.LogId} · {row.LoggedAt.ToLocalTime():d} · {row.ActivityName}: {row.Reason}", 11));
+        }
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        var cancel = Button("Cancel", ThemeKey.SecondaryButtonBackground);
+        var apply = Button("Apply calibration", ThemeKey.SuccessButtonBackground);
+        apply.IsEnabled = preview.CanApply;
+        footer.Children.Add(cancel); footer.Children.Add(apply);
+        var result = new TaskCompletionSource<bool>();
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(false); };
+        apply.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(true); };
+        popup = ViewportPopup.Show(this, body, footer, Card("Preview EXP calibration", 18), 700, 760);
+        return await result.Task;
+    }
+
+    private void RenderHistory()
+    {
+        var headers = new List<string> { "Date", "Iteration", "Summary", "Level before", "Level after", "Action" };
+        var rows = _history.Select(item => new List<string>
+        {
+            item.CreatedAt.ToLocalTime().ToString("g"), item.Kind,
+            item.Summary, item.BeforeLevel.ToString(), item.AfterLevel.ToString(), "Undo to before this"
+        }).ToList();
+        if (_grid != null) { _grid.SetData(headers, rows); return; }
+        var grid = DataGridView.Create(headers, rows)
+            .WithSorting()
+            .WithSortableNumberColumn("Date", index => _history[index].CreatedAt.Ticks)
+            .WithSortableTextColumn("Iteration", index => _history[index].Kind)
+            .WithSortableTextColumn("Summary", index => _history[index].Summary)
+            .WithSortableNumberColumn("Level before", index => _history[index].BeforeLevel)
+            .WithSortableNumberColumn("Level after", index => _history[index].AfterLevel)
+            .WithWrappedColumn("Summary", 350)
+            .WithFillColumn("Summary")
+            .WithCellView((index, column) => column == 5 ? UndoButton(_history[index]) : null)
+            .Build();
+        _grid = grid;
+        grid.WidthRequest = Math.Max(800, Width - 40);
+        _historyHost.Children.Clear();
+        _historyHost.Children.Add(grid);
+    }
+
+    private View UndoButton(ExpCalibrationIteration iteration)
+    {
+        var button = Button("Undo to before this", ThemeKey.WarningButtonBackground);
+        button.IsEnabled = !_db.IsReadOnly;
+        button.Clicked += async (_, _) =>
+        {
+            if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
+            if (!await ConfirmAsync("Undo calibration",
+                $"Restore the full EXP state, log and activity EXP settings from before iteration #{iteration.Id}? Later EXP log rows will also be replaced. An undo iteration will preserve the current state for redo.")) return;
+            try
+            {
+                var undone = await _awarder.UndoCalibrationAsync(_game.Username, _game.GameId, iteration.Id);
+                MarkImmediateRefresh(undone.AfterLevel);
+                await NoticeAsync("Calibration restored", undone.Summary);
+                await LoadAsync();
+            }
+            catch (Exception ex) { await NoticeAsync("Undo failed", ex.Message); }
+        };
+        return button;
+    }
+
+    private void MarkImmediateRefresh(int level)
+    {
+        ExpBarView.RefreshNextAppearanceImmediately(_game.Username, _game.GameId);
+        Preferences.Default.Set($"level_meaning_seen:{_game.Username}:{_game.GameId}",
+            LevelMeaningService.TierStart(level));
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string message)
+    {
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        var no = Button("Cancel", ThemeKey.SecondaryButtonBackground);
+        var yes = Button("Confirm", ThemeKey.WarningButtonBackground);
+        footer.Children.Add(no); footer.Children.Add(yes);
+        var answer = new TaskCompletionSource<bool>();
+        ViewportPopupHandle? popup = null;
+        no.Clicked += (_, _) => { popup?.Close(); answer.TrySetResult(false); };
+        yes.Clicked += (_, _) => { popup?.Close(); answer.TrySetResult(true); };
+        popup = ViewportPopup.Show(this, Card(message, 13), footer, Card(title, 18), 550, 420);
+        return await answer.Task;
+    }
+
+    private async Task NoticeAsync(string title, string message)
+    {
+        var footer = Button("OK", ThemeKey.InfoButtonBackground);
+        var done = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        footer.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
+        popup = ViewportPopup.Show(this, Card(message, 13), footer, Card(title, 18), 600, 460);
+        await done.Task;
+    }
+
+    private static string Format(Activity row) => row.RewardType == "PercentOfLevel"
+        ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
+        : $"{row.ExpGain} flat, x{row.Multiplier}";
+    private static string Format(ExpCalibrationChange row) => row.RewardType == "PercentOfLevel"
+        ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
+        : $"{row.ExpGain} flat, x{row.Multiplier}";
+    private static Label Text(string text, ThemeKey key, double size) =>
+        (new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap })
+        .ThemeColor(Label.TextColorProperty, key);
+    private static Label Card(string text, double size) => Text(text, ThemeKey.CardText1, size);
+    private static Button Button(string text, ThemeKey key) =>
+        (new Button { Text = text, HeightRequest = 40, Padding = new Thickness(12, 0) })
+        .ThemeColor(VisualElement.BackgroundColorProperty, key)
+        .ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+    private T Resolve<T>() where T : class =>
+        (T?)Handler?.MauiContext?.Services.GetService(typeof(T))
+        ?? throw new InvalidOperationException($"{typeof(T).Name} is unavailable.");
+}

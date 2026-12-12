@@ -29,12 +29,24 @@ public sealed class LevelMeaningPage : ModeThemedPage
         var heading = PageText("Level meaning", ThemeKey.PageText1, 24);
         heading.FontAttributes = FontAttributes.Bold;
         var generate = Button("Generate / Regenerate with LLM", ThemeKey.InfoButtonBackground);
+        var calibrate = Button("Calibrate EXP", ThemeKey.InfoButtonBackground);
         _paste = Button("Paste ladder", ThemeKey.SecondaryButtonBackground);
         _interview = Button("Quick interview first", ThemeKey.InfoButtonBackground);
         _interview.IsVisible = false;
         _interview.IsEnabled = !_db.IsReadOnly;
         _paste.IsEnabled = !_db.IsReadOnly;
         generate.Clicked += async (_, _) => await GenerateAsync();
+        calibrate.Clicked += async (_, _) =>
+        {
+            if ((await _meanings.GetTiersAsync(_game.Username, _game.GameId)).Count != 10)
+            {
+                _nextStep.Text = "Define all ten level meaning tiers first, then calibrate EXP.";
+                await GenerateAsync();
+                return;
+            }
+            await Navigation.PushAsync(new ExpCalibrationPage(_game, _meanings, _db,
+                ExpAwarder.Current, _exp));
+        };
         _paste.Clicked += async (_, _) =>
         {
             if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
@@ -50,7 +62,7 @@ public sealed class LevelMeaningPage : ModeThemedPage
                 await GenerateAsync();
         };
         var controls = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { generate, _paste, _interview } };
+            Children = { generate, _paste, _interview, calibrate } };
         var content = new VerticalStackLayout { Padding = 20, Spacing = 12,
             Children = { heading, _summary, controls, _nextStep, _cards } };
         Content = new ScrollView { Content = content };
