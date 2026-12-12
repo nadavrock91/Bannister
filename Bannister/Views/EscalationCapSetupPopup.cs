@@ -97,18 +97,21 @@ public static class EscalationCapSetupPopup
         {
             await EscalationRecommendationFlow.PasteAsync(page, cap, async recommendation =>
             {
+                if (recommendation.TargetActivityId > 0)
+                    await LoadActivitiesAsync();
                 typePicker.SelectedIndex = Array.IndexOf(Types, recommendation.Type);
                 condition.Text = recommendation.Type == LevelCapRequirementType.UnlockOnce ? recommendation.Subject : "";
                 amount.Text = recommendation.Amount.ToString(CultureInfo.InvariantCulture);
                 if (recommendation.Type != LevelCapRequirementType.UnlockOnce)
                 {
                     activityPicker.SelectedIndex = candidates.FindIndex(activity =>
-                        string.Equals(activity.Name, recommendation.Subject, StringComparison.OrdinalIgnoreCase));
+                        recommendation.TargetActivityId > 0
+                            ? activity.Id == recommendation.TargetActivityId
+                            : string.Equals(activity.Name, recommendation.Subject, StringComparison.OrdinalIgnoreCase));
                 }
                 Refresh();
                 if (recommendation.Type != LevelCapRequirementType.UnlockOnce && activityPicker.SelectedIndex < 0)
                     validation.Text = $"Unknown activity '{recommendation.Subject}'. Choose a target activity.";
-                await Task.CompletedTask;
             });
         };
         quickInterview.Clicked += async (_, _) =>
