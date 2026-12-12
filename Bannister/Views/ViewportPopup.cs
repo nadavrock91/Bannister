@@ -86,7 +86,10 @@ public static class ViewportPopup
 
     private static Grid EnsureOverlayHost(ModeThemedPage page)
     {
-        if (page.Content is Grid grid) return grid;
+        // A popup must not participate in an existing content grid's auto-sized rows.
+        // Keep overlays in a separate, single-cell grid covering the page.
+        if (page.Content is Grid grid && grid.RowDefinitions.Count == 0 &&
+            grid.ColumnDefinitions.Count == 0) return grid;
 
         var existing = page.Content;
         var host = new Grid();

@@ -68,7 +68,10 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         var actions = BuildActions(); Grid.SetRow(actions, 1); root.Children.Add(actions);
         var review = BuildReview(); Grid.SetRow(review, 2); root.Children.Add(review);
         var strip = BuildStripBar(); Grid.SetRow(strip, 3); root.Children.Add(strip);
-        Content = root;
+        // The overlay host has one cell; the content grid keeps its own auto/star rows.
+        var overlayHost = new Grid();
+        overlayHost.Children.Add(root);
+        Content = overlayHost;
         RefreshPickers(); RefreshReview(); RefreshStrip();
     }
 
