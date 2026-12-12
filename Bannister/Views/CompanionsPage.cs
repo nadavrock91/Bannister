@@ -3,6 +3,14 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
+internal sealed class AnchorProposal
+{
+    public string Theme { get; set; } = "";
+    public string Strength { get; set; } = "Often";
+    public string Principles { get; set; } = "";
+    public string Examples { get; set; } = "";
+}
+
 public class CompanionsPage : Bannister.Views.ModeThemedPage
 {
     private readonly AuthService _auth;
@@ -46,6 +54,82 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
     {
         _content.Children.Clear();
         if (_selected != null) await BuildDetailAsync();
+    }
+
+    private async Task SuggestAnchorAsync(Companion companion)
+    {
+        var points = await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id);
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"Suggest a guiding anchor for the Context Game character {companion.Nickname}.");
+        sb.AppendLine($"Description: {companion.PersonaDescription}");
+        sb.AppendLine($"Interview stance: {companion.InterviewStance}");
+        sb.AppendLine("My data points:");
+        foreach (var point in points) sb.AppendLine($"- {point.Text}");
+        sb.AppendLine("Suggest one core theme, 3–6 distinct guiding principles, and 3 example lines in this character's voice. Make them specific to this character and me. Avoid canned encouragement.");
+        sb.AppendLine("Return exactly one line: ANCHOR|core theme|Always/Often/Occasionally|principle 1 ~ principle 2 ~ principle 3|example 1 ~ example 2 ~ example 3");
+        sb.AppendLine("Do not put | or ~ inside any field. No Markdown or extra lines.");
+        if (await ClipboardFeedback.CopyAsync(this, sb.ToString(), "Anchor prompt copied. Paste it into your LLM, then choose Paste anchor."))
+            await DisplayAlert("Next step", "Paste the prompt into your LLM. When it responds, choose Paste anchor here.", "OK");
+    }
+
+    private async Task PasteAnchorAsync(Companion companion, CompanionAvatarState avatarState)
+    {
+        await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<AnchorProposal>
+        {
+            BuildPrompt = _ => "",
+            SkipPromptStep = true,
+            CopiedMessage = "",
+            PasteTitle = "Paste anchor",
+            PasteInstructions = "Paste the ANCHOR line from your LLM.",
+            Parse = text => LlmTableImportFlow.ParsePipeRows(text, (parts, line) =>
+            {
+                if (!string.Equals(parts[0].Trim(), "ANCHOR", StringComparison.OrdinalIgnoreCase))
+                    return new LlmPipeRowResult<AnchorProposal>(false);
+                if (parts.Length != 5 || !new[] { "Always", "Often", "Occasionally" }.Contains(parts[2].Trim(), StringComparer.OrdinalIgnoreCase))
+                    return new LlmPipeRowResult<AnchorProposal>(true, Error: $"Line {line}: expected ANCHOR|theme|strength|principles|examples.");
+                return new LlmPipeRowResult<AnchorProposal>(true, new AnchorProposal
+                {
+                    Theme = parts[1].Trim(), Strength = parts[2].Trim(),
+                    Principles = string.Join("\n", parts[3].Split('~', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+                    Examples = string.Join("\n", parts[4].Split('~', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                });
+            }),
+            ShowReview = true,
+            SingleSelection = true,
+            ReviewTitle = "Review anchor",
+            ReviewPrimaryText = row => row.Theme,
+            ReviewSecondaryText = row => $"{row.Strength} · {row.Principles.ReplaceLineEndings(" ")}",
+            ReviewEditor = row =>
+            {
+                var theme = (new Editor { Text = row.Theme, Placeholder = "Core theme", HeightRequest = 70 })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                    .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+                var principles = (new Editor { Text = row.Principles, Placeholder = "One guiding principle per line", HeightRequest = 130 })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                    .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+                var examples = (new Editor { Text = row.Examples, Placeholder = "One example line per line", HeightRequest = 130 })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                    .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+                var strength = new Picker { Title = "Strength", ItemsSource = new[] { "Always", "Often", "Occasionally" } };
+                strength.SelectedItem = row.Strength;
+                strength.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+                    .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
+                theme.TextChanged += (_, _) => row.Theme = (theme.Text ?? "").ReplaceLineEndings("\n");
+                principles.TextChanged += (_, _) => row.Principles = (principles.Text ?? "").ReplaceLineEndings("\n");
+                examples.TextChanged += (_, _) => row.Examples = (examples.Text ?? "").ReplaceLineEndings("\n");
+                strength.SelectedIndexChanged += (_, _) => row.Strength = strength.SelectedItem?.ToString() ?? "Often";
+                return new VerticalStackLayout { Spacing = 6, Children = { theme, principles, examples, strength } };
+            },
+            ApplyAsync = async rows =>
+            {
+                var proposal = rows[0];
+                var edited = await CompanionEditPage.ShowAsync(Navigation, companion, avatarState.LevelImage, avatarState.ImageFit, proposal);
+                if (edited == null) return;
+                await _service.SaveCompanionAsync(edited);
+                _selected = edited;
+                await RefreshAsync();
+            }
+        });
     }
 
     private async Task BuildDetailAsync()
@@ -118,6 +202,7 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
         }, 0);
         personaHeader.Add(personaText, 1);
         var editPersona = Button("Edit", ThemeKey.WarningBackground, ThemeKey.WarningText);
+        editPersona.IsVisible = !_service.IsReadOnly;
         editPersona.VerticalOptions = LayoutOptions.Center;
         editPersona.Clicked += async (_, _) =>
         {
@@ -138,6 +223,35 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
             Children = { editPersona, levelImages }
         }, 2);
         _content.Children.Add(personaHeader);
+        _content.Children.Add(PageHeading("Anchor", 18));
+        _content.Children.Add((new Label
+        {
+            Text = string.IsNullOrWhiteSpace(companion.AnchorTheme)
+                ? "No anchor set"
+                : $"Core theme: {companion.AnchorTheme}\nStrength: {companion.AnchorStrength}\nGuiding principles:\n{companion.AnchorPrinciples}\nExample lines:\n{companion.AnchorExamples}",
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+        if (!_service.IsReadOnly)
+        {
+            var anchorActions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+            var editAnchor = Button("Edit anchor", ThemeKey.WarningBackground, ThemeKey.WarningText);
+            editAnchor.Clicked += async (_, _) =>
+            {
+                var edited = await CompanionEditPage.ShowAsync(Navigation, companion, avatarState.LevelImage, avatarState.ImageFit);
+                if (edited == null) return;
+                await _service.SaveCompanionAsync(edited);
+                _selected = edited;
+                await RefreshAsync();
+            };
+            var suggest = Button("Suggest anchor with LLM", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+            suggest.Clicked += async (_, _) => await SuggestAnchorAsync(companion);
+            var paste = Button("Paste anchor", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+            paste.Clicked += async (_, _) => await PasteAnchorAsync(companion, avatarState);
+            anchorActions.Children.Add(editAnchor);
+            anchorActions.Children.Add(suggest);
+            anchorActions.Children.Add(paste);
+            _content.Children.Add(anchorActions);
+        }
         if (contextGame != null)
         {
             var expBar = new ExpBarView(
@@ -1109,7 +1223,7 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
 internal sealed class CompanionEditPage : ModeThemedPage
 {
     private readonly TaskCompletionSource<Companion?> _completion = new();
-    private CompanionEditPage(Companion item, byte[]? displayedImage, int? displayedImageFit)
+    private CompanionEditPage(Companion item, byte[]? displayedImage, int? displayedImageFit, AnchorProposal? anchor = null)
     {
         Title = "Edit Context Game Persona";
         byte[]? pendingImage = item.AvatarImage;
@@ -1126,6 +1240,22 @@ internal sealed class CompanionEditPage : ModeThemedPage
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
+        var anchorTheme = (new Editor { Placeholder = "Core theme", Text = anchor?.Theme ?? item.AnchorTheme, HeightRequest = 80 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
+        var anchorPrinciples = (new Editor { Placeholder = "One guiding principle per line. Reorder lines to change priority.", Text = anchor?.Principles ?? item.AnchorPrinciples, HeightRequest = 140 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
+        var anchorExamples = (new Editor { Placeholder = "One example line per line", Text = anchor?.Examples ?? item.AnchorExamples, HeightRequest = 120 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
+        var anchorStrength = new Picker { Title = "How strongly to apply anchor", ItemsSource = new[] { "Always", "Often", "Occasionally" } };
+        anchorStrength.SelectedItem = anchor?.Strength ?? item.AnchorStrength;
+        anchorStrength.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.PageText2);
         var questionCount = (new Entry { Placeholder = "Number of questions", Text = item.DefaultQuestionCount.ToString(), Keyboard = Keyboard.Numeric })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
@@ -1203,6 +1333,10 @@ internal sealed class CompanionEditPage : ModeThemedPage
             item.Topic = "";
             item.PersonaDescription = normalizedPersona;
             item.InterviewStance = string.IsNullOrWhiteSpace(normalizedStance) ? "get to know the user across all of Bannister" : normalizedStance;
+            item.AnchorTheme = (anchorTheme.Text ?? "").ReplaceLineEndings("\n").Trim();
+            item.AnchorPrinciples = (anchorPrinciples.Text ?? "").ReplaceLineEndings("\n").Trim();
+            item.AnchorExamples = (anchorExamples.Text ?? "").ReplaceLineEndings("\n").Trim();
+            item.AnchorStrength = anchorStrength.SelectedItem?.ToString() ?? "Often";
             item.DefaultQuestionCount = questions;
             item.AvatarImage = pendingImage;
             item.AvatarImageFit = pendingImageFit;
@@ -1219,6 +1353,8 @@ internal sealed class CompanionEditPage : ModeThemedPage
             avatarHost,
             new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { replaceImage, removeImage } },
             nickname, persona, stance, questionCount,
+            (new Label { Text = "Anchor", FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
+            anchorTheme, anchorPrinciples, anchorExamples, anchorStrength,
             new HorizontalStackLayout { Spacing = 8, Children = { save, cancel } }
         } } };
     }
@@ -1227,9 +1363,10 @@ internal sealed class CompanionEditPage : ModeThemedPage
         INavigation navigation,
         Companion item,
         byte[]? displayedImage = null,
-        int? displayedImageFit = null)
+        int? displayedImageFit = null,
+        AnchorProposal? anchor = null)
     {
-        var page = new CompanionEditPage(item, displayedImage, displayedImageFit);
+        var page = new CompanionEditPage(item, displayedImage, displayedImageFit, anchor);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }

@@ -160,13 +160,7 @@ internal static class EscalationRecommendationFlow
         if (row.IsNew) return $"New activity: {row.Subject} · {Phrase(row.Type, row.Amount)}";
         if (row.Type != LevelCapRequirementType.UnlockOnce && matched == null)
             return $"⚠ Activity not found: {row.Subject} · {Phrase(row.Type, row.Amount)}";
-        return row.Type switch
-        {
-            LevelCapRequirementType.UnlockOnce => $"Do once: {row.Subject}",
-            LevelCapRequirementType.TotalAmount => $"Complete {target} {row.Amount} times",
-            LevelCapRequirementType.TotalDays => $"Do {target} on {row.Amount} different days",
-            _ => $"Reach a {row.Amount}-day streak on {target}"
-        };
+        return EscalationCapService.PlainRequirementText(row.Type, target, row.Amount);
     }
 
     private static string Phrase(LevelCapRequirementType type, int amount) => type switch

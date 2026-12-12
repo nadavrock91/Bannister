@@ -728,6 +728,10 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacedByPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacesPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImage BLOB NULL"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AnchorTheme TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AnchorPrinciples TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AnchorExamples TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AnchorStrength TEXT NOT NULL DEFAULT 'Often'"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImageFit INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_level_images ADD COLUMN ImageFit INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE task_priority_metrics ADD COLUMN PriorityRangeMin INTEGER NOT NULL DEFAULT 1"); } catch { }

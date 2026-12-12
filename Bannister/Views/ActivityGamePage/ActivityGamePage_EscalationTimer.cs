@@ -313,19 +313,27 @@ public partial class ActivityGamePage
                 var capStack = new VerticalStackLayout { Spacing = 2 };
                 capStack.Children.Add((new Label
                 {
-                    Text = tierNames.TryGetValue(LevelMeaningService.TierStart(cap.Cap.Level), out string? tierTitle)
-                        && !string.IsNullOrWhiteSpace(tierTitle)
-                            ? $"Lv {cap.Cap.Level} unlock: becoming {tierTitle} · {cap.Cap.RequirementType}"
-                            : $"Escalation · Lv {cap.Cap.Level} · {cap.Cap.RequirementType}",
-                    FontSize = 12,
-                    FontAttributes = FontAttributes.Bold
+                    Text = EscalationCapService.PlainRequirementText(cap.Cap, cap.TargetActivity),
+                    FontSize = 16,
+                    FontAttributes = FontAttributes.Bold,
+                    LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
                 capStack.Children.Add((new Label
                 {
-                    Text = $"{cap.RequirementText} — {cap.ProgressText} — " +
-                        (cap.IsStale ? cap.RenewalText : EscalationStatusText(cap.Evaluation, cap.Cap.Level)) +
-                        (cap.IsStale || cap.RenewalText.Length == 0 ? "" : $" — {cap.RenewalText}"),
-                    FontSize = 10,
+                    Text = cap.Cap.RequirementType == LevelCapRequirementType.Streak
+                        ? $"{cap.CurrentAmount} / {cap.Cap.RequiredAmount} days"
+                        : cap.ProgressText,
+                    FontSize = 13,
+                    LineBreakMode = LineBreakMode.WordWrap
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                capStack.Children.Add((new Label
+                {
+                    Text = $"Lv {cap.Cap.Level} unlock" +
+                        (tierNames.TryGetValue(LevelMeaningService.TierStart(cap.Cap.Level), out string? tierTitle)
+                            && !string.IsNullOrWhiteSpace(tierTitle) ? $" · becoming {tierTitle}" : "") +
+                        $" · {EscalationStatusText(cap.Evaluation, cap.Cap.Level)}" +
+                        (cap.RenewalText.Length == 0 ? "" : $" · {cap.RenewalText}"),
+                    FontSize = 11,
                     LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 if (cap.Evaluation.IsBlocking)

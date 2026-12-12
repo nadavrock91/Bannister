@@ -453,6 +453,23 @@ public sealed class EscalationCapService(
         _ => target?.Name ?? "Missing activity"
     };
 
+    public static string PlainRequirementText(LevelCapRequirementType type, string subject, int amount)
+    {
+        string name = subject.Replace('_', ' ').Trim();
+        if (name.Length > 0) name = char.ToUpperInvariant(name[0]) + name[1..];
+        return type switch
+        {
+            LevelCapRequirementType.UnlockOnce => $"Do once: {name}",
+            LevelCapRequirementType.TotalAmount => $"Complete {name} {amount} times",
+            LevelCapRequirementType.TotalDays => $"Do {name} on {amount} different days",
+            LevelCapRequirementType.Streak => $"Reach a {amount}-day streak on {name}",
+            _ => name
+        };
+    }
+
+    public static string PlainRequirementText(EscalationLevelCap cap, Activity? target) =>
+        PlainRequirementText(cap.RequirementType, RequirementText(cap, target), cap.RequiredAmount);
+
     public static string ProgressText(EscalationLevelCap cap, int amount) => cap.RequirementType switch
     {
         LevelCapRequirementType.NotSetUp => "Not set up",

@@ -19,10 +19,10 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
                     return Cap.RenewalText.Length > 0 ? $"Off · {Cap.RenewalText}" : "Off";
                 if (Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp) return "Not set up";
                 if (Cap.Evaluation.IsBlocking)
-                    return $"Blocking now · {Cap.RequirementText} · {Cap.ProgressText}";
+                    return $"Blocking now · {EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}";
                 if (Cap.Cap.LiftedAt.HasValue) return "Lifted";
                 if (Cap.IsStale) return Cap.RenewalText;
-                string status = $"Set up · {Cap.Cap.RequirementType} · {Cap.ProgressText}";
+                string status = $"Set up · {EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}";
                 return Cap.RenewalText.Length > 0 ? $"{status} · {Cap.RenewalText}" : status;
             }
         }

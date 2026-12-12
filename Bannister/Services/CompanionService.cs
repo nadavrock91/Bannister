@@ -54,6 +54,7 @@ public sealed class CompanionExtraction
 
 public class CompanionService
 {
+    public bool IsReadOnly => _db.IsReadOnly;
     private const string InterviewCompleted = "interview_completed";
     private const string DataPointAdded = "data_point_added";
     private const string DataPointRefined = "data_point_refined";
@@ -94,6 +95,11 @@ public class CompanionService
     public async Task<List<Companion>> GetCompanionsAsync(string username)
     {
         var conn = await ConnectionAsync();
+        if (_db.IsReadOnly)
+        {
+            try { await conn.ExecuteScalarAsync<string>("SELECT AnchorTheme || AnchorPrinciples || AnchorExamples || AnchorStrength FROM companions LIMIT 1"); }
+            catch { throw new InvalidOperationException("Context Game anchors require a fresh sync from the primary device."); }
+        }
         return await conn.Table<Companion>().Where(x => x.Username == username)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
     }
@@ -101,6 +107,12 @@ public class CompanionService
     public async Task<ContextGameMigrationResult> EnsureSinglePersonaAsync(string username)
     {
         var items = await GetCompanionsAsync(username);
+        if (_db.IsReadOnly)
+        {
+            var existing = items.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).FirstOrDefault()
+                ?? throw new InvalidOperationException("Context Game data requires a fresh sync from the primary device.");
+            return new ContextGameMigrationResult(existing, 0, 0, 0, false);
+        }
         if (items.Count == 0)
         {
             var created = new Companion
@@ -578,6 +590,7 @@ public class CompanionService
         if (!string.IsNullOrWhiteSpace(companion.PersonaDescription))
             sb.AppendLine($"Persona: {companion.PersonaDescription.Trim()}");
         sb.AppendLine($"Purpose: {companion.InterviewStance.Trim()}");
+        AppendAnchor(sb, companion);
         if (!string.IsNullOrWhiteSpace(scopeLabel)) sb.AppendLine($"Context: {scopeLabel}");
         sb.AppendLine();
         sb.AppendLine($"This interview has exactly {questionCount} questions. Follow-up and clarifying questions count toward the {questionCount}.");
@@ -606,6 +619,7 @@ public class CompanionService
     {
         var sb = new StringBuilder();
         sb.AppendLine($"You are extracting durable knowledge for the Bannister Context Game persona {companion.Nickname} from an interview transcript.");
+        AppendAnchor(sb, companion);
         sb.AppendLine("Extract only useful facts, preferences, motivations, constraints, patterns, goals, or corrections. Avoid duplicates and temporary conversational details.");
         sb.AppendLine();
         sb.AppendLine("FIRST-PERSON WRITING RULES:");
@@ -652,6 +666,7 @@ public class CompanionService
         var sb = new StringBuilder();
         sb.AppendLine("Rephrase these Bannister Context Game data points.");
         sb.AppendLine($"Context Game persona: {companion.Nickname}");
+        AppendAnchor(sb, companion);
         sb.AppendLine($"Instruction: {instruction.Trim()}");
         sb.AppendLine();
         sb.AppendLine("Apply the instruction to the text only. Keep each point's meaning unless the instruction explicitly asks you to change it.");
@@ -668,6 +683,21 @@ public class CompanionService
         sb.AppendLine("END COMPANION REPHRASE");
         sb.AppendLine("Escape any quotation mark inside the text as \\\".");
         return sb.ToString();
+    }
+
+    public static void AppendAnchor(StringBuilder sb, Companion companion)
+    {
+        if (string.IsNullOrWhiteSpace(companion.AnchorTheme) &&
+            string.IsNullOrWhiteSpace(companion.AnchorPrinciples) &&
+            string.IsNullOrWhiteSpace(companion.AnchorExamples)) return;
+        string strength = companion.AnchorStrength is "Always" or "Occasionally"
+            ? companion.AnchorStrength : "Often";
+        sb.AppendLine($"Character anchor ({strength}): Keep {companion.Nickname} centered on the core theme and return to the guiding principles naturally. Connect the user's situation back to them at this frequency without repeating the same sentence.");
+        if (!string.IsNullOrWhiteSpace(companion.AnchorTheme)) sb.AppendLine($"Core theme: {companion.AnchorTheme.Trim()}");
+        foreach (string principle in companion.AnchorPrinciples.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            sb.AppendLine($"Guiding principle: {principle}");
+        foreach (string example in companion.AnchorExamples.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            sb.AppendLine($"Example in character's voice: {example}");
     }
 
     public static CompanionRephraseParseResult ParseRephraseResult(

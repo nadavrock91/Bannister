@@ -24,7 +24,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             LevelCapRequirementType.TotalDays => "Total days",
             _ => "Streak"
         };
-        public string Requirement => Activity?.Name ?? Escalation!.RequirementText;
+        public string Requirement => Activity?.Name ?? EscalationCapService.PlainRequirementText(Escalation!.Cap, Escalation.TargetActivity);
         public string Progress => Activity != null
             ? $"streak {Activity.DisplayDayStreak} / {Activity.LevelCapStreakRequired}"
             : Escalation!.ProgressText;

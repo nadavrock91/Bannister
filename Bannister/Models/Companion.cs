@@ -13,6 +13,10 @@ public class Companion
     public string Topic { get; set; } = "";
     public string PersonaDescription { get; set; } = "";
     public string InterviewStance { get; set; } = "get to know the user";
+    public string AnchorTheme { get; set; } = "";
+    public string AnchorPrinciples { get; set; } = "";
+    public string AnchorExamples { get; set; } = "";
+    public string AnchorStrength { get; set; } = "Often";
     public int DefaultInterviewMinutes { get; set; } = 20;
     public int DefaultQuestionCount { get; set; } = 10;
     public int SortOrder { get; set; }
