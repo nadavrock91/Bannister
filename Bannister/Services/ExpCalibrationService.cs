@@ -96,10 +96,11 @@ public sealed class ExpCalibrationService(
             sb.AppendLine($"- Escalation Lv {cap.Cap.Level}: {cap.RequirementText}; {cap.ProgressText}; {cap.Evaluation.State}");
         foreach (var period in periods.OrderBy(item => item.CappedSinceUtc))
             sb.AppendLine($"- {(period.IsEscalation ? "Escalation" : "Activity")} cap #{period.CapId} Lv {period.Level}: {period.CappedSinceUtc:u} to {(period.EndedAtUtc?.ToString("u") ?? "now")}{(period.IsEstimated ? " (estimated start)" : "")}");
-        sb.AppendLine("Judge which ladder tier my behaviour matches, whether my current level is too high, too low or accurate, and why. Identify activities that give too much or too little EXP. Recommend new settings per activity with a reason and a target level. Use only the IDs listed above. For each recommendation choose Fixed or PercentOfLevel, a flat EXP value, a percent number, a cutoff level, and a multiplier. Negative activities may keep negative flat EXP. The proposed settings apply to future awards; historical rows without enough inputs are kept unchanged during recalibration.");
+        sb.AppendLine("Judge which ladder tier my behaviour matches, whether my current level is too high, too low or accurate, and why. Identify activities that give too much or too little EXP. Recommend new settings per activity with a reason and a target level. Use only the IDs listed above. Negative activities may keep negative flat EXP. The proposed settings apply to future awards; historical rows without enough inputs are kept unchanged during recalibration.");
+        sb.AppendLine("EXP setting limits: " + ExpAwarder.RecommendationLimitsText);
         sb.AppendLine($"First line: GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
         sb.AppendLine("Second line: ASSESS|matching tier start level|Too high or Too low or Accurate|one-line why");
-        sb.AppendLine("Then: EXP|activity ID|Fixed or PercentOfLevel|flat EXP integer|percent decimal|cutoff level 1-100|multiplier integer 1-999|target level 1-100|one-line reason");
+        sb.AppendLine("Then exactly: EXP|activity ID from the list|reward type Fixed or PercentOfLevel|flat EXP integer (use 0 for PercentOfLevel)|percent decimal (use 0 for Fixed; 200 means 200% of a level span)|percent scaling cutoff level 1-100|multiplier integer 1-999|assessment target level 1-100 (not the activity stop level)|one-line reason. The activity's existing stop level is retained and is not an EXP row field.");
         sb.AppendLine("No Markdown, no embedded pipes or line breaks inside fields.");
         return sb.ToString();
     }

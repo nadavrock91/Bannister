@@ -207,12 +207,15 @@ public sealed partial class ExpAwarder
         {
             if (!byId.ContainsKey(change.ActivityId))
                 throw new InvalidOperationException($"Activity {change.ActivityId} is no longer in this game.");
-            if (change.RewardType is not ("Fixed" or "PercentOfLevel") ||
-                change.PercentCutoffLevel is < 1 or > 100 || change.Multiplier is < 1 or > 999 ||
-                change.TargetLevel is < 1 or > 100 || change.ExpGain is < -1000000 or > 1000000 ||
-                string.IsNullOrWhiteSpace(change.Reason) ||
-                !double.IsFinite(change.PercentOfLevel) || change.PercentOfLevel is < -100 or > 100)
-                throw new InvalidOperationException($"Invalid EXP settings for {byId[change.ActivityId].Name}.");
+            var stop = byId[change.ActivityId].StopsContributingAtLevel;
+            string? error = ValidateExpSettings(change.RewardType, change.ExpGain,
+                change.PercentOfLevel, change.PercentCutoffLevel, change.Multiplier, stop);
+            if (error == null && change.TargetLevel is < 1 or > 100)
+                error = $"Target level {change.TargetLevel} must be 1–100.";
+            if (error == null && string.IsNullOrWhiteSpace(change.Reason))
+                error = "A reason is required.";
+            if (error != null)
+                throw new InvalidOperationException($"Invalid EXP settings for {byId[change.ActivityId].Name}: {error}");
         }
         long initial = (long)(snapshot.State?.TotalExp ?? 0) - snapshot.Logs.Sum(item => (long)item.DeltaExp);
         long running = initial;

@@ -41,6 +41,8 @@ public sealed class LlmTableImportRequest<T>
     public Func<T, string>? ReviewSecondaryText { get; init; }
     public Func<T, IReadOnlyList<LlmTableReviewLine>>? ReviewLines { get; init; }
     public Func<T, View>? ReviewEditor { get; init; }
+    public Func<T, Action, View>? ReviewEditorWithValidationRefresh { get; init; }
+    public Func<T, string?>? ReviewValidation { get; init; }
     public Func<T, IReadOnlyList<T>, IReadOnlyList<LlmTableReviewLine>>? ReviewLinesForSelection { get; init; }
     public IReadOnlyList<LlmTableReviewSort<T>> ReviewSorts { get; init; } = [];
     public string ApplyButtonText { get; init; } = "Apply selected";
@@ -283,13 +285,19 @@ public static class LlmTableImportFlow
                 int originalIndex = displayOrder[displayIndex];
                 int capturedIndex = originalIndex;
                 T row = rows[originalIndex];
+                string? initialError = request.ReviewValidation?.Invoke(row);
+                if (initialError != null) selected[originalIndex] = false;
+                bool updatingValidation = false;
                 var check = new CheckBox
                 {
                     IsChecked = selected[originalIndex],
+                    IsEnabled = initialError == null,
                     VerticalOptions = LayoutOptions.Start
                 };
                 check.CheckedChanged += (_, args) =>
                 {
+                    if (updatingValidation) return;
+                    if (args.Value && request.ReviewValidation?.Invoke(row) != null) return;
                     if (request.SingleSelection && args.Value)
                         Array.Fill(selected, false);
                     selected[capturedIndex] = args.Value;
@@ -339,7 +347,38 @@ public static class LlmTableImportFlow
                             HorizontalOptions = LayoutOptions.Fill
                         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 }
-                if (request.ReviewEditor != null)
+                Label? validationLabel = null;
+                if (request.ReviewValidation != null)
+                {
+                    validationLabel = (new Label
+                    {
+                        Text = initialError, IsVisible = initialError != null,
+                        FontSize = 12, FontAttributes = FontAttributes.Bold,
+                        LineBreakMode = LineBreakMode.WordWrap
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText);
+                    text.Children.Add(validationLabel);
+                }
+                void RefreshValidation()
+                {
+                    string? error = request.ReviewValidation?.Invoke(row);
+                    if (validationLabel != null)
+                    {
+                        validationLabel.Text = error;
+                        validationLabel.IsVisible = error != null;
+                    }
+                    if (error != null)
+                    {
+                        selected[capturedIndex] = false;
+                        updatingValidation = true;
+                        check.IsChecked = false;
+                        updatingValidation = false;
+                    }
+                    check.IsEnabled = error == null;
+                    UpdateCounts();
+                }
+                if (request.ReviewEditorWithValidationRefresh != null)
+                    text.Children.Add(request.ReviewEditorWithValidationRefresh(row, RefreshValidation));
+                else if (request.ReviewEditor != null)
                     text.Children.Add(request.ReviewEditor(row));
 
                 var rowLayout = new Grid
@@ -386,7 +425,12 @@ public static class LlmTableImportFlow
 
         previous.Clicked += (_, _) => { if (pageIndex > 0) { pageIndex--; BuildPage(); } };
         next.Clicked += (_, _) => { if (pageIndex + 1 < pageCount) { pageIndex++; BuildPage(); } };
-        checkAll.Clicked += (_, _) => { Array.Fill(selected, true); ApplySort(activeSortIndex, resetPage: false); };
+        checkAll.Clicked += (_, _) =>
+        {
+            for (int index = 0; index < rows.Count; index++)
+                selected[index] = request.ReviewValidation?.Invoke(rows[index]) == null;
+            ApplySort(activeSortIndex, resetPage: false);
+        };
         uncheckAll.Clicked += (_, _) => { Array.Fill(selected, false); ApplySort(activeSortIndex, resetPage: false); };
 
         var apply = (new Button { Text = request.ApplyButtonText, CornerRadius = 8 })
@@ -401,7 +445,18 @@ public static class LlmTableImportFlow
             popup?.Close();
             completion.TrySetResult(result);
         }
-        apply.Clicked += (_, _) => Finish(rows.Where((_, index) => selected[index]).ToList());
+        apply.Clicked += async (_, _) =>
+        {
+            var invalid = rows.Where((_, index) => selected[index])
+                .Select(row => request.ReviewValidation?.Invoke(row))
+                .FirstOrDefault(error => error != null);
+            if (invalid != null)
+            {
+                await page.DisplayAlert("Invalid recommendation", invalid, "OK");
+                return;
+            }
+            Finish(rows.Where((_, index) => selected[index]).ToList());
+        };
         cancel.Clicked += (_, _) => Finish(null);
 
         var sortPicker = (new Picker())
@@ -465,7 +520,8 @@ public static class LlmTableImportFlow
             button.Clicked += (_, _) =>
             {
                 for (int index = 0; index < rows.Count; index++)
-                    if (option.Matches(rows[index])) selected[index] = true;
+                    if (option.Matches(rows[index]) && request.ReviewValidation?.Invoke(rows[index]) == null)
+                        selected[index] = true;
                 ApplySort(activeSortIndex, resetPage: false);
             };
             selectionControls.Children.Add(button);

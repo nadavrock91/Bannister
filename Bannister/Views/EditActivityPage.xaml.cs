@@ -718,9 +718,9 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private async void OnRecommendExp(object sender, EventArgs e)
+    private Activity BuildExpRecommendationDraft()
     {
-        var draft = new Activity
+        return new Activity
         {
             Id = _activity.Id, Username = _auth.CurrentUsername, Game = _gameId,
             Name = (txtActivityName.Text ?? "").ReplaceLineEndings("\n"),
@@ -734,11 +734,14 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             Multiplier = _activity.Multiplier,
             StopsContributingAtLevel = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int stop) ? stop : null
         };
-        await ActivityExpRecommendationFlow.CopyAsync(this, _gameId, draft);
     }
 
+    private async void OnRecommendExp(object sender, EventArgs e) =>
+        await ActivityExpRecommendationFlow.CopyAsync(this, _gameId, BuildExpRecommendationDraft());
+
     private async void OnPasteExpRecommendation(object sender, EventArgs e) =>
-        await ActivityExpRecommendationFlow.PasteAsync(this, _gameId, _auth.CurrentUsername, row =>
+        await ActivityExpRecommendationFlow.PasteAsync(this, _gameId, _auth.CurrentUsername,
+            BuildExpRecommendationDraft, row =>
         {
             pickerRewardType.SelectedIndex = row.RewardType == "PercentOfLevel" ? 1 : 0;
             if (row.RewardType == "Fixed")
@@ -785,14 +788,14 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         if (isPercentType)
         {
             // Percent of level type
-            if (!double.TryParse(txtPercentOfLevel.Text, out double percent) || percent == 0)
+            if (!double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) || percent == 0)
             {
                 await DisplayAlert("Required", "Please enter a valid percent (e.g., 1 for 1%, -0.03 for negative 0.03%)", "OK");
                 return;
             }
             
             int cutoff = 100;
-            if (!int.TryParse(txtPercentCutoff.Text, out cutoff) || cutoff < 1 || cutoff > 100)
+            if (!int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out cutoff) || cutoff < 1 || cutoff > 100)
             {
                 cutoff = 100;
             }
@@ -806,7 +809,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         else
         {
             // Fixed EXP type
-            if (!int.TryParse(txtMeaningfulLevel.Text, out int meaningfulLevel))
+            if (!int.TryParse((txtMeaningfulLevel.Text ?? "").ReplaceLineEndings("\n"), out int meaningfulLevel))
             {
                 meaningfulLevel = 20;
             }
@@ -826,6 +829,15 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                 }
                 _activity.ExpGain = fixedExp;
             }
+        }
+
+        string? expError = ExpAwarder.ValidateExpSettings(_activity.RewardType,
+            _activity.ExpGain, _activity.PercentOfLevel, _activity.PercentCutoffLevel,
+            _activity.Multiplier, _activity.StopsContributingAtLevel);
+        if (expError != null)
+        {
+            await DisplayAlert("Invalid EXP settings", expError, "OK");
+            return;
         }
 
         // Combine date and time into single DateTime values

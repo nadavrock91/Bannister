@@ -112,16 +112,33 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 ReviewIntroText = () => assessment,
                 ReviewPrimaryText = row => $"{row.ActivityName}: {Format(activityRows[row.ActivityId])} → {Format(row)}",
                 ReviewSecondaryText = row => $"Target Lv {row.TargetLevel} · {row.Reason}",
-                ReviewEditor = Edit,
+                ReviewValidation = row => Validate(row, activityRows),
+                ReviewEditorWithValidationRefresh = Edit,
                 ApplyButtonText = "Preview selected",
                 ApplyAsync = async selected =>
                 {
-                    var preview = await _calibration.PreviewAsync(_game, selected, assessment);
-                    if (!await ShowPreviewAsync(preview)) return;
-                    var iteration = await _awarder.ApplyCalibrationAsync(preview);
-                    MarkImmediateRefresh(iteration.AfterLevel);
-                    await NoticeAsync("Calibration applied", iteration.Summary);
-                    await LoadAsync();
+                    try
+                    {
+                        foreach (var row in selected)
+                        {
+                            string? error = Validate(row, activityRows);
+                            if (error != null)
+                            {
+                                await NoticeAsync("Invalid recommendation", $"{row.ActivityName}: {error}");
+                                return;
+                            }
+                        }
+                        var preview = await _calibration.PreviewAsync(_game, selected, assessment);
+                        if (!await ShowPreviewAsync(preview)) return;
+                        var iteration = await _awarder.ApplyCalibrationAsync(preview);
+                        MarkImmediateRefresh(iteration.AfterLevel);
+                        await NoticeAsync("Calibration applied", iteration.Summary);
+                        await LoadAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        await NoticeAsync("Calibration not applied", ex.Message);
+                    }
                 }
             });
         }
@@ -159,9 +176,6 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 !int.TryParse(fields[7].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int target))
                 return new(true, Error: $"Line {line}: invalid EXP row or unknown activity ID.");
             string type = fields[2].Trim();
-            if (type is not ("Fixed" or "PercentOfLevel") || cutoff is < 1 or > 100 ||
-                multiplier is < 1 or > 999 || target is < 1 or > 100 || !double.IsFinite(percent))
-                return new(true, Error: $"Line {line}: invalid reward type, cutoff, multiplier, target or percent.");
             return new(true, new ExpCalibrationChange
             {
                 ActivityId = id, ActivityName = activity.Name, RewardType = type,
@@ -176,7 +190,21 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         return new(parsed.Rows, errors);
     }
 
-    private static View Edit(ExpCalibrationChange row)
+    private static string? Validate(ExpCalibrationChange row, IReadOnlyDictionary<int, Activity> activities)
+    {
+        if (!activities.TryGetValue(row.ActivityId, out var activity))
+            return "Activity is no longer available in this game.";
+        string? error = ExpAwarder.ValidateExpSettings(row.RewardType, row.ExpGain,
+            row.PercentOfLevel, row.PercentCutoffLevel, row.Multiplier,
+            activity.StopsContributingAtLevel);
+        if (error != null) return error;
+        if (row.TargetLevel is < 1 or > 100)
+            return $"Assessment target Lv {row.TargetLevel} must be 1–100.";
+        if (string.IsNullOrWhiteSpace(row.Reason)) return "A reason is required.";
+        return null;
+    }
+
+    private static View Edit(ExpCalibrationChange row, Action refreshValidation)
     {
         var stack = new VerticalStackLayout { Spacing = 4 };
         Add("Reward type (Fixed or PercentOfLevel)", row.RewardType, value => row.RewardType = value);
@@ -199,7 +227,11 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             var entry = (new Entry { Text = value })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
                 .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
-            entry.TextChanged += (_, _) => update((entry.Text ?? "").ReplaceLineEndings("\n").Trim());
+            entry.TextChanged += (_, _) =>
+            {
+                update((entry.Text ?? "").ReplaceLineEndings("\n").Trim());
+                refreshValidation();
+            };
             stack.Children.Add(entry);
         }
     }

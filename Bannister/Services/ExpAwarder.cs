@@ -64,6 +64,42 @@ public sealed partial class ExpAwarder(
     AttemptService attempts,
     EscalationCapService escalationCaps)
 {
+    public const int MaxRecommendedFlatExp = 1_000_000;
+    public const double MaxRecommendedPercentOfLevel = 200;
+    public const int MaxRecommendedMultiplier = 999;
+
+    public static string RecommendationLimitsText =>
+        $"Fixed EXP is a whole number from {-MaxRecommendedFlatExp} to {MaxRecommendedFlatExp} (0 is allowed). " +
+        $"PercentOfLevel is a nonzero finite percentage from {-MaxRecommendedPercentOfLevel} to {MaxRecommendedPercentOfLevel}; values above 100 are allowed and award more than one level span. " +
+        $"Multiplier is a whole number from 1 to {MaxRecommendedMultiplier}. " +
+        "Percent scaling cutoff is Lv 1–100. Stops contributing at level is Lv 1–100 or NONE. " +
+        "Fixed uses the flat EXP field; PercentOfLevel uses the percent field. Set the unused field to 0. " +
+        "The maximum expanded award (including a first zero-count completion) must fit a 32-bit signed integer.";
+
+    public static string? ValidateExpSettings(string rewardType, int flatExp, double percentOfLevel,
+        int percentCutoffLevel, int multiplier, int? stopsContributingAtLevel)
+    {
+        if (rewardType is not ("Fixed" or "PercentOfLevel"))
+            return "Reward type must be Fixed or PercentOfLevel.";
+        if (flatExp < -MaxRecommendedFlatExp || flatExp > MaxRecommendedFlatExp)
+            return $"Fixed EXP {flatExp} is outside the allowed ±{MaxRecommendedFlatExp}.";
+        if (!double.IsFinite(percentOfLevel)) return "Percent must be a finite number.";
+        if (percentOfLevel < -MaxRecommendedPercentOfLevel || percentOfLevel > MaxRecommendedPercentOfLevel)
+            return $"Percent {percentOfLevel} is outside the allowed ±{MaxRecommendedPercentOfLevel}.";
+        if (rewardType == "PercentOfLevel" && percentOfLevel == 0)
+            return "PercentOfLevel requires a nonzero percent.";
+        if (percentCutoffLevel is < 1 or > 100)
+            return $"Percent scaling cutoff Lv {percentCutoffLevel} must be 1–100.";
+        if (multiplier is < 1 or > MaxRecommendedMultiplier)
+            return $"Multiplier {multiplier} must be 1–{MaxRecommendedMultiplier}.";
+        if (stopsContributingAtLevel is < 1 or > 100)
+            return $"Stops contributing at Lv {stopsContributingAtLevel} must be 1–100 or NONE.";
+        double largestBase = rewardType == "Fixed" ? Math.Abs((double)flatExp) :
+            ExpEngine.ExpSpanForLevel(percentCutoffLevel) * Math.Abs(percentOfLevel) / 100.0;
+        if (largestBase * multiplier * 10 > int.MaxValue)
+            return "The expanded award would exceed the supported integer EXP range; reduce the amount or multiplier.";
+        return null;
+    }
     private sealed class BatchContext(BatchContext? parent)
     {
         public BatchContext? Parent { get; } = parent;
@@ -159,6 +195,11 @@ public sealed partial class ExpAwarder(
                 capReason = $"No EXP: {activity.Name} stopped contributing at Lv {activity.StopsContributingAtLevel}";
             bool backdatedMode = mode is ExpAwardMode.AutoAward or ExpAwardMode.CatchUp;
             int multiplier = effectiveMultiplier ?? (backdatedMode ? Math.Max(1, activity.Multiplier) : activity.Multiplier);
+            string? settingsError = ValidateExpSettings(activity.RewardType, activity.ExpGain,
+                activity.PercentOfLevel, activity.PercentCutoffLevel, multiplier,
+                activity.StopsContributingAtLevel);
+            if (settingsError != null)
+                return new(0, 0, 0, false, "", $"Invalid EXP settings for {activity.Name}: {settingsError}");
             firstZeroCount = mode != ExpAwardMode.CatchUp && activity.IsZeroCount && activity.TimesCompleted == 0;
             baseRequested = baseExp * multiplier * (firstZeroCount ? 10 : 1);
             bool combinedEntry = firstZeroCount || mode is ExpAwardMode.StreakCard or ExpAwardMode.AutoAward;

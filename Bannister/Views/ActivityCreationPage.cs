@@ -662,7 +662,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
         pasteExp.Clicked += async (_, _) => await ActivityExpRecommendationFlow.PasteAsync(this,
-            GameId, _auth.CurrentUsername, FillExpRecommendation);
+            GameId, _auth.CurrentUsername, BuildExpRecommendationDraft, FillExpRecommendation);
         mainStack.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Children = { recommendExp, pasteExp } });
 
@@ -1432,12 +1432,12 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
 
             if (isPercentType)
             {
-                if (!double.TryParse(txtPercentOfLevel.Text, out percentOfLevel) || percentOfLevel == 0)
+                if (!double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out percentOfLevel) || percentOfLevel == 0)
                 {
                     await DisplayAlert("Validation Error", "Please enter a valid percent (e.g., 1 for 1%, 0.03 for 0.03%)", "OK");
                     return;
                 }
-                if (!int.TryParse(txtPercentCutoff.Text, out percentCutoff) || percentCutoff < 1 || percentCutoff > 100)
+                if (!int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out percentCutoff) || percentCutoff < 1 || percentCutoff > 100)
                 {
                     percentCutoff = 100;
                 }
@@ -1445,7 +1445,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             }
             else
             {
-                if (!int.TryParse(txtMeaningful.Text, out meaningful))
+                if (!int.TryParse((txtMeaningful.Text ?? "").ReplaceLineEndings("\n"), out meaningful))
                 {
                     await DisplayAlert("Validation Error", "Please enter a valid number for meaningful level", "OK");
                     return;
@@ -1471,6 +1471,15 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                         return;
                     }
                 }
+            }
+
+            string? expError = ExpAwarder.ValidateExpSettings(
+                isPercentType ? "PercentOfLevel" : "Fixed", expGain,
+                percentOfLevel, percentCutoff, 1, stopLevel);
+            if (expError != null)
+            {
+                await DisplayAlert("Invalid EXP settings", expError, "OK");
+                return;
             }
 
             if (expGain > 0 && !selectedAutoCategory && !chkNoHabitTarget.IsChecked && !chkHasHabitTarget.IsChecked && !chkStreakTracked.IsChecked)
