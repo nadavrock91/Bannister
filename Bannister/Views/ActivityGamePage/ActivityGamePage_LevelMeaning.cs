@@ -55,7 +55,9 @@ public partial class ActivityGamePage
                     return;
                 }
                 await Navigation.PushAsync(new ExpCalibrationPage(_game, MeaningService, _db,
-                    ExpAwarder.Current, _exp));
+                    ExpAwarder.Current, _exp,
+                    Application.Current?.Handler?.MauiContext?.Services.GetService<ExpCalibrationService>()
+                        ?? throw new InvalidOperationException("EXP calibration service is unavailable.")));
             }
             catch (Exception ex) { await DisplayAlert("Calibrate EXP", ex.Message, "OK"); }
         };

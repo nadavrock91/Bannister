@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bannister.Views;
 
@@ -45,7 +46,9 @@ public sealed class LevelMeaningPage : ModeThemedPage
                 return;
             }
             await Navigation.PushAsync(new ExpCalibrationPage(_game, _meanings, _db,
-                ExpAwarder.Current, _exp));
+                ExpAwarder.Current, _exp,
+                Application.Current?.Handler?.MauiContext?.Services.GetService<ExpCalibrationService>()
+                    ?? throw new InvalidOperationException("EXP calibration service is unavailable.")));
         };
         _paste.Clicked += async (_, _) =>
         {

@@ -1,0 +1,146 @@
+using System.Globalization;
+using System.Text;
+using Bannister.Models;
+using SQLite;
+
+namespace Bannister.Services;
+
+// Collects game context for calibration. EXP replay and every EXP write remain in ExpAwarder.
+public sealed class ExpCalibrationService(
+    DatabaseService db, ExpService exp, ActivityService activities,
+    EscalationCapService escalationCaps, LevelMeaningService meanings, ExpAwarder awarder)
+{
+    public async Task<List<ExpCalibrationIteration>> GetHistoryAsync(string username, string gameId)
+    {
+        try
+        {
+            var conn = await db.GetConnectionAsync();
+            return (await conn.Table<ExpCalibrationIteration>()
+                .Where(item => item.Username == username && item.GameId == gameId)
+                .ToListAsync()).OrderByDescending(item => item.Id).ToList();
+        }
+        catch (SQLiteException ex) when (db.IsReadOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+             ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("This secondary device needs a fresh sync before calibration history can be shown.", ex);
+        }
+    }
+
+    public async Task<string> BuildPromptAsync(Game game)
+    {
+        var tiers = await meanings.GetTiersAsync(game.Username, game.GameId);
+        if (tiers.Count != 10)
+            throw new InvalidOperationException("Complete all ten level meaning tiers before calibrating EXP.");
+        var reflections = await meanings.GetReflectionsAsync(game.Username, game.GameId);
+        var points = await meanings.GetGamePointsAsync(game, includeAllVisibilities: true);
+        var activityRows = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
+            .Where(item => item.Game == game.GameId).OrderBy(item => item.Id).ToList();
+        var conn = await db.GetConnectionAsync();
+        var logs = await conn.Table<ExpLog>()
+            .Where(item => item.Username == game.Username && item.Game == game.GameId).ToListAsync();
+        var periods = await ReadCapPeriodsAsync(conn, game.Username, game.GameId, db.IsReadOnly);
+        int total = await exp.GetTotalExpAsync(game.Username, game.GameId);
+        int level = ExpEngine.GetProgress(total).level;
+        var sb = new StringBuilder();
+        sb.AppendLine("Assess whether my game level matches my real-world behaviour. Be honest, not flattering. Recommend activity EXP settings that make the level meaning ladder reflect what I actually do. Do not invent activities.");
+        sb.AppendLine($"Game: {game.DisplayName} (key {game.GameId}); current Lv {level}; total EXP {total}.");
+        sb.AppendLine("Full level meaning ladder:");
+        foreach (var tier in tiers)
+            sb.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | In real life: {tier.InRealLife} | How it feels: {tier.HowItFeels} | Example: {tier.Example} | Next difference: {tier.NextDifference}");
+        sb.AppendLine("Reflections that did not feel true:");
+        foreach (var reflection in reflections.Where(item => item.DoesNotFeelTrue))
+            sb.AppendLine($"- Lv {reflection.StartLevel} ({reflection.CreatedAt:d}): {reflection.Text}");
+        sb.AppendLine("Context Game data points:");
+        foreach (var point in points)
+            sb.AppendLine($"- Priority {point.Priority}: {point.Text}");
+        sb.AppendLine("Activities and current EXP settings:");
+        sb.AppendLine("Award rules: a first zero-count completion expands base EXP tenfold; streak milestone bonuses are +5/+10/+20/+30/+50/+75/+100/+200/+300/+500/+1000 EXP at 3/5/7/10/14/21/30/60/90/180/365 days respectively. Negative and penalty log rows are retained during replay.");
+        foreach (var activity in activityRows)
+            sb.AppendLine($"- ID {activity.Id} | {activity.Name} | category {activity.Category} | {(activity.IsActive ? "Active" : "Inactive")} | {activity.RewardType} | flat {activity.ExpGain} | meaningful until Lv {activity.MeaningfulUntilLevel} | percent {activity.PercentOfLevel.ToString(CultureInfo.InvariantCulture)} | cutoff Lv {activity.PercentCutoffLevel} | multiplier {activity.Multiplier} | zero-count {activity.IsZeroCount} | streak tracked {activity.IsStreakTracked} | current display streak {activity.DisplayDayStreak} | auto-award {activity.AutoAwardFrequency} {activity.AutoAwardDays} | display {activity.DisplayDaysOfWeek} day {activity.DisplayDayOfMonth}");
+        sb.AppendLine("EXP history by activity (awards, total, first/last, share of current total, last 30 days):");
+        foreach (var activity in activityRows)
+        {
+            var own = logs.Where(item => item.ActivityId == activity.Id).OrderBy(item => item.LoggedAt).ToList();
+            int sum = own.Sum(item => item.DeltaExp);
+            double share = total == 0 ? 0 : 100.0 * sum / total;
+            int recentDays = own.Where(item => item.LoggedAt >= DateTime.UtcNow.AddDays(-30))
+                .Select(item => item.LoggedAt.ToLocalTime().Date).Distinct().Count();
+            sb.AppendLine($"- ID {activity.Id} | {activity.Name} | {own.Count} awards/log rows | {sum} EXP | {(own.Count == 0 ? "none" : own[0].LoggedAt.ToLocalTime().ToString("d"))} to {(own.Count == 0 ? "none" : own[^1].LoggedAt.ToLocalTime().ToString("d"))} | {share:F1}% | active on {recentDays} of last 30 days");
+        }
+        sb.AppendLine("EXP totals per local month:");
+        foreach (var group in logs.GroupBy(item => item.LoggedAt.ToLocalTime().ToString("yyyy-MM", CultureInfo.InvariantCulture)).OrderBy(item => item.Key))
+            sb.AppendLine($"- {group.Key}: {group.Sum(item => item.DeltaExp)} EXP");
+        sb.AppendLine("Level caps and recorded blocking periods:");
+        foreach (var activity in activityRows.Where(item => item.HasLevelCap))
+            sb.AppendLine($"- Activity cap Lv {activity.LevelCapAt}: {activity.Name}, streak {activity.DisplayDayStreak}/{activity.LevelCapStreakRequired}");
+        foreach (var cap in await escalationCaps.GetProgressAsync(game.Username, game.GameId, level, game.UseEscalationCaps))
+            sb.AppendLine($"- Escalation Lv {cap.Cap.Level}: {cap.RequirementText}; {cap.ProgressText}; {cap.Evaluation.State}");
+        foreach (var period in periods.OrderBy(item => item.CappedSinceUtc))
+            sb.AppendLine($"- {(period.IsEscalation ? "Escalation" : "Activity")} cap #{period.CapId} Lv {period.Level}: {period.CappedSinceUtc:u} to {(period.EndedAtUtc?.ToString("u") ?? "now")}{(period.IsEstimated ? " (estimated start)" : "")}");
+        sb.AppendLine("Judge which ladder tier my behaviour matches, whether my current level is too high, too low or accurate, and why. Identify activities that give too much or too little EXP. Recommend new settings per activity with a reason and a target level. Use only the IDs listed above. For each recommendation choose Fixed or PercentOfLevel, a flat EXP value, a percent number, a cutoff level, and a multiplier. Negative activities may keep negative flat EXP. The proposed settings apply to future awards; historical rows without enough inputs are kept unchanged during recalibration.");
+        sb.AppendLine($"First line: GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
+        sb.AppendLine("Second line: ASSESS|matching tier start level|Too high or Too low or Accurate|one-line why");
+        sb.AppendLine("Then: EXP|activity ID|Fixed or PercentOfLevel|flat EXP integer|percent decimal|cutoff level 1-100|multiplier integer 1-999|target level 1-100|one-line reason");
+        sb.AppendLine("No Markdown, no embedded pipes or line breaks inside fields.");
+        return sb.ToString();
+    }
+
+    public async Task<ExpCalibrationPreview> PreviewAsync(Game game,
+        IReadOnlyList<ExpCalibrationChange> changes, string assessment)
+    {
+        var tiers = await meanings.GetTiersAsync(game.Username, game.GameId);
+        var tierTitles = tiers.ToDictionary(item => item.StartLevel, item => item.Title);
+        var preview = await awarder.PreviewCalibrationAsync(
+            game.Username, game.GameId, changes, assessment, tierTitles);
+        var allActivities = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
+            .Where(item => item.Game == game.GameId).ToList();
+        if (allActivities.Any(item => item.HasLevelCap) ||
+            (await escalationCaps.GetCapsAsync(game.Username, game.GameId)).Count > 0)
+            preview.Warnings.Add("Historical cap configurations were not logged. Recorded blocking periods constrain recalculated awards; capped rows stay unchanged. Earlier cap rules cannot be reconstructed.");
+        if (changes.Any(change => allActivities.Any(item => item.Id == change.ActivityId &&
+            item.Multiplier != change.Multiplier)))
+            preview.Warnings.Add("Past multiplier groupings were not logged. The new multiplier applies to future awards only.");
+        foreach (var activity in allActivities.Where(item => item.HasLevelCap && item.IsActive &&
+            item.DisplayDayStreak < item.LevelCapStreakRequired))
+        {
+            int ceiling = ExpEngine.CumulativeExpForLevel(Math.Min(100, activity.LevelCapAt + 1)) - 1;
+            if (preview.AfterTotalExp > Math.Max(preview.BeforeTotalExp, ceiling))
+            {
+                preview.CanApply = false;
+                preview.Warnings.Add($"Replay would pass the active Lv {activity.LevelCapAt} cap on {activity.Name}. Adjust the changes first.");
+            }
+        }
+        if (game.UseEscalationCaps)
+        {
+            var progress = await escalationCaps.GetProgressAsync(game.Username, game.GameId,
+                preview.AfterLevel, enabled: true);
+            foreach (var cap in progress.Where(item => item.Evaluation.IsBlocking))
+            {
+                int ceiling = ExpEngine.CumulativeExpForLevel(Math.Min(100, cap.Cap.Level + 1)) - 1;
+                if (preview.AfterTotalExp > Math.Max(preview.BeforeTotalExp, ceiling))
+                {
+                    preview.CanApply = false;
+                    preview.Warnings.Add($"Replay would pass the active Lv {cap.Cap.Level} escalation cap. Adjust the changes first.");
+                }
+            }
+        }
+        return preview;
+    }
+
+    private static async Task<List<LevelCapPeriod>> ReadCapPeriodsAsync(
+        ISQLiteAsyncConnection connection, string username, string gameId, bool readOnly)
+    {
+        try
+        {
+            return await connection.Table<LevelCapPeriod>()
+                .Where(item => item.Username == username && item.GameId == gameId).ToListAsync();
+        }
+        catch (SQLiteException ex) when (readOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+             ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("This secondary device needs a fresh sync before cap periods can be exported.", ex);
+        }
+    }
+}

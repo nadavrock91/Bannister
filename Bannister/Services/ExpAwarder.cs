@@ -62,8 +62,7 @@ public sealed partial class ExpAwarder(
     NewHabitService newHabits,
     DragonService dragons,
     AttemptService attempts,
-    EscalationCapService escalationCaps,
-    LevelMeaningService meanings)
+    EscalationCapService escalationCaps)
 {
     private sealed class BatchContext(BatchContext? parent)
     {

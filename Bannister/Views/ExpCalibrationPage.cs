@@ -11,6 +11,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private readonly LevelMeaningService _meanings;
     private readonly DatabaseService _db;
     private readonly ExpAwarder _awarder;
+    private readonly ExpCalibrationService _calibration;
     private readonly ExpService _exp;
     private readonly Label _status;
     private readonly VerticalStackLayout _historyHost = new() { Spacing = 7 };
@@ -20,9 +21,10 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private bool _loading;
 
     public ExpCalibrationPage(Game game, LevelMeaningService meanings, DatabaseService db,
-        ExpAwarder awarder, ExpService exp)
+        ExpAwarder awarder, ExpService exp, ExpCalibrationService calibration)
     {
         _game = game; _meanings = meanings; _db = db; _awarder = awarder; _exp = exp;
+        _calibration = calibration;
         Title = $"Calibrate EXP · {game.DisplayName}";
         _status = Text("Loading…", ThemeKey.PageText2, 13);
         var heading = Text("EXP calibration", ThemeKey.PageText1, 24);
@@ -51,7 +53,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         try
         {
             var tiers = await _meanings.GetTiersAsync(_game.Username, _game.GameId);
-            _history = await _awarder.GetCalibrationHistoryAsync(_game.Username, _game.GameId);
+            _history = await _calibration.GetHistoryAsync(_game.Username, _game.GameId);
             bool hasLadder = tiers.Count == 10;
             _paste.IsEnabled = hasLadder && !_db.IsReadOnly;
             _status.Text = hasLadder
@@ -77,7 +79,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 await Navigation.PushAsync(new LevelMeaningPage(_game, _meanings, _exp, _db, true));
                 return;
             }
-            var prompt = await _awarder.BuildCalibrationPromptAsync(_game);
+            var prompt = await _calibration.BuildPromptAsync(_game);
             if (await ClipboardFeedback.CopyAsync(this, prompt, "Calibration prompt copied to clipboard."))
                 _status.Text = "Prompt copied. Paste it into your LLM, then click Paste recommendations.";
         }
@@ -112,7 +114,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 ApplyButtonText = "Preview selected",
                 ApplyAsync = async selected =>
                 {
-                    var preview = await _awarder.PreviewCalibrationAsync(_game, selected, assessment);
+                    var preview = await _calibration.PreviewAsync(_game, selected, assessment);
                     if (!await ShowPreviewAsync(preview)) return;
                     var iteration = await _awarder.ApplyCalibrationAsync(preview);
                     MarkImmediateRefresh(iteration.AfterLevel);
