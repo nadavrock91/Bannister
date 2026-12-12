@@ -10,11 +10,22 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
     {
         public bool NeedsSetup => Game.UseEscalationCaps &&
             (Cap == null || Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp);
-        public string Status => !Game.UseEscalationCaps ? "Off" : Cap == null ||
-            Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp ? "Not set up" :
-            Cap.Evaluation.IsBlocking ? "Blocking now · " + Cap.RequirementText + " · " + Cap.ProgressText :
-            Cap.Cap.LiftedAt.HasValue ? "Lifted" :
-            $"Set up · {Cap.Cap.RequirementType} · {Cap.ProgressText}";
+        public string Status
+        {
+            get
+            {
+                if (Cap == null) return Game.UseEscalationCaps ? "Not set up" : "Off";
+                if (!Game.UseEscalationCaps)
+                    return Cap.RenewalText.Length > 0 ? $"Off · {Cap.RenewalText}" : "Off";
+                if (Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp) return "Not set up";
+                if (Cap.Evaluation.IsBlocking)
+                    return $"Blocking now · {Cap.RequirementText} · {Cap.ProgressText}";
+                if (Cap.Cap.LiftedAt.HasValue) return "Lifted";
+                if (Cap.IsStale) return Cap.RenewalText;
+                string status = $"Set up · {Cap.Cap.RequirementType} · {Cap.ProgressText}";
+                return Cap.RenewalText.Length > 0 ? $"{status} · {Cap.RenewalText}" : status;
+            }
+        }
     }
 
     private readonly AuthService _auth;

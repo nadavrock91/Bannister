@@ -46,6 +46,10 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly Switch _blockingOnly = new();
     private readonly Switch _escalationEnabled = new();
     private readonly Grid _escalationToggleRow = new() { IsVisible = false };
+    private readonly VerticalStackLayout _renewalOverrideRow = new() { Spacing = 4, IsVisible = false };
+    private readonly Entry _renewalOverrideEntry = new() { Keyboard = Keyboard.Numeric };
+    private readonly Label _renewalOverrideStatus;
+    private readonly VerticalStackLayout _retirementHistory = new() { Spacing = 6 };
     private readonly VerticalStackLayout _gridHost = new() { Spacing = 8 };
     private DataGridView? _grid;
     private readonly VerticalStackLayout _noCapsContent = new() { Spacing = 4, IsVisible = false };
@@ -103,6 +107,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         Title = "Level Caps";
 
         _summary = PageText("Loading level caps...", 13, ThemeKey.PageText2);
+        _renewalOverrideStatus = PageText("", 12, ThemeKey.PageText2);
         _readOnlyNotice = PageText(
             "View only on this secondary device. Make changes on the primary device and sync again.",
             13,
@@ -219,6 +224,19 @@ public sealed class LevelCapsPage : ModeThemedPage
         HideNativeSwitchLabels(_escalationEnabled);
         _escalationToggleRow.Add(_escalationEnabled, 1, 0);
         content.Children.Add(_escalationToggleRow);
+        _renewalOverrideRow.Children.Add(PageText(
+            "Renew untouched caps after this many days (empty uses the global setting)",
+            12, ThemeKey.PageText2));
+        _renewalOverrideEntry.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        _renewalOverrideEntry.Placeholder = "Use global setting";
+        _renewalOverrideRow.Children.Add(_renewalOverrideEntry);
+        var saveRenewalOverride = ActionButton("Save renewal days", ThemeKey.SecondaryButtonBackground);
+        saveRenewalOverride.IsEnabled = !_db.IsReadOnly;
+        saveRenewalOverride.Clicked += async (_, _) => await SaveRenewalOverrideAsync();
+        _renewalOverrideRow.Children.Add(saveRenewalOverride);
+        _renewalOverrideRow.Children.Add(_renewalOverrideStatus);
+        content.Children.Add(_renewalOverrideRow);
         content.Children.Add(_summary);
 
         var gridScroll = new ScrollView
@@ -227,6 +245,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             Content = _gridHost
         };
         content.Children.Add(gridScroll);
+        content.Children.Add(_retirementHistory);
 
         var actions = new FlexLayout
         {
@@ -298,6 +317,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             : _games.FindIndex(game => string.Equals(game.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase)) + 1;
         _gameFilter.SelectedIndex = Math.Max(0, selectedIndex);
         UpdateEscalationToggle();
+        await LoadRenewalOverrideAsync();
         _isLoading = false;
         int rebuildVersion = ++_rebuildVersion;
         await RebuildGridAsync(rebuildVersion);
@@ -311,6 +331,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         int rebuildVersion = ++_rebuildVersion;
         _ = RebuildGridAsync(rebuildVersion);
         UpdateEscalationToggle();
+        _ = LoadRenewalOverrideAsync();
     }
 
     private void UpdateEscalationToggle()
@@ -318,11 +339,45 @@ public sealed class LevelCapsPage : ModeThemedPage
         string? gameId = SelectedGameId();
         var game = _games.FirstOrDefault(item => item.GameId == gameId);
         _escalationToggleRow.IsVisible = game != null;
+        _renewalOverrideRow.IsVisible = game != null;
         if (game != null)
         {
             _escalationEnabled.IsEnabled = !_db.IsReadOnly;
             _escalationEnabled.IsToggled = game.UseEscalationCaps;
         }
+    }
+
+    private async Task LoadRenewalOverrideAsync()
+    {
+        string? gameId = SelectedGameId();
+        if (gameId == null) return;
+        string? value = await ResolveSettings().GetAsync(_auth.CurrentUsername,
+            AppSettingsService.EscalationRenewalDaysGameKey(gameId));
+        if (gameId != SelectedGameId()) return;
+        _renewalOverrideEntry.Text = value ?? "";
+        _renewalOverrideEntry.IsEnabled = !_db.IsReadOnly;
+        _renewalOverrideStatus.Text = value is { Length: > 0 }
+            ? $"This game renews after {value} days." : "Using the global renewal setting.";
+    }
+
+    private async Task SaveRenewalOverrideAsync()
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
+        string? gameId = SelectedGameId();
+        if (gameId == null) return;
+        string value = (_renewalOverrideEntry.Text ?? "").ReplaceLineEndings("\n").Trim();
+        if (value.Length > 0 &&
+            (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int days) ||
+             days is < 1 or > 3650))
+        {
+            _renewalOverrideStatus.Text = "Enter 1 to 3650 days, or leave empty.";
+            return;
+        }
+        await ResolveSettings().SetAsync(_auth.CurrentUsername,
+            AppSettingsService.EscalationRenewalDaysGameKey(gameId), value);
+        _renewalOverrideStatus.Text = value.Length == 0
+            ? "Using the global renewal setting." : $"This game renews after {value} days.";
+        RebuildGrid();
     }
 
     private async void OnEscalationEnabledToggled(object? sender, ToggledEventArgs e)
@@ -405,6 +460,9 @@ public sealed class LevelCapsPage : ModeThemedPage
         if (rebuildVersion != _rebuildVersion)
             return;
 
+        await BuildRetirementHistoryAsync(relevantGames);
+        if (rebuildVersion != _rebuildVersion)
+            return;
         _visibleRows = visibleRows;
         _gamesWithCaps = gamesWithCaps;
 
@@ -416,7 +474,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         var headers = new List<string>
         {
             "Game", "Cap level", "Requirement type", "Requirement",
-            "Progress", "Status", "Days capped", "Tier guarded", "Marker"
+            "Progress", "Status", "Renews in", "Days capped", "Tier guarded", "Marker"
         };
         var rows = _visibleRows.Select(row => new List<string>
         {
@@ -426,6 +484,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             row.Requirement,
             row.Progress,
             StatusText(row),
+            row.Escalation?.RenewalText ?? "",
             row.Timing?.DurationText ?? "",
             row.Guards,
             row.IsEscalation ? "Escalation" : "Legacy"
@@ -447,6 +506,8 @@ public sealed class LevelCapsPage : ModeThemedPage
             .WithSortableTextColumn("Requirement", index => _visibleRows[index].Requirement)
             .WithSortableTextColumn("Progress", index => _visibleRows[index].Progress)
             .WithSortableTextColumn("Status", index => StatusText(_visibleRows[index]))
+            .WithSortableNumberColumn("Renews in", index => _visibleRows[index].Escalation is { } cap
+                ? (cap.IsStale ? 0 : cap.RenewalDaysRemaining ?? -1) : -1)
             .WithSortableNumberColumn("Days capped", index => _visibleRows[index].Timing?.DaysCapped ?? -1)
             .WithSortableTextColumn("Tier guarded", index => _visibleRows[index].Guards)
             .WithSortableTextColumn("Marker", index => _visibleRows[index].IsEscalation ? "Escalation" : "Legacy")
@@ -455,7 +516,8 @@ public sealed class LevelCapsPage : ModeThemedPage
             .WithFillColumn("Requirement")
             .WithRowBackgroundColor(index => _visibleRows[index].Evaluation.IsBlocking
                 ? AppColors.Get(ThemeKey.ErrorBackground)
-                : null)
+                : _visibleRows[index].Escalation?.IsStale == true
+                    ? AppColors.Get(ThemeKey.WarningBackground) : null)
             .OnCellTapped((_, args) =>
             {
                 if (args.OriginalRowIndex >= 0 && args.OriginalRowIndex < _visibleRows.Count)
@@ -496,6 +558,7 @@ public sealed class LevelCapsPage : ModeThemedPage
     private static string StatusText(CapRow row) =>
         row.IsEscalation && row.Escalation!.Cap.RequirementType == LevelCapRequirementType.NotSetUp
             ? "Not set up"
+            : row.Escalation?.IsStale == true ? "Stale: waiting for your decision"
             : row.Evaluation.State switch
     {
         LevelCapState.Blocking => "Blocking now",
@@ -503,6 +566,31 @@ public sealed class LevelCapsPage : ModeThemedPage
         LevelCapState.Satisfied => row.IsEscalation ? "Lifted" : "Satisfied",
         _ => "Inactive"
     };
+
+    private async Task BuildRetirementHistoryAsync(IEnumerable<Game> games)
+    {
+        var records = new List<(Game Game, EscalationCapRetirement Retirement)>();
+        foreach (var game in games)
+            records.AddRange((await _escalationCaps.GetRetirementsAsync(_auth.CurrentUsername, game.GameId))
+                .Select(retirement => (game, retirement)));
+        _retirementHistory.Children.Clear();
+        _retirementHistory.IsVisible = records.Count > 0;
+        if (records.Count == 0) return;
+        _retirementHistory.Children.Add(PageText("Expired escalation requirements", 18,
+            ThemeKey.PageText1, FontAttributes.Bold));
+        foreach (var item in records.OrderByDescending(item => item.Retirement.ExpiredAtUtc))
+        {
+            var old = item.Retirement;
+            var card = (new Frame { Padding = 10, CornerRadius = 8, HasShadow = false })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+                .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
+            card.Content = CardText(
+                $"{item.Game.DisplayName} · Lv {old.Level}: {old.RequirementText} · {old.ProgressText}\n" +
+                $"Expired after {old.ExpiredAfterDays} days on {old.ExpiredAtUtc.ToLocalTime():d}",
+                12, ThemeKey.CardText1);
+            _retirementHistory.Children.Add(card);
+        }
+    }
 
     private string? SelectedGameId()
     {

@@ -230,7 +230,7 @@ public static class EscalationCapSetupPopup
     public static bool SuppressedToday(string username, string gameId) =>
         Preferences.Default.Get(SuppressionKey(username, gameId), "") == DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-    private static void SuppressToday(string username, string gameId) =>
+    public static void SuppressToday(string username, string gameId) =>
         Preferences.Default.Set(SuppressionKey(username, gameId), DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
 
     private static string SuppressionKey(string username, string gameId) =>

@@ -159,10 +159,14 @@ public partial class ActivityGamePage
 
             var notSetUp = escalationCaps.FirstOrDefault(cap =>
                 cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp && !cap.Cap.LiftedAt.HasValue);
+            var staleCap = escalationCaps.FirstOrDefault(cap => cap.IsStale);
             if (_setupEscalationButton != null)
             {
-                _setupEscalationButton.IsVisible = _game.UseEscalationCaps && notSetUp != null && !_db.IsReadOnly;
-                if (notSetUp != null)
+                _setupEscalationButton.IsVisible = _game.UseEscalationCaps &&
+                    (notSetUp != null || staleCap != null) && !_db.IsReadOnly;
+                if (staleCap != null)
+                    _setupEscalationButton.Text = $"Review stale Lv {staleCap.Cap.Level} unlock";
+                else if (notSetUp != null)
                     _setupEscalationButton.Text = $"Set up Lv {notSetUp.Cap.Level} unlock";
             }
 
@@ -304,7 +308,8 @@ public partial class ActivityGamePage
                     HasShadow = false,
                     BorderColor = Colors.Transparent
                 }).ThemeColor(VisualElement.BackgroundColorProperty,
-                    cap.Evaluation.IsBlocking ? ThemeKey.ErrorBackground : ThemeKey.SuccessBackground);
+                    cap.Evaluation.IsBlocking ? ThemeKey.ErrorBackground :
+                    cap.IsStale ? ThemeKey.WarningBackground : ThemeKey.SuccessBackground);
                 var capStack = new VerticalStackLayout { Spacing = 2 };
                 capStack.Children.Add((new Label
                 {
@@ -317,7 +322,9 @@ public partial class ActivityGamePage
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
                 capStack.Children.Add((new Label
                 {
-                    Text = $"{cap.RequirementText} — {cap.ProgressText} — {EscalationStatusText(cap.Evaluation, cap.Cap.Level)}",
+                    Text = $"{cap.RequirementText} — {cap.ProgressText} — " +
+                        (cap.IsStale ? cap.RenewalText : EscalationStatusText(cap.Evaluation, cap.Cap.Level)) +
+                        (cap.IsStale || cap.RenewalText.Length == 0 ? "" : $" — {cap.RenewalText}"),
                     FontSize = 10,
                     LineBreakMode = LineBreakMode.WordWrap
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
@@ -358,6 +365,17 @@ public partial class ActivityGamePage
             int currentLevel = (await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId)).level;
             if (currentLevel >= 100) return;
             var caps = await _escalationCaps.GetCapsAsync(_auth.CurrentUsername, _game.GameId);
+            var stale = (await _escalationCaps.GetProgressAsync(
+                _auth.CurrentUsername, _game.GameId, currentLevel, _game.UseEscalationCaps))
+                .FirstOrDefault(progress => progress.IsStale);
+            if (stale != null &&
+                (!automaticPrompt || !EscalationCapSetupPopup.SuppressedToday(_auth.CurrentUsername, _game.GameId)))
+            {
+                await EscalationCapRenewalPopup.ShowAsync(this, _escalationCaps, _activities, stale);
+                await RefreshLevelCapsPanelAsync();
+                await RefreshActivitiesAsync();
+                return;
+            }
             int nextLevel = EscalationCapService.NextMilestone(currentLevel);
             int afterLifted = caps.Where(cap => cap.LiftedAt.HasValue)
                 .Select(cap => cap.Level + 10)

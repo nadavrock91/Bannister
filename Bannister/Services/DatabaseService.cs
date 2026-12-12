@@ -475,6 +475,14 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<Game>();
             await _db!.CreateTableAsync<Activity>();
             await _db!.CreateTableAsync<EscalationLevelCap>();
+            await _db!.CreateTableAsync<EscalationCapRetirement>();
+            await _db!.ExecuteAsync(
+                "UPDATE escalation_level_caps SET RenewalPeriodDays = 0 WHERE RenewalPeriodDays IS NULL");
+            // One-time installation baseline: old set-up caps never inherit their old creation date.
+            await _db!.ExecuteAsync(
+                "UPDATE escalation_level_caps SET RenewalStartedAtUtc = ? " +
+                "WHERE RenewalStartedAtUtc IS NULL AND RequirementType <> 0 AND LiftedAt IS NULL",
+                DateTime.UtcNow);
             await _db!.CreateTableAsync<LevelMeaning>();
             await _db!.CreateTableAsync<LevelMeaningReflection>();
             await _db!.ExecuteAsync(

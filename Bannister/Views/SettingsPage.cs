@@ -33,6 +33,8 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
     private Switch _diceModeSwitch;
     private Label _diceModeStatus;
     private Switch _newGameEscalationCapsSwitch = null!;
+    private Entry _renewalDaysEntry = null!;
+    private Label _renewalDaysStatus = null!;
     private bool _loadingSettings;
     private Picker _dailyResetPicker = null!;
     private TimePicker _sleepTimePicker = null!;
@@ -111,6 +113,11 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
             _auth.CurrentUsername, AppSettingsService.EscalationCapsNewGamesKey);
         _newGameEscalationCapsSwitch.IsToggled = escalationCaps != "0";
         _newGameEscalationCapsSwitch.IsEnabled = !_db.IsReadOnly;
+        string? renewalDays = await _appSettings.GetAsync(
+            _auth.CurrentUsername, AppSettingsService.EscalationRenewalDaysKey);
+        _renewalDaysEntry.Text = int.TryParse(renewalDays, out int configuredDays) &&
+            configuredDays is >= 1 and <= 3650 ? configuredDays.ToString() : "90";
+        _renewalDaysEntry.IsEnabled = !_db.IsReadOnly;
         _loadingSettings = false;
         if (_dailyResetPicker != null)
         {
@@ -290,6 +297,43 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         escalationCapsRow.Add(_newGameEscalationCapsSwitch, 1, 0);
         homeStack.Children.Add(escalationCapsRow);
+        var renewalRow = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition { Width = 90 }
+            },
+            ColumnSpacing = 12
+        };
+        var renewalText = new VerticalStackLayout { Spacing = 4 };
+        renewalText.Children.Add((new Label
+        {
+            Text = "Days before an untouched cap asks to be renewed",
+            FontSize = 15,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        renewalText.Children.Add((new Label
+        {
+            Text = "Default 90 days. Reached or lifted caps do not expire.",
+            FontSize = 12
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        renewalRow.Add(renewalText, 0, 0);
+        _renewalDaysEntry = (new Entry { Text = "90", Keyboard = Keyboard.Numeric })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        _renewalDaysEntry.Completed += async (_, _) => await SaveRenewalDaysAsync();
+        renewalRow.Add(_renewalDaysEntry, 1, 0);
+        homeStack.Children.Add(renewalRow);
+        var saveRenewalDays = (new Button { Text = "Save renewal days", HeightRequest = 40 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        saveRenewalDays.IsEnabled = !_db.IsReadOnly;
+        saveRenewalDays.Clicked += async (_, _) => await SaveRenewalDaysAsync();
+        homeStack.Children.Add(saveRenewalDays);
+        _renewalDaysStatus = (new Label { Text = "", FontSize = 12 })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        homeStack.Children.Add(_renewalDaysStatus);
         var manageEscalationGames = (new Button
         {
             Text = "Escalation caps by game",
@@ -1085,4 +1129,18 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
     }
 
     private string GetWebsiteBuilderInterruptEnabledKey() => $"website_builder_interrupt_enabled_{_auth.CurrentUsername}";
+
+    private async Task SaveRenewalDaysAsync()
+    {
+        if (_loadingSettings || _db.IsReadOnly) return;
+        string value = (_renewalDaysEntry.Text ?? "").ReplaceLineEndings("\n").Trim();
+        if (!int.TryParse(value, out int days) || days is < 1 or > 3650)
+        {
+            _renewalDaysStatus.Text = "Enter 1 to 3650 days.";
+            return;
+        }
+        await _appSettings.SetAsync(_auth.CurrentUsername,
+            AppSettingsService.EscalationRenewalDaysKey, days.ToString());
+        _renewalDaysStatus.Text = $"Untouched caps renew after {days} days.";
+    }
 }

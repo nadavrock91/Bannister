@@ -51,4 +51,30 @@ public sealed class EscalationLevelCap
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LiftedAt { get; set; }
     public int UnlockActivityId { get; set; }
+    public DateTime? RenewalStartedAtUtc { get; set; }
+    // Zero uses the current per-game or global setting.
+    public int RenewalPeriodDays { get; set; }
+    // A fulfilled requirement is no longer eligible for renewal, including streaks.
+    public DateTime? RenewalStoppedAtUtc { get; set; }
+}
+
+[Table("escalation_cap_retirements")]
+public sealed class EscalationCapRetirement
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public string GameId { get; set; } = "";
+    public int CapId { get; set; }
+    public int Level { get; set; }
+    public LevelCapRequirementType RequirementType { get; set; }
+    public string Condition { get; set; } = "";
+    public int TargetActivityId { get; set; }
+    public int RequiredAmount { get; set; }
+    public int BaselineAmount { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime RenewalStartedAtUtc { get; set; }
+    public DateTime ExpiredAtUtc { get; set; }
+    public int ExpiredAfterDays { get; set; }
+    public string RequirementText { get; set; } = "";
+    public string ProgressText { get; set; } = "";
 }
