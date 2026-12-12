@@ -89,6 +89,9 @@ public sealed partial class ExpAwarder
                     activity.PercentOfLevel = change.PercentOfLevel;
                     activity.PercentCutoffLevel = change.PercentCutoffLevel;
                     activity.Multiplier = change.Multiplier;
+                    var stopError = change.ResolveStopLevel(activity.StopsContributingAtLevel, out int? newStop);
+                    if (stopError != null) throw new InvalidOperationException(stopError);
+                    activity.StopsContributingAtLevel = newStop;
                     connection.Update(activity);
                 }
                 foreach (var row in preview.ReplayedLogs)
@@ -207,9 +210,8 @@ public sealed partial class ExpAwarder
         {
             if (!byId.ContainsKey(change.ActivityId))
                 throw new InvalidOperationException($"Activity {change.ActivityId} is no longer in this game.");
-            var stop = byId[change.ActivityId].StopsContributingAtLevel;
-            string? error = ValidateExpSettings(change.RewardType, change.ExpGain,
-                change.PercentOfLevel, change.PercentCutoffLevel, change.Multiplier, stop);
+            string? error = ValidateCalibrationSettings(change,
+                byId[change.ActivityId].StopsContributingAtLevel);
             if (error == null && change.TargetLevel is < 1 or > 100)
                 error = $"Target level {change.TargetLevel} must be 1–100.";
             if (error == null && string.IsNullOrWhiteSpace(change.Reason))
@@ -228,17 +230,27 @@ public sealed partial class ExpAwarder
             int nextDelta = original.DeltaExp;
             if (selected.TryGetValue(original.ActivityId, out var proposal))
             {
-                string? reason = ReplayLimit(original, byId[original.ActivityId], proposal);
-                if (reason == null)
+                var newActivity = new Activity
                 {
-                    var newActivity = new Activity
-                    {
-                        RewardType = proposal.RewardType, ExpGain = proposal.ExpGain,
-                        StopsContributingAtLevel = byId[original.ActivityId].StopsContributingAtLevel,
-                        PercentOfLevel = proposal.PercentOfLevel,
-                        PercentCutoffLevel = proposal.PercentCutoffLevel
-                    };
-                    int replayLevel = ExpEngine.GetProgress((int)Math.Clamp(running, int.MinValue, int.MaxValue)).level;
+                    RewardType = proposal.RewardType, ExpGain = proposal.ExpGain,
+                    StopsContributingAtLevel = ResolveProposedStop(proposal, byId[original.ActivityId].StopsContributingAtLevel),
+                    PercentOfLevel = proposal.PercentOfLevel,
+                    PercentCutoffLevel = proposal.PercentCutoffLevel
+                };
+                int replayLevel = ExpEngine.GetProgress((int)Math.Clamp(running, int.MinValue, int.MaxValue)).level;
+                bool knownBonus = original.ActivityName.EndsWith("(Streak Bonus)", StringComparison.Ordinal) ||
+                    original.ActivityName.EndsWith("(Auto Award Streak Bonus)", StringComparison.Ordinal) ||
+                    original.ActivityName.EndsWith("(Catch-Up Streak Bonus)", StringComparison.Ordinal);
+                string? reason = knownBonus ? null : ReplayLimit(original, byId[original.ActivityId], proposal);
+                if (knownBonus)
+                {
+                    // The milestone amount is stored in the log; its historical streak length is not.
+                    // Keep that amount when the proposed base is positive, and remove it when no
+                    // bonus could be awarded (including a newly reached stop level).
+                    nextDelta = GetBaseExp(newActivity, replayLevel) > 0 ? original.DeltaExp : 0;
+                }
+                else if (reason == null)
+                {
                     nextDelta = GetBaseExp(newActivity, replayLevel);
                     if (nextDelta > 0)
                     {
@@ -294,12 +306,20 @@ public sealed partial class ExpAwarder
         };
     }
 
+
+    private static int? ResolveProposedStop(ExpCalibrationChange change, int? existing)
+    {
+        string? error = change.ResolveStopLevel(existing, out int? stop);
+        if (error != null) throw new InvalidOperationException(error);
+        return stop;
+    }
+
     private static string? ReplayLimit(ExpLog log, ActivityExpSetting activity,
         ExpCalibrationChange proposal)
     {
         if (proposal.Multiplier != activity.Multiplier)
             return "Historical multiplier groupings were not recorded; this setting changes future awards only.";
-        if (log.DeltaExp <= 0) return "Negative or zero award/penalty retained.";
+        if (log.DeltaExp < 0) return "Negative award/penalty retained.";
         if (log.LevelBefore <= 0) return "Legacy row has no reliable level before award.";
         if (!string.Equals(log.ActivityName, activity.Name, StringComparison.Ordinal))
             return "Award mode, streak bonus, cap or description is not reconstructible.";
@@ -310,6 +330,9 @@ public sealed partial class ExpAwarder
             PercentOfLevel = activity.PercentOfLevel,
             PercentCutoffLevel = activity.PercentCutoffLevel
         };
+        if (log.DeltaExp == 0 &&
+            !(activity.StopsContributingAtLevel is int oldStop && log.LevelBefore >= oldStop))
+            return "Zero award without a known stop level retained; cap or other cause is not reconstructible.";
         if (GetBaseExp(oldActivity, log.LevelBefore) != log.DeltaExp)
             return "Original multiplier, zero-count expansion or old EXP setting is unknown.";
         return null;

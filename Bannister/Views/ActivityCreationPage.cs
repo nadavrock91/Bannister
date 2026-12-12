@@ -45,8 +45,10 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
     private bool _closingModal;
     private Entry entryCategory;
     private CollectionView categorySuggestions;
-    private Entry txtMeaningful;
+    private Entry txtSuggestLevel;
     private Label lblExpPreview;
+    private Label lblPercentPreview;
+    private int _previewGameLevel = 1;
     private Picker pickerRewardType;
     private VerticalStackLayout fixedExpSection;
     private VerticalStackLayout percentExpSection;
@@ -282,12 +284,18 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                     txtName.Text = _prefillName;
                 
                 if (!string.IsNullOrEmpty(_prefillLevel) && int.TryParse(_prefillLevel, out int level))
-                    txtMeaningful.Text = _isNegative ? (-Math.Abs(level)).ToString() : Math.Abs(level).ToString();
+                {
+                    txtSuggestLevel.Text = Math.Abs(level).ToString();
+                    txtFixedExp.Text = (_isNegative ? -Math.Abs(level * 2) : Math.Abs(level * 2)).ToString();
+                }
                 
                 if (!string.IsNullOrEmpty(_prefillCategory))
                     entryCategory.Text = _prefillCategory;
                 else if (_isNegative)
+                {
                     entryCategory.Text = "Negative";
+                    if (string.IsNullOrWhiteSpace(_prefillLevel)) txtFixedExp.Text = "-40";
+                }
                 
                 if (!string.IsNullOrEmpty(_prefillImage))
                 {
@@ -352,6 +360,10 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
 
             // Load existing categories
             var existingActivities = await _activities.GetActivitiesAsync(_auth.CurrentUsername, GameId);
+            var expService = Handler?.MauiContext?.Services.GetService<ExpService>();
+            if (expService != null)
+                _previewGameLevel = (await expService.GetProgressAsync(_auth.CurrentUsername, GameId)).level;
+            UpdateExpPreview();
             _categories = existingActivities
                 .Where(a => !a.IsStreakContainer)
                 .Select(a => a.Category ?? "Misc")
@@ -542,8 +554,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             Title = "Select reward type",
             ItemsSource = new List<string>
             {
-                "Fixed EXP (based on level cutoff)",
-                "Percent of Current Level"
+                "Fixed EXP per completion",
+                "Percent of current level"
             },
             SelectedIndex = 0
         };
@@ -553,36 +565,25 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         // Fixed EXP Section (default visible)
         fixedExpSection = new VerticalStackLayout { Spacing = 8 };
 
-        // Meaningful Level
-        fixedExpSection.Children.Add((new Label
-        {
-            Text = "Meaningful until level (1-100)",
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
-
-        var meaningfulStack = new HorizontalStackLayout { Spacing = 8 };
-
-        txtMeaningful = new Entry
-        {
-            Placeholder = "20",
-            Keyboard = Keyboard.Numeric,
-            WidthRequest = 100
-        };
-        txtMeaningful.TextChanged += OnMeaningfulChanged;
-        meaningfulStack.Children.Add(txtMeaningful);
-
-        lblExpPreview = (new Label
-        {
-            Text = "→ This activity will give: +40 EXP",
-            VerticalOptions = LayoutOptions.Center
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.HighlightIndigoText, ThemeKey.PageText1);
-        meaningfulStack.Children.Add(lblExpPreview);
-
-        fixedExpSection.Children.Add(meaningfulStack);
-        fixedExpSection.Children.Add((new Label { Text = "Fixed EXP amount (optional override)", FontAttributes = FontAttributes.Bold })
+        fixedExpSection.Children.Add((new Label { Text = "Fixed EXP amount", FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
-        txtFixedExp = new Entry { Placeholder = "Uses meaningful level × 2 when empty", Keyboard = Keyboard.Numeric };
+        txtFixedExp = new Entry { Text = "40", Keyboard = Keyboard.Numeric };
+        txtFixedExp.TextChanged += (_, _) => UpdateExpPreview();
         fixedExpSection.Children.Add(txtFixedExp);
+        var suggestion = new HorizontalStackLayout { Spacing = 8 };
+        suggestion.Children.Add((new Label { Text = "Suggest amount for level", VerticalOptions = LayoutOptions.Center })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+        txtSuggestLevel = new Entry { Placeholder = "20", Keyboard = Keyboard.Numeric, WidthRequest = 80 };
+        suggestion.Children.Add(txtSuggestLevel);
+        var suggestButton = new Button { Text = "Fill amount" };
+        suggestButton.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        suggestButton.Clicked += (_, _) => SuggestFixedAmount();
+        suggestion.Children.Add(suggestButton);
+        fixedExpSection.Children.Add(suggestion);
+        lblExpPreview = (new Label { Text = "Each completion gives +40 EXP" })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+        fixedExpSection.Children.Add(lblExpPreview);
         mainStack.Children.Add(fixedExpSection);
 
         // Percent of Level Section (hidden by default)
@@ -603,6 +604,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             Keyboard = Keyboard.Numeric,
             WidthRequest = 100
         };
+        txtPercentOfLevel.TextChanged += (_, _) => UpdateExpPreview();
         percentStack.Children.Add(txtPercentOfLevel);
 
         percentStack.Children.Add((new Label
@@ -630,6 +632,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             Keyboard = Keyboard.Numeric,
             WidthRequest = 100
         };
+        txtPercentCutoff.TextChanged += (_, _) => UpdateExpPreview();
         cutoffStack.Children.Add(txtPercentCutoff);
 
         cutoffStack.Children.Add((new Label
@@ -639,6 +642,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
 
         percentExpSection.Children.Add(cutoffStack);
+        lblPercentPreview = (new Label { Text = "" }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+        percentExpSection.Children.Add(lblPercentPreview);
 
         percentExpSection.Children.Add((new Label
         {
@@ -649,10 +654,13 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
 
         mainStack.Children.Add(percentExpSection);
 
-        mainStack.Children.Add((new Label { Text = "Stops contributing at level (optional, 1–100)", FontAttributes = FontAttributes.Bold })
+        mainStack.Children.Add((new Label { Text = "Stops giving EXP at level (optional, 1–100)", FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         txtStopContributing = new Entry { Placeholder = "Empty = no limit", Keyboard = Keyboard.Numeric };
+        txtStopContributing.TextChanged += (_, _) => UpdateExpPreview();
         mainStack.Children.Add(txtStopContributing);
+        mainStack.Children.Add((new Label { Text = "From this game level on, completions still count but give 0 EXP." })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
         var recommendExp = (new Button { Text = "Recommend EXP" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
@@ -1194,31 +1202,42 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         bool isPercentType = pickerRewardType.SelectedIndex == 1;
         fixedExpSection.IsVisible = !isPercentType;
         percentExpSection.IsVisible = isPercentType;
+        UpdateExpPreview();
     }
 
-    private void OnMeaningfulChanged(object sender, TextChangedEventArgs e)
+    private void SuggestFixedAmount()
     {
-        UpdateExpPreview();
+        if (!int.TryParse((txtSuggestLevel.Text ?? "").ReplaceLineEndings("\n"), out int level) || level is < 1 or > 100)
+            return;
+        bool negative = entryCategory.Text?.Equals("Negative", StringComparison.OrdinalIgnoreCase) == true;
+        txtFixedExp.Text = (negative ? -level * 2 : level * 2).ToString();
     }
 
     private void UpdateExpPreview()
     {
-        if (int.TryParse(txtMeaningful.Text, out int meaningful))
+        if (lblExpPreview == null || lblPercentPreview == null || txtStopContributing == null) return;
+        int? stop = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int parsedStop) ? parsedStop : null;
+        if (int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp))
         {
-            bool isNegativeCategory = entryCategory.Text?.Equals("Negative", StringComparison.OrdinalIgnoreCase) == true;
-            bool isNegativeValue = meaningful < 0;
-            int absMeaningful = Math.Abs(meaningful);
-            
-            int exp = (isNegativeCategory || isNegativeValue) ? -(absMeaningful * 2) : (absMeaningful * 2);
-            string sign = exp >= 0 ? "+" : "";
-            lblExpPreview.Text = $"→ This activity will give: {sign}{exp} EXP";
-            lblExpPreview.ThemeColor(Label.TextColorProperty, exp < 0 ? ThemeKey.ErrorButtonBackground : ThemeKey.SuccessButtonBackground, ThemeKey.PageText1);
+            long amount = ExpAwarder.GetCompletionPreviewExp(new Activity
+            {
+                RewardType = "Fixed", ExpGain = fixedExp, Multiplier = 1,
+                StopsContributingAtLevel = stop
+            }, _previewGameLevel);
+            lblExpPreview.Text = $"Each completion gives {amount:+#;-#;0} EXP at Lv {_previewGameLevel}";
         }
-        else
+        else lblExpPreview.Text = "Enter a whole-number fixed EXP amount.";
+        if (double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) &&
+            int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out int cutoff) &&
+            cutoff is >= 1 and <= 100 && double.IsFinite(percent) && Math.Abs(percent) <= ExpAwarder.MaxRecommendedPercentOfLevel)
         {
-            lblExpPreview.Text = "→ This activity will give: +0 EXP";
-            lblExpPreview.ThemeColor(Label.TextColorProperty, ThemeKey.SuccessButtonBackground, ThemeKey.PageText1);
+            var activity = new Activity { RewardType = "PercentOfLevel", PercentOfLevel = percent,
+                PercentCutoffLevel = cutoff, Multiplier = 1, StopsContributingAtLevel = stop };
+            long now = ExpAwarder.GetCompletionPreviewExp(activity, _previewGameLevel);
+            long atCutoff = ExpAwarder.GetCompletionPreviewExp(activity, cutoff);
+            lblPercentPreview.Text = $"At current Lv {_previewGameLevel}: {now:+#;-#;0} EXP · at cutoff Lv {cutoff}: {atCutoff:+#;-#;0} EXP";
         }
+        else lblPercentPreview.Text = "Enter a valid percent and scaling cutoff.";
     }
 
     private async void OnPickImageClicked(object sender, EventArgs e)
@@ -1382,8 +1401,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         Notes = (_descriptionEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
         Category = (entryCategory.Text ?? "").ReplaceLineEndings("\n").Trim(),
         RewardType = pickerRewardType.SelectedIndex == 1 ? "PercentOfLevel" : "Fixed",
-        ExpGain = int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp) ? fixedExp :
-            int.TryParse((txtMeaningful.Text ?? "").ReplaceLineEndings("\n"), out int meaningful) ? meaningful * 2 : 0,
+        ExpGain = pickerRewardType.SelectedIndex == 1 ? 0 :
+            int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp) ? fixedExp : 0,
         PercentOfLevel = double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) ? percent : 0,
         PercentCutoffLevel = int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out int cutoff) ? cutoff : 100,
         StopsContributingAtLevel = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int stop) ? stop : null
@@ -1395,7 +1414,6 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         if (recommendation.RewardType == "Fixed")
         {
             txtFixedExp.Text = ((int)recommendation.Amount).ToString();
-            txtMeaningful.Text = Math.Clamp((int)Math.Ceiling(recommendation.Amount / 2), 1, 1000).ToString();
         }
         else txtPercentOfLevel.Text = recommendation.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture);
         txtStopContributing.Text = recommendation.StopLevel?.ToString() ?? "";
@@ -1417,7 +1435,6 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             bool selectedAutoCategory = category.Equals("Auto", StringComparison.OrdinalIgnoreCase);
             bool isPercentType = pickerRewardType.SelectedIndex == 1;
 
-            int meaningful = 100;
             int expGain = 0;
             double percentOfLevel = 1.0;
             int percentCutoff = 100;
@@ -1445,31 +1462,10 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             }
             else
             {
-                if (!int.TryParse((txtMeaningful.Text ?? "").ReplaceLineEndings("\n"), out meaningful))
+                if (!int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out expGain))
                 {
-                    await DisplayAlert("Validation Error", "Please enter a valid number for meaningful level", "OK");
+                    await DisplayAlert("Validation Error", "Enter a whole number for fixed EXP.", "OK");
                     return;
-                }
-                
-                int absMeaningful = Math.Abs(meaningful);
-                if (absMeaningful < 1 || absMeaningful > 1000)
-                {
-                    await DisplayAlert("Validation Error", "Meaningful level must be between 1 and 1000 (or -1 to -1000 for penalties)", "OK");
-                    return;
-                }
-                
-                bool isNegativeCategory = category.Equals("Negative", StringComparison.OrdinalIgnoreCase);
-                bool isNegativeValue = meaningful < 0;
-                
-                meaningful = absMeaningful;
-                expGain = (isNegativeCategory || isNegativeValue) ? -(meaningful * 2) : (meaningful * 2);
-                if (!string.IsNullOrWhiteSpace(txtFixedExp.Text))
-                {
-                    if (!int.TryParse(txtFixedExp.Text.ReplaceLineEndings("\n"), out expGain))
-                    {
-                        await DisplayAlert("Validation Error", "Enter a whole number for fixed EXP.", "OK");
-                        return;
-                    }
                 }
             }
 
@@ -1553,7 +1549,6 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 Category = isStreakContainer ? activityName : category, // Streak containers get their own category
                 OriginalCategory = isStreakContainer ? originalCategory : null, // Store original for reference
                 IsZeroCount = isZeroCount && !isStreakContainer,
-                MeaningfulUntilLevel = meaningful,
                 ExpGain = expGain,
                 StopsContributingAtLevel = stopLevel,
                 RewardType = isPercentType ? "PercentOfLevel" : "Fixed",

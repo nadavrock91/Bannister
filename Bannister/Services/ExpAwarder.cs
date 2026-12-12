@@ -152,6 +152,19 @@ public sealed partial class ExpAwarder(
             : ExpEngine.ExpForPercentOfLevel(level, activity.PercentOfLevel, activity.PercentCutoffLevel);
     }
 
+    public static long GetCompletionPreviewExp(Activity activity, int level) =>
+        (long)GetBaseExp(activity, level) * activity.Multiplier;
+
+    public static string? ValidateCalibrationSettings(ExpCalibrationChange change, int? existingStop)
+    {
+        string? stopError = change.ResolveStopLevel(existingStop, out int? stop);
+        if (stopError != null) return stopError;
+        if (change.RewardType == "PercentOfLevel" && change.ExpGain != 0)
+            return "PercentOfLevel requires flat EXP 0; that field is not awarded.";
+        return ValidateExpSettings(change.RewardType, change.ExpGain, change.PercentOfLevel,
+            change.PercentCutoffLevel, change.Multiplier, stop);
+    }
+
     public async Task<ExpAwardResult> AwardAsync(
         string username,
         Activity activity,
@@ -247,7 +260,7 @@ public sealed partial class ExpAwarder(
             else
                 await RecordDailyNewHabitProgressAsync(username, activity.Id);
 
-            if (!outgrown && activity.ExpGain > 0)
+            if (baseExp > 0)
             {
                 int bonus = ActivityService.CalculateStreakBonus(activity.DisplayDayStreak);
                 if (bonus > 0)

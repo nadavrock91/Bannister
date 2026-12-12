@@ -20,6 +20,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
     private readonly StreakService? _streaks;
     private readonly string _gameId;
     private readonly Activity _activity;
+    private int _previewGameLevel = 1;
     private string? _selectedImageFilename = null;
     private DisplayDaysSelector? _displayDaysSelector = null;
     private CheckBox? _chkExcludeFromNotEveryDaySection = null;
@@ -64,7 +65,6 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
 
         // Populate fields with existing data
         txtActivityName.Text = _activity.Name;
-        txtMeaningfulLevel.Text = _activity.MeaningfulUntilLevel.ToString();
         txtFixedExp.Text = _activity.RewardType == "Fixed" ? _activity.ExpGain.ToString() : "";
         txtStopContributing.Text = _activity.StopsContributingAtLevel?.ToString() ?? "";
 
@@ -79,6 +79,10 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             txtPercentOfLevel.Text = _activity.PercentOfLevel.ToString();
             txtPercentCutoff.Text = _activity.PercentCutoffLevel.ToString();
         }
+        var expService = Handler?.MauiContext?.Services.GetService<ExpService>();
+        if (expService != null)
+            _previewGameLevel = (await expService.GetProgressAsync(_auth.CurrentUsername, _gameId)).level;
+        UpdateExpPreviews();
 
         // Set streak tracking
         chkStreakTracked.IsChecked = _activity.IsStreakTracked;
@@ -300,6 +304,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         bool isPercentType = pickerRewardType.SelectedIndex == 1;
         fixedExpSection.IsVisible = !isPercentType;
         percentExpSection.IsVisible = isPercentType;
+        UpdateExpPreviews();
     }
 
     private void OnIsPossibleChanged(object sender, CheckedChangedEventArgs e)
@@ -412,20 +417,39 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private void OnMeaningfulLevelChanged(object sender, TextChangedEventArgs e)
+    private void OnSuggestAmount(object sender, EventArgs e)
     {
-        if (int.TryParse(e.NewTextValue, out int level))
-        {
-            if (level < 1) level = 1;
-            if (level > 100) level = 100;
+        if (int.TryParse((txtSuggestLevel.Text ?? "").ReplaceLineEndings("\n"), out int level) && level is >= 1 and <= 100)
+            txtFixedExp.Text = (level * 2).ToString();
+    }
 
-            int exp = level * 2;
-            lblExpPreview.Text = $"→ This activity will give: +{exp} EXP";
-        }
-        else
+    private void OnExpFieldChanged(object sender, TextChangedEventArgs e) => UpdateExpPreviews();
+
+    private void UpdateExpPreviews()
+    {
+        if (lblExpPreview == null || lblPercentPreview == null || txtStopContributing == null) return;
+        int? stop = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int parsedStop) ? parsedStop : null;
+        if (int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp))
         {
-            lblExpPreview.Text = "→ This activity will give: +40 EXP";
+            long amount = ExpAwarder.GetCompletionPreviewExp(new Activity
+            {
+                RewardType = "Fixed", ExpGain = fixedExp, Multiplier = _activity.Multiplier,
+                StopsContributingAtLevel = stop
+            }, _previewGameLevel);
+            lblExpPreview.Text = $"Each completion gives {amount:+#;-#;0} EXP at Lv {_previewGameLevel}";
         }
+        else lblExpPreview.Text = "Enter a whole-number fixed EXP amount.";
+        if (double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) &&
+            int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out int cutoff) && cutoff is >= 1 and <= 100 &&
+            double.IsFinite(percent) && Math.Abs(percent) <= ExpAwarder.MaxRecommendedPercentOfLevel)
+        {
+            var activity = new Activity { RewardType = "PercentOfLevel", PercentOfLevel = percent,
+                PercentCutoffLevel = cutoff, Multiplier = _activity.Multiplier, StopsContributingAtLevel = stop };
+            long now = ExpAwarder.GetCompletionPreviewExp(activity, _previewGameLevel);
+            long atCutoff = ExpAwarder.GetCompletionPreviewExp(activity, cutoff);
+            lblPercentPreview.Text = $"At current Lv {_previewGameLevel}: {now:+#;-#;0} EXP · at cutoff Lv {cutoff}: {atCutoff:+#;-#;0} EXP";
+        }
+        else lblPercentPreview.Text = "Enter a valid percent and scaling cutoff.";
     }
 
     private void OnStartDateChecked(object sender, CheckedChangedEventArgs e)
@@ -747,7 +771,6 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             if (row.RewardType == "Fixed")
             {
                 txtFixedExp.Text = ((int)row.Amount).ToString();
-                txtMeaningfulLevel.Text = Math.Clamp((int)Math.Ceiling(row.Amount / 2), 1, 100).ToString();
             }
             else txtPercentOfLevel.Text = row.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture);
             txtStopContributing.Text = row.StopLevel?.ToString() ?? "";
@@ -804,31 +827,17 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             _activity.PercentOfLevel = percent;
             _activity.PercentCutoffLevel = cutoff;
             _activity.ExpGain = 0; // Dynamic calculation
-            _activity.MeaningfulUntilLevel = 100; // Always meaningful for percent type
         }
         else
         {
             // Fixed EXP type
-            if (!int.TryParse((txtMeaningfulLevel.Text ?? "").ReplaceLineEndings("\n"), out int meaningfulLevel))
-            {
-                meaningfulLevel = 20;
-            }
-
-            if (meaningfulLevel < 1) meaningfulLevel = 1;
-            if (meaningfulLevel > 100) meaningfulLevel = 100;
-
             _activity.RewardType = "Fixed";
-            _activity.MeaningfulUntilLevel = meaningfulLevel;
-            _activity.ExpGain = meaningfulLevel * 2;
-            if (!string.IsNullOrWhiteSpace(txtFixedExp.Text))
+            if (!int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp))
             {
-                if (!int.TryParse(txtFixedExp.Text.ReplaceLineEndings("\n"), out int fixedExp))
-                {
-                    await DisplayAlert("Invalid EXP", "Enter a whole number for fixed EXP.", "OK");
-                    return;
-                }
-                _activity.ExpGain = fixedExp;
+                await DisplayAlert("Invalid EXP", "Enter a whole number for fixed EXP.", "OK");
+                return;
             }
+            _activity.ExpGain = fixedExp;
         }
 
         string? expError = ExpAwarder.ValidateExpSettings(_activity.RewardType,

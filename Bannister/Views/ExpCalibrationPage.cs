@@ -166,7 +166,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         {
             if (!string.Equals(fields[0].Trim(), "EXP", StringComparison.OrdinalIgnoreCase))
                 return new LlmPipeRowResult<ExpCalibrationChange>(false);
-            if (fields.Length != 9 ||
+            if (fields.Length != 10 ||
                 !int.TryParse(fields[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) ||
                 !activities.TryGetValue(id, out var activity) ||
                 !int.TryParse(fields[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int flat) ||
@@ -180,7 +180,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             {
                 ActivityId = id, ActivityName = activity.Name, RewardType = type,
                 ExpGain = flat, PercentOfLevel = percent, PercentCutoffLevel = cutoff,
-                Multiplier = multiplier, TargetLevel = target, Reason = fields[8].Trim()
+                Multiplier = multiplier, TargetLevel = target,
+                StopLevelDirective = fields[8].Trim(), Reason = fields[9].Trim()
             });
         });
         var errors = parsed.Errors.ToList();
@@ -194,8 +195,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     {
         if (!activities.TryGetValue(row.ActivityId, out var activity))
             return "Activity is no longer available in this game.";
-        string? error = ExpAwarder.ValidateExpSettings(row.RewardType, row.ExpGain,
-            row.PercentOfLevel, row.PercentCutoffLevel, row.Multiplier,
+        string? error = ExpAwarder.ValidateCalibrationSettings(row,
             activity.StopsContributingAtLevel);
         if (error != null) return error;
         if (row.TargetLevel is < 1 or > 100)
@@ -216,6 +216,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             row.PercentCutoffLevel = int.TryParse(value, out int number) ? number : 0);
         Add("Multiplier (future awards)", row.Multiplier.ToString(CultureInfo.InvariantCulture), value =>
             row.Multiplier = int.TryParse(value, out int number) ? number : 0);
+        Add("Stop giving EXP at level (1–100, NONE, or KEEP)", row.StopLevelDirective,
+            value => row.StopLevelDirective = value);
         Add("Target level", row.TargetLevel.ToString(CultureInfo.InvariantCulture), value =>
             row.TargetLevel = int.TryParse(value, out int number) ? number : 0);
         Add("Reason", row.Reason, value => row.Reason = value);
@@ -346,9 +348,9 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private static string Format(Activity row) => row.RewardType == "PercentOfLevel"
         ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
         : $"{row.ExpGain} flat, x{row.Multiplier}";
-    private static string Format(ExpCalibrationChange row) => row.RewardType == "PercentOfLevel"
+    private static string Format(ExpCalibrationChange row) => (row.RewardType == "PercentOfLevel"
         ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
-        : $"{row.ExpGain} flat, x{row.Multiplier}";
+        : $"{row.ExpGain} flat, x{row.Multiplier}") + $", stop {row.StopLevelDirective}";
     private static Label Text(string text, ThemeKey key, double size) =>
         (new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap })
         .ThemeColor(Label.TextColorProperty, key);

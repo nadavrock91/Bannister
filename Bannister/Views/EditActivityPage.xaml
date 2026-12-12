@@ -23,8 +23,8 @@
                 <Picker x:Name="pickerRewardType" Title="Select reward type" SelectedIndexChanged="OnRewardTypeChanged">
                     <Picker.ItemsSource>
                         <x:Array Type="{x:Type x:String}">
-                            <x:String>Fixed EXP (based on level cutoff)</x:String>
-                            <x:String>Percent of Current Level</x:String>
+                            <x:String>Fixed EXP per completion</x:String>
+                            <x:String>Percent of current level</x:String>
                         </x:Array>
                     </Picker.ItemsSource>
                 </Picker>
@@ -32,36 +32,39 @@
 
             <!-- Fixed EXP Section -->
             <VerticalStackLayout x:Name="fixedExpSection" Spacing="8">
-                <Label Text="Meaningful until level (1-100)" FontAttributes="Bold" />
+                <Label Text="Fixed EXP amount" FontAttributes="Bold" />
+                <Entry x:Name="txtFixedExp" Keyboard="Numeric" Placeholder="Fixed EXP" TextChanged="OnExpFieldChanged" />
                 <HorizontalStackLayout Spacing="12">
-                    <Entry x:Name="txtMeaningfulLevel" Keyboard="Numeric" Text="20" WidthRequest="100" TextChanged="OnMeaningfulLevelChanged" />
-                    <Label x:Name="lblExpPreview" Text="→ This activity will give: +40 EXP" TextColor="{DynamicResource ModePageText1}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                    <Label Text="Suggest amount for level" TextColor="{DynamicResource ModePageText2}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
+                    <Entry x:Name="txtSuggestLevel" Keyboard="Numeric" WidthRequest="100" />
+                    <Button Text="Fill amount" Clicked="OnSuggestAmount" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
                 </HorizontalStackLayout>
+                <Label x:Name="lblExpPreview" Text="" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
             </VerticalStackLayout>
 
             <!-- Percent of Level Section -->
             <VerticalStackLayout x:Name="percentExpSection" Spacing="8" IsVisible="False">
                 <Label Text="Percent of current level's EXP" FontAttributes="Bold" />
                 <HorizontalStackLayout Spacing="12">
-                    <Entry x:Name="txtPercentOfLevel" Keyboard="Numeric" Text="1" WidthRequest="100" />
+                    <Entry x:Name="txtPercentOfLevel" Keyboard="Numeric" Text="1" WidthRequest="100" TextChanged="OnExpFieldChanged" />
                     <Label Text="% (e.g., 1 = 1% of level span)" TextColor="{DynamicResource ModePageText2}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
                 </HorizontalStackLayout>
                 
                 <Label Text="Stop scaling at level (1-100)" FontAttributes="Bold" Margin="0,8,0,0" />
                 <HorizontalStackLayout Spacing="12">
-                    <Entry x:Name="txtPercentCutoff" Keyboard="Numeric" Text="100" WidthRequest="100" />
+                    <Entry x:Name="txtPercentCutoff" Keyboard="Numeric" Text="100" WidthRequest="100" TextChanged="OnExpFieldChanged" />
                     <Label Text="(after this level, EXP stays fixed)" TextColor="{DynamicResource ModePageText2}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
                 </HorizontalStackLayout>
+                <Label x:Name="lblPercentPreview" Text="" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
                 
                 <Label Text="💡 EXP scales with your level until cutoff, then stays fixed" FontSize="12" TextColor="{DynamicResource ModePageText3}" FontAttributes="Italic" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText3" />
             </VerticalStackLayout>
 
             <!-- Streak Tracking -->
             <VerticalStackLayout Spacing="8">
-                <Label Text="Stops contributing at level (optional, 1–100)" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
-                <Entry x:Name="txtStopContributing" Keyboard="Numeric" Placeholder="Empty = no limit" />
-                <Label Text="Fixed EXP amount" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
-                <Entry x:Name="txtFixedExp" Keyboard="Numeric" Placeholder="Fixed EXP" />
+                <Label Text="Stops giving EXP at level (optional, 1–100)" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                <Entry x:Name="txtStopContributing" Keyboard="Numeric" Placeholder="Empty = no limit" TextChanged="OnExpFieldChanged" />
+                <Label Text="From this game level on, completions still count but give 0 EXP." TextColor="{DynamicResource ModePageText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
                 <FlexLayout Wrap="Wrap">
                     <Button Text="Recommend EXP" Clicked="OnRecommendExp" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
                     <Button Text="Paste recommendation" Clicked="OnPasteExpRecommendation" BackgroundColor="{DynamicResource ModeNeutralButtonBackground}" TextColor="{DynamicResource ModeNeutralButtonText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=NeutralButtonBackground,TextColor=NeutralButtonText" />

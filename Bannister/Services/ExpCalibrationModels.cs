@@ -11,8 +11,31 @@ public sealed class ExpCalibrationChange
     public double PercentOfLevel { get; set; }
     public int PercentCutoffLevel { get; set; } = 100;
     public int Multiplier { get; set; } = 1;
+    public string StopLevelDirective { get; set; } = "KEEP";
     public int TargetLevel { get; set; }
     public string Reason { get; set; } = "";
+
+    public string? ResolveStopLevel(int? existing, out int? stop)
+    {
+        var directive = StopLevelDirective.Trim();
+        if (directive.Equals("KEEP", StringComparison.OrdinalIgnoreCase))
+        {
+            stop = existing;
+            return null;
+        }
+        if (directive.Equals("NONE", StringComparison.OrdinalIgnoreCase))
+        {
+            stop = null;
+            return null;
+        }
+        if (int.TryParse(directive, out int level) && level is >= 1 and <= 100)
+        {
+            stop = level;
+            return null;
+        }
+        stop = existing;
+        return "Stop level must be 1–100, NONE, or KEEP.";
+    }
 }
 
 public sealed record ExpCalibrationLogChange(int LogId, int ActivityId, string ActivityName,
