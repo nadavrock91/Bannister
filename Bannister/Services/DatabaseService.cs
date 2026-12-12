@@ -537,6 +537,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<CompanionLevelImage>();
             await _db!.CreateTableAsync<CompanionDataPoint>();
             await _db!.CreateTableAsync<CompanionInterview>();
+            await _db!.CreateTableAsync<CompanionVisibilityAudit>();
+            await _db!.CreateTableAsync<CompanionVisibilityAuditChange>();
             await _db!.CreateTableAsync<TaskPriorityMetric>();
             await _db!.CreateTableAsync<TaskMetricEstimate>();
             await _db!.CreateTableAsync<TaskMetricDataPoint>();

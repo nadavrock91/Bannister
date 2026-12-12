@@ -52,7 +52,7 @@ public sealed class CompanionExtraction
     public List<string> SkippedLines { get; } = new();
 }
 
-public class CompanionService
+public partial class CompanionService
 {
     public bool IsReadOnly => _db.IsReadOnly;
     private const string InterviewCompleted = "interview_completed";

@@ -2,7 +2,9 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public sealed record LlmTableParseResult<T>(IReadOnlyList<T> Rows, IReadOnlyList<string> Errors);
+public sealed record LlmTableParseResult<T>(
+    IReadOnlyList<T> Rows, IReadOnlyList<string> Errors,
+    IReadOnlyList<string>? Warnings = null);
 
 public sealed record LlmPipeRowResult<T>(bool IsRow, T? Value = default, string? Error = null);
 
@@ -11,6 +13,8 @@ public sealed record LlmTableReviewLine(string Text, bool Emphasized = false);
 public sealed record LlmTableReviewSort<T>(
     string Name,
     Func<T, T, IReadOnlyList<T>, int> Comparison);
+
+public sealed record LlmTableReviewSelection<T>(string Label, Func<T, bool> Matches);
 
 public sealed class LlmTableImportRequest<T>
 {
@@ -29,6 +33,8 @@ public sealed class LlmTableImportRequest<T>
     public required Func<string, LlmTableParseResult<T>> Parse { get; init; }
     public bool ShowReview { get; init; }
     public bool SingleSelection { get; init; }
+    public Func<T, bool>? ReviewInitiallyChecked { get; init; }
+    public IReadOnlyList<LlmTableReviewSelection<T>> ReviewQuickSelections { get; init; } = [];
     public string ReviewTitle { get; init; } = "Review estimates";
     public Func<string>? ReviewIntroText { get; init; }
     public required Func<T, string> ReviewPrimaryText { get; init; }
@@ -110,7 +116,9 @@ public static class LlmTableImportFlow
 
         if (parsed.Rows.Count == 0)
         {
-            await page.DisplayAlert("Parse Error", request.NoRowsMessage, "OK");
+            string warnings = parsed.Warnings is { Count: > 0 }
+                ? "\n\n" + string.Join("\n", parsed.Warnings.Take(12)) : "";
+            await page.DisplayAlert("Parse Error", request.NoRowsMessage + warnings, "OK");
             return false;
         }
 
@@ -227,7 +235,8 @@ public static class LlmTableImportFlow
         var completion = new TaskCompletionSource<IReadOnlyList<T>?>();
         ViewportPopupHandle? popup = null;
         var selected = Enumerable.Range(0, rows.Count)
-            .Select(index => !request.SingleSelection || index == 0).ToArray();
+            .Select(index => request.ReviewInitiallyChecked?.Invoke(rows[index]) ??
+                (!request.SingleSelection || index == 0)).ToArray();
         var displayOrder = Enumerable.Range(0, rows.Count).ToList();
         int pageIndex = 0;
         int activeSortIndex = request.ReviewSorts.Count > 0 ? 0 : -1;
@@ -447,6 +456,20 @@ public static class LlmTableImportFlow
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
             Children = { checkAll, uncheckAll, checkedLabel }
         };
+        foreach (var quickSelection in request.ReviewQuickSelections)
+        {
+            var option = quickSelection;
+            var button = (new Button { Text = option.Label, CornerRadius = 6, FontSize = 11 })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            button.Clicked += (_, _) =>
+            {
+                for (int index = 0; index < rows.Count; index++)
+                    if (option.Matches(rows[index])) selected[index] = true;
+                ApplySort(activeSortIndex, resetPage: false);
+            };
+            selectionControls.Children.Add(button);
+        }
         var pagingControls = new FlexLayout
         {
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,

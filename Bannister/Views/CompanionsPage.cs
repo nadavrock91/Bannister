@@ -11,7 +11,7 @@ internal sealed class AnchorProposal
     public string Examples { get; set; } = "";
 }
 
-public class CompanionsPage : Bannister.Views.ModeThemedPage
+public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 {
     private readonly AuthService _auth;
     private readonly CompanionService _service;
@@ -26,6 +26,7 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
     private bool _pointGameFilterIsNoGame;
     private bool _pointCategoryFilterIsNoCategory;
     private ExpBarView? _contextExpBar;
+    private bool _modeSubscribed;
 
     public CompanionsPage(AuthService auth, CompanionService service, GameService games, PrivacyModeService privacyMode)
     {
@@ -38,6 +39,11 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        if (!_modeSubscribed)
+        {
+            PrivacyModeService.ModeChanged += OnContextModeChanged;
+            _modeSubscribed = true;
+        }
         ContextGameMigrationResult migration;
         try { migration = await _service.EnsureSinglePersonaAsync(_auth.CurrentUsername); }
         catch (InvalidOperationException ex) when (_service.IsReadOnly &&
@@ -60,6 +66,30 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
         {
             await DisplayAlert("Fresh sync required", ex.Message, "OK");
         }
+    }
+
+    protected override void OnDisappearing()
+    {
+        if (_modeSubscribed)
+        {
+            PrivacyModeService.ModeChanged -= OnContextModeChanged;
+            _modeSubscribed = false;
+        }
+        base.OnDisappearing();
+    }
+
+    private void OnContextModeChanged(object? sender, DisplayModeChangedEventArgs args)
+    {
+        if (string.Equals(args.Username, _auth.CurrentUsername, StringComparison.OrdinalIgnoreCase))
+            Dispatcher.Dispatch(async () =>
+            {
+                try { await RefreshAsync(); }
+                catch (InvalidOperationException ex) when (_service.IsReadOnly &&
+                    ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
+                {
+                    await DisplayAlert("Fresh sync required", ex.Message, "OK");
+                }
+            });
     }
 
     private async Task RefreshAsync()
@@ -283,6 +313,8 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
         var allGames = await GetAllGamesAsync();
         var gamesById = allGames.ToDictionary(x => x.GameId, StringComparer.OrdinalIgnoreCase);
         var displayMode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        if (_service.IsReadOnly && displayMode != ActivityDisplayMode.PublicOnly)
+            await _service.GetLastVisibilityAuditAsync(_auth.CurrentUsername);
         var games = GamesForDisplayMode(allGames, displayMode);
         const string scopeLabel = "All of Bannister";
 
@@ -338,7 +370,17 @@ public class CompanionsPage : Bannister.Views.ModeThemedPage
             companion, scopeLabel, allPoints, gamesById, displayMode);
         var checkVisibility = Button("Check visibility", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         checkVisibility.Clicked += async (_, _) => await ShowVisibilityReportAsync(companion);
-        foreach (var action in new[] { addPoint, archived, rephrase, checkVisibility })
+        var visibilityAudit = Button("Visibility audit", ThemeKey.WarningBackground, ThemeKey.WarningText);
+        visibilityAudit.IsVisible = displayMode != ActivityDisplayMode.PublicOnly;
+        visibilityAudit.Clicked += async (_, _) => await CopyVisibilityAuditAsync(companion);
+        var pasteAudit = Button("Paste audit recommendations", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+        pasteAudit.IsVisible = displayMode != ActivityDisplayMode.PublicOnly;
+        pasteAudit.Clicked += async (_, _) => await PasteVisibilityAuditAsync(companion);
+        var undoAudit = Button("Undo last audit", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        undoAudit.IsVisible = displayMode != ActivityDisplayMode.PublicOnly;
+        undoAudit.Clicked += async (_, _) => await UndoLastVisibilityAuditAsync();
+        foreach (var action in new[] { addPoint, archived, rephrase, checkVisibility,
+            visibilityAudit, pasteAudit, undoAudit })
         {
             action.Margin = 3;
             pointActions.Children.Add(action);

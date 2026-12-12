@@ -81,3 +81,25 @@ public class CompanionInterview
     public int PointsArchived { get; set; }
     public bool ExpAwarded { get; set; }
 }
+
+[Table("companion_visibility_audits")]
+public class CompanionVisibilityAudit
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    public DateTime AppliedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? UndoneAtUtc { get; set; }
+}
+
+[Table("companion_visibility_audit_changes")]
+public class CompanionVisibilityAuditChange
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public int AuditId { get; set; }
+    public DateTime AppliedAtUtc { get; set; } = DateTime.UtcNow;
+    public int PointId { get; set; }
+    public string? OldGameId { get; set; }
+    public string? NewGameId { get; set; }
+    public int? OldVisibilityOverride { get; set; }
+    public int? NewVisibilityOverride { get; set; }
+}
