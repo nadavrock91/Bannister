@@ -3,47 +3,6 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public sealed class GridGeometry
-{
-    public int Cols;
-    public int Rows;
-    public int CellW;
-    public int CellH;
-    public bool SeparateBottom;
-    public int BottomCols;
-    public int BottomCellW;
-    public int BottomCellH;
-    public int[] ColEdges = Array.Empty<int>();
-    public int[] RowEdges = Array.Empty<int>();
-    public int BottomTop;
-    public int[] BottomColEdges = Array.Empty<int>();
-    public int MainRows => SeparateBottom ? Math.Max(1, Rows - 1) : Rows;
-
-    public void EnsureEdges(int imgW, int imgH)
-    {
-        if (ColEdges.Length != Cols + 1)
-            ColEdges = Enumerable.Range(0, Cols + 1).Select(i => i * CellW).ToArray();
-        if (RowEdges.Length != MainRows + 1)
-            RowEdges = Enumerable.Range(0, MainRows + 1).Select(i => i * CellH).ToArray();
-        if (SeparateBottom)
-        {
-            if (BottomTop <= 0) BottomTop = Math.Max(0, imgH - BottomCellH);
-            if (BottomColEdges.Length != BottomCols + 1)
-                BottomColEdges = Enumerable.Range(0, BottomCols + 1)
-                    .Select(i => i * BottomCellW).ToArray();
-        }
-    }
-
-    public GridGeometry Clone()
-    {
-        var clone = (GridGeometry)MemberwiseClone();
-        clone.ColEdges = (int[])ColEdges.Clone();
-        clone.RowEdges = (int[])RowEdges.Clone();
-        clone.BottomColEdges = (int[])BottomColEdges.Clone();
-        return clone;
-    }
-}
-
 public class FullScreenImagePage : Bannister.Views.ModeThemedPage
 {
     protected override bool PreserveCanvasBackground => true;

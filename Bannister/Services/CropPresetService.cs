@@ -36,6 +36,11 @@ public class CropPresetService
                 .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
+        catch (Exception ex) when (_db.IsReadOnly)
+        {
+            throw new InvalidOperationException(
+                "This secondary device needs a fresh sync before grid presets can be shown.", ex);
+        }
         catch { return new(); }
     }
 

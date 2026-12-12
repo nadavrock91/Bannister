@@ -8,6 +8,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
 {
     private readonly StoryStripProject _project;
     private readonly StoryStripStore _store;
+    private readonly GridCutPresetStore _gridCutPresets;
     private readonly IAgentBatchFilePlatform _files;
     private ObservableCollection<StoryTile> _tiles = [];
     private readonly Picker _roundPicker = new();
@@ -28,9 +29,10 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private StoryStrip ActiveStrip => _project.Strips.First(s => s.Id == _project.ActiveStripId);
     private StoryFrame? SelectedFrame => _reviewGrid.SelectedItems?.OfType<StoryTile>().FirstOrDefault()?.Frame;
 
-    public StoryStripWorkspacePage(StoryStripProject project, StoryStripStore store, IAgentBatchFilePlatform files)
+    public StoryStripWorkspacePage(StoryStripProject project, StoryStripStore store,
+        GridCutPresetStore gridCutPresets, IAgentBatchFilePlatform files)
     {
-        _project = project; _store = store; _files = files;
+        _project = project; _store = store; _gridCutPresets = gridCutPresets; _files = files;
         Title = project.Name;
         if (_project.Rounds.All(r => r.Id != _project.ActiveRoundId))
             _project.ActiveRoundId = _project.Rounds[0].Id;

@@ -1,0 +1,67 @@
+using SkiaSharp;
+
+namespace Bannister.Services;
+
+public sealed record GridCuttingSource(string Name, Func<Task<Stream>> OpenReadAsync,
+    string? OriginalPath = null);
+
+public sealed record GridCutPanel(int Row, int Column, string FileName, byte[] Bytes, SKRectI Rect);
+
+public sealed record GridCuttingResult(GridCuttingSource Source, byte[] OriginalBytes,
+    GridGeometry Geometry, IReadOnlyList<GridCutPanel> Panels);
+
+public sealed class GridGeometry
+{
+    public int Cols;
+    public int Rows;
+    public int CellW;
+    public int CellH;
+    public int Margin;
+    public int Gutter;
+    public bool SeparateBottom;
+    public int BottomCols;
+    public int BottomCellW;
+    public int BottomCellH;
+    public int[] ColEdges = [];
+    public int[] RowEdges = [];
+    public int BottomTop;
+    public int[] BottomColEdges = [];
+    public int MainRows => SeparateBottom ? Math.Max(1, Rows - 1) : Rows;
+
+    public void EnsureEdges(int imgW, int imgH)
+    {
+        if (ColEdges.Length != Cols + 1)
+            ColEdges = Enumerable.Range(0, Cols + 1).Select(i =>
+                Margin + i * CellW + (i == 0 ? 0 : (i - 1) * Gutter +
+                    (i == Cols ? 0 : Gutter / 2))).ToArray();
+        if (RowEdges.Length != MainRows + 1)
+            RowEdges = Enumerable.Range(0, MainRows + 1).Select(i =>
+                Margin + i * CellH + (i == 0 ? 0 : (i - 1) * Gutter +
+                    (i == MainRows ? 0 : Gutter / 2))).ToArray();
+        if (SeparateBottom)
+        {
+            if (BottomTop <= 0) BottomTop = Math.Max(0, imgH - BottomCellH);
+            if (BottomColEdges.Length != BottomCols + 1)
+                BottomColEdges = Enumerable.Range(0, BottomCols + 1)
+                    .Select(i => i * BottomCellW).ToArray();
+        }
+    }
+
+    public SKRectI MainCellRect(int row, int col, int imageW, int imageH)
+    {
+        int left = Math.Clamp(ColEdges[col] + (col == 0 ? 0 : Gutter - Gutter / 2), 0, imageW);
+        int right = Math.Clamp(ColEdges[col + 1] - (col == Cols - 1 ? 0 : Gutter / 2), 0, imageW);
+        int top = Math.Clamp(RowEdges[row] + (row == 0 ? 0 : Gutter - Gutter / 2), 0, imageH);
+        int bottom = Math.Clamp(RowEdges[row + 1] - (row == MainRows - 1 ? 0 : Gutter / 2), 0, imageH);
+        return new SKRectI(left, top, right, bottom);
+    }
+
+    public GridGeometry Clone()
+    {
+        var clone = (GridGeometry)MemberwiseClone();
+        clone.ColEdges = (int[])ColEdges.Clone();
+        clone.RowEdges = (int[])RowEdges.Clone();
+        clone.BottomColEdges = (int[])BottomColEdges.Clone();
+        return clone;
+    }
+}

@@ -96,6 +96,8 @@ public sealed class StoryGrid
     public int Width { get; set; }
     public int Height { get; set; }
     public double AspectRatio { get; set; }
+    public List<int> ColEdges { get; set; } = [];
+    public List<int> RowEdges { get; set; } = [];
     public int StripsPerImage { get; set; }
     public int FramesPerStrip { get; set; }
     public string GeneratedWith { get; set; } = "";
@@ -218,66 +220,59 @@ public sealed class StoryStripStore
         return Task.CompletedTask;
     }
 
-    public async Task ImportAsync(StoryStripProject project, StoryRound round,
-        IReadOnlyList<AgentBatchInputFile> inputs, StoryGridPreset preset, string generatedWith)
+    public async Task ImportCutAsync(StoryStripProject project, StoryRound round,
+        GridCuttingResult output, StoryGridPreset configuration, string generatedWith)
     {
-        if (preset.Rows is < 1 or > 30 || preset.Columns is < 1 or > 30 ||
-            preset.Margin < 0 || preset.Gutter < 0)
-            throw new InvalidOperationException("Grid rows and columns must be 1–30; margin and gutter cannot be negative.");
         string mediaDir = Path.Combine(Folder(project.Id), "media");
         Directory.CreateDirectory(mediaDir);
-        foreach (var input in inputs)
+        using var bitmap = SKBitmap.Decode(output.OriginalBytes) ??
+            throw new InvalidOperationException("Could not decode the source grid.");
+        var grid = new StoryGrid
         {
-            await using var stream = await input.OpenReadAsync();
-            using var memory = new MemoryStream();
-            await stream.CopyToAsync(memory);
-            using var bitmap = SKBitmap.Decode(memory.ToArray()) ??
-                throw new InvalidOperationException($"Could not read {input.FileName} as an image.");
-            var rectangles = CellRects(bitmap.Width, bitmap.Height, preset);
-            var grid = new StoryGrid
+            RoundId = round.Id, OriginalName = output.Source.Name,
+            Configuration = ClonePreset(configuration),
+            Width = bitmap.Width, Height = bitmap.Height,
+            AspectRatio = (double)bitmap.Width / bitmap.Height,
+            StripsPerImage = configuration.RowsAreStrips ? output.Geometry.Rows : 0,
+            FramesPerStrip = configuration.RowsAreStrips ? output.Geometry.Cols : 0,
+            GeneratedWith = generatedWith.ReplaceLineEndings("\n").Trim(),
+            ColEdges = [.. output.Geometry.ColEdges],
+            RowEdges = [.. output.Geometry.RowEdges]
+        };
+        grid.ImageFile = "media/" + grid.Id + "_original" + SafeExtension(output.Source.Name);
+        await File.WriteAllBytesAsync(ImagePath(project, grid.ImageFile), output.OriginalBytes);
+        var rowFrames = new Dictionary<int, List<string?>>();
+        foreach (var panel in output.Panels.OrderBy(panel => panel.Row).ThenBy(panel => panel.Column))
+        {
+            var frame = new StoryFrame
             {
-                RoundId = round.Id, OriginalName = input.FileName,
-                Configuration = ClonePreset(preset), Width = bitmap.Width, Height = bitmap.Height,
-                AspectRatio = (double)bitmap.Width / bitmap.Height,
-                StripsPerImage = preset.RowsAreStrips ? preset.Rows : 0,
-                FramesPerStrip = preset.RowsAreStrips ? preset.Columns : 0,
-                GeneratedWith = generatedWith.ReplaceLineEndings("\n").Trim()
+                RoundId = round.Id, GridId = grid.Id,
+                Row = panel.Row, Column = panel.Column,
+                StripIndex = configuration.RowsAreStrips ? panel.Row : -1,
+                FrameIndex = configuration.RowsAreStrips ? panel.Column : -1,
+                ImageFile = "media/" + Guid.NewGuid().ToString("N") + ".png",
+                ThumbnailFile = "media/" + Guid.NewGuid().ToString("N") + "_thumb.png"
             };
-            grid.ImageFile = $"media/{grid.Id}_original{SafeExtension(input.FileName)}";
-            await File.WriteAllBytesAsync(ImagePath(project, grid.ImageFile), memory.ToArray());
-            var rowFrames = new Dictionary<int, List<string?>>();
-            foreach (var (row, col, rect) in rectangles)
-            {
-                var frame = new StoryFrame
-                {
-                    RoundId = round.Id, GridId = grid.Id, Row = row, Column = col,
-                    StripIndex = preset.RowsAreStrips ? row : -1,
-                    FrameIndex = preset.RowsAreStrips ? col : -1,
-                    ImageFile = $"media/{Guid.NewGuid():N}.png",
-                    ThumbnailFile = $"media/{Guid.NewGuid():N}_thumb.png"
-                };
-                using var crop = new SKBitmap(rect.Width, rect.Height);
-                using (var canvas = new SKCanvas(crop))
-                    canvas.DrawBitmap(bitmap, rect, new SKRect(0, 0, rect.Width, rect.Height));
-                await WritePngAsync(ImagePath(project, frame.ImageFile), crop);
-                int thumbW = Math.Min(240, crop.Width);
-                int thumbH = Math.Max(1, (int)Math.Round((double)crop.Height * thumbW / crop.Width));
-                using var thumb = crop.Resize(new SKImageInfo(thumbW, thumbH), SKFilterQuality.Medium) ?? crop.Copy();
-                await WritePngAsync(ImagePath(project, frame.ThumbnailFile), thumb);
-                project.Frames.Add(frame);
-                if (!rowFrames.TryGetValue(row, out var slots)) rowFrames[row] = slots = [];
-                slots.Add(frame.Id);
-            }
-            project.Grids.Add(grid);
-            if (preset.RowsAreStrips)
-                foreach (var pair in rowFrames.OrderBy(item => item.Key))
-                    project.Strips.Add(new StoryStrip
-                    {
-                        Name = $"{round.Name} · {input.FileName} · row {pair.Key + 1}",
-                        GeneratedFromGridId = grid.Id, Slots = pair.Value
-                    });
-            await SaveAsync(project);
+            await File.WriteAllBytesAsync(ImagePath(project, frame.ImageFile), panel.Bytes);
+            using var crop = SKBitmap.Decode(panel.Bytes) ??
+                throw new InvalidOperationException("Could not decode a cropped panel.");
+            int thumbW = Math.Min(240, crop.Width);
+            int thumbH = Math.Max(1, (int)Math.Round((double)crop.Height * thumbW / crop.Width));
+            using var thumb = crop.Resize(new SKImageInfo(thumbW, thumbH), SKFilterQuality.Medium) ?? crop.Copy();
+            await WritePngAsync(ImagePath(project, frame.ThumbnailFile), thumb);
+            project.Frames.Add(frame);
+            if (!rowFrames.TryGetValue(panel.Row, out var slots)) rowFrames[panel.Row] = slots = [];
+            slots.Add(frame.Id);
         }
+        project.Grids.Add(grid);
+        if (configuration.RowsAreStrips)
+            foreach (var pair in rowFrames.OrderBy(item => item.Key))
+                project.Strips.Add(new StoryStrip
+                {
+                    Name = round.Name + " · " + output.Source.Name + " · row " + (pair.Key + 1),
+                    GeneratedFromGridId = grid.Id, Slots = pair.Value
+                });
+        await SaveAsync(project);
     }
 
     public async Task AttachFullResolutionAsync(StoryStripProject project, StoryFrame frame, AgentBatchInputFile input)
@@ -287,25 +282,6 @@ public sealed class StoryStripStore
         await using (var target = File.Create(ImagePath(project, relative))) await source.CopyToAsync(target);
         frame.FullResolutionFile = relative;
         await SaveAsync(project);
-    }
-
-    public static List<(int Row, int Column, SKRectI Rect)> CellRects(int width, int height, StoryGridPreset p)
-    {
-        int innerW = width - 2 * p.Margin - (p.Columns - 1) * p.Gutter;
-        int innerH = height - 2 * p.Margin - (p.Rows - 1) * p.Gutter;
-        if (innerW < p.Columns || innerH < p.Rows)
-            throw new InvalidOperationException("Grid margin or gutter leaves no room for the requested cells.");
-        var result = new List<(int, int, SKRectI)>();
-        for (int row = 0; row < p.Rows; row++)
-            for (int col = 0; col < p.Columns; col++)
-            {
-                int left = p.Margin + col * p.Gutter + col * innerW / p.Columns;
-                int right = p.Margin + col * p.Gutter + (col + 1) * innerW / p.Columns;
-                int top = p.Margin + row * p.Gutter + row * innerH / p.Rows;
-                int bottom = p.Margin + row * p.Gutter + (row + 1) * innerH / p.Rows;
-                result.Add((row, col, new SKRectI(left, top, right, bottom)));
-            }
-        return result;
     }
 
     public async Task<string> BuildNumberedImageAsync(StoryStripProject project,

@@ -1,0 +1,1149 @@
+using SkiaSharp;
+using Bannister.Models;
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public sealed class GridCuttingOptions
+{
+    public string Title { get; init; } = "Grid cutting";
+    public string Username { get; init; } = "";
+    public int InitialRows { get; init; } = 5;
+    public int InitialColumns { get; init; } = 4;
+    public int MaximumRows { get; init; } = 10;
+    public int MaximumColumns { get; init; } = 8;
+    public int MinimumRows { get; init; } = 2;
+    public int MinimumColumns { get; init; } = 2;
+    public bool SelectAllInitially { get; init; }
+    public bool ShowSuccessAlert { get; init; } = true;
+    public bool CloseAfterLastSource { get; init; }
+    public bool ShowSpacingOptions { get; init; }
+    public string CropButtonText { get; init; } = "✂️ Crop & Save Selected Panels";
+    public View? ExtraFields { get; init; }
+    public string ExtraFieldsTitle { get; init; } = "Options";
+    public IReadOnlyList<GridCuttingSource> InitialSources { get; init; } = [];
+    public IReadOnlyList<GridCutPreset> ImportedPresets { get; init; } = [];
+    public GridCutPreset? InitialPreset { get; init; }
+    public Func<Task<IReadOnlyList<GridCuttingSource>>> PickSourcesAsync { get; init; } =
+        () => Task.FromResult<IReadOnlyList<GridCuttingSource>>([]);
+    public Func<Task>? InitializeAsync { get; init; }
+    public Func<Task<string?>>? BeforeCropAsync { get; init; }
+    public Action<GridCutPreset>? OnPresetSelected { get; init; }
+    public Func<GridCutPreset, GridCutPreset>? CustomizeSavedPreset { get; init; }
+    public Func<GridCuttingResult, Task<string>> OutputAsync { get; init; } =
+        _ => Task.FromResult("");
+    public Func<GridCuttingPage, GridCuttingResult, Task>? AfterCropAsync { get; init; }
+}
+
+public class GridCuttingPage : ModeThemedPage
+{
+    private GridCuttingSource? _source;
+    private byte[]? _sourceBytes;
+    private IReadOnlyList<GridCuttingSource> _sources = [];
+    private int _sourceIndex;
+    private bool _initialApplied;
+    private bool _presetsLoaded;
+    private SKBitmap? _sourceBitmap;
+    private int _imagePixelW;
+    private int _imagePixelH;
+    private byte[]? _gridImageBytes;
+    private byte[]? _cleanImageBytes;
+    private int _cellW = 100;
+    private int _cellH = 100;
+    private int _margin;
+    private int _gutter;
+    private int _rows;
+    private bool _separateBottomRow = false;
+    private int _bottomCols = 4;
+    private int _bottomCellH = 100;
+    private int _bottomCellW = 100;
+    private int[]? _colEdges;
+    private int[]? _rowEdges;
+    private int? _bottomTop;
+    private int[]? _bottomColEdges;
+    private Button _pickButton = null!;
+    private Label _imageInfoLabel = null!;
+    private Slider _widthSlider = null!;
+    private Slider _heightSlider = null!;
+    private Label _widthValueLabel = null!;
+    private Label _heightValueLabel = null!;
+    private Image _previewImage = null!;
+    private Image _gridPreviewImage = null!;
+    private Label _gridPreviewLabel = null!;
+    private Label _cropPreviewHint = null!;
+    private Label _gridPreviewHint = null!;
+    private Label _gridHeaderLabel = null!;
+    private Label _previewLabel = null!;
+    private Button _cropButton = null!;
+    private Label _statusLabel = null!;
+    private Picker _presetPicker = null!;
+    private List<GridCutPreset> _presets = new();
+    private readonly GridCutPresetStore _presetService;
+    private readonly string _username;
+    private readonly GridCuttingOptions _options;
+    private int _cols;
+    private bool[,] _selected = new bool[0, 0];
+    private Button[,] _selectionButtons = new Button[0, 0];
+    private Grid _selectionGrid = null!;
+    private Label _descLabel = null!;
+    private Picker _colsPicker = null!;
+    private Picker _rowsPicker = null!;
+    private Entry? _marginField;
+    private Entry? _gutterField;
+    private Label _selectionHeader = null!;
+    private HorizontalStackLayout _selectAllRow = null!;
+    private Label _selectionHintLabel = null!;
+
+    public GridCuttingPage(GridCuttingOptions options, GridCutPresetStore presetService)
+    {
+        _options = options;
+        _username = options.Username;
+        _presetService = presetService;
+        _rows = options.InitialRows;
+        _cols = options.InitialColumns;
+        Title = options.Title;
+
+        BuildUI();
+    }
+
+    private GridGeometry BuildGeometry()
+    {
+        var g = new GridGeometry
+        {
+            Cols = _cols, Rows = _rows, CellW = _cellW, CellH = _cellH,
+            Margin = _margin, Gutter = _gutter,
+            SeparateBottom = _separateBottomRow, BottomCols = _bottomCols,
+            BottomCellW = _bottomCellW, BottomCellH = _bottomCellH
+        };
+        if (_colEdges != null) g.ColEdges = (int[])_colEdges.Clone();
+        if (_rowEdges != null) g.RowEdges = (int[])_rowEdges.Clone();
+        if (_bottomTop != null) g.BottomTop = _bottomTop.Value;
+        if (_bottomColEdges != null) g.BottomColEdges = (int[])_bottomColEdges.Clone();
+        if (_sourceBitmap != null)
+            g.EnsureEdges(_sourceBitmap.Width, _sourceBitmap.Height);
+        return g;
+    }
+
+    private void ResetEdges()
+    {
+        _colEdges = null;
+        _rowEdges = null;
+        _bottomTop = null;
+        _bottomColEdges = null;
+    }
+
+    protected override async void OnAppearing()
+    {
+        base.OnAppearing();
+        try
+        {
+            if (!_presetsLoaded)
+            {
+                await LoadPresetsAsync();
+                _presetsLoaded = true;
+            }
+            if (!_initialApplied && _options.InitialPreset is { } initial)
+            {
+                if (initial.Columns >= _options.MinimumColumns) _colsPicker.SelectedItem = initial.Columns.ToString();
+                if (initial.Rows >= _options.MinimumRows) _rowsPicker.SelectedItem = initial.Rows.ToString();
+                if (initial.W > 0) _cellW = initial.W;
+                if (initial.H > 0) _cellH = initial.H;
+                _margin = initial.Margin;
+                _gutter = initial.Gutter;
+                if (_marginField != null) _marginField.Text = _margin.ToString();
+                if (_gutterField != null) _gutterField.Text = _gutter.ToString();
+            }
+            _initialApplied = true;
+            if (_options.InitializeAsync != null) await _options.InitializeAsync();
+            if (_source == null && _options.InitialSources.Count > 0)
+            {
+                _sources = _options.InitialSources;
+                await LoadSourceAsync(0);
+            }
+        }
+        catch (Exception ex)
+        {
+            _statusLabel.Text = ex.Message;
+            _statusLabel.IsVisible = true;
+            _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText,
+                ThemeKey.PageText1, classifyPageText: true);
+            await DisplayAlert("Cannot load grid cutter", ex.Message, "OK");
+        }
+    }
+
+    private void BuildUI()
+    {
+        var stack = new VerticalStackLayout { Padding = 20, Spacing = 16 };
+        if (_options.ExtraFields != null)
+            stack.Children.Add(BuildSectionCard(_options.ExtraFieldsTitle, _options.ExtraFields));
+        stack.Children.Add((new Label { Text = _options.Title, FontSize = 22, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
+        _descLabel = (new Label
+        {
+            Text = "Pick a 4×5 grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.",
+            FontSize = 14,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true);
+        stack.Children.Add(_descLabel);
+        stack.Children.Add(BuildGridSizeRow());
+        if (_options.ShowSpacingOptions)
+            stack.Children.Add(BuildSpacingRow());
+        stack.Children.Add(BuildSectionCard("Step 1 — Pick the grid image", BuildStep1Content()));
+        stack.Children.Add(BuildSectionCard("Step 2 — Set cell size", BuildStep2Content()));
+        stack.Children.Add(BuildSectionCard("Step 3 — Preview & Crop", BuildStep3Content()));
+        _statusLabel = (new Label { Text = "", FontSize = 13, LineBreakMode = LineBreakMode.WordWrap, IsVisible = false }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1, classifyPageText: true);
+        stack.Children.Add(_statusLabel);
+        Content = new ScrollView { Content = stack };
+    }
+
+    private static Frame BuildSectionCard(string title, View content)
+    {
+        var inner = new VerticalStackLayout { Spacing = 10 };
+        inner.Children.Add((new Label { Text = title, FontSize = 15, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText1, classifyPageText: true));
+        inner.Children.Add(content);
+        return (new Frame { Padding = 16, CornerRadius = 12, HasShadow = true, Content = inner }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+    }
+
+    private View BuildGridSizeRow()
+    {
+        _colsPicker = new Picker
+        {
+            WidthRequest = 70
+        };
+        _colsPicker.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        foreach (int value in Enumerable.Range(_options.MinimumColumns,
+            Math.Max(1, _options.MaximumColumns - _options.MinimumColumns + 1)))
+            _colsPicker.Items.Add(value.ToString());
+        _colsPicker.SelectedItem = _cols.ToString();
+
+        _rowsPicker = new Picker
+        {
+            WidthRequest = 70
+        };
+        _rowsPicker.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        foreach (int value in Enumerable.Range(_options.MinimumRows,
+            Math.Max(1, _options.MaximumRows - _options.MinimumRows + 1)))
+            _rowsPicker.Items.Add(value.ToString());
+        _rowsPicker.SelectedItem = _rows.ToString();
+
+        _colsPicker.SelectedIndexChanged += (_, _) =>
+        {
+            ResetEdges();
+            if (_colsPicker.SelectedItem is not string s) return;
+            if (!int.TryParse(s, out int v)) return;
+            _cols = v;
+            RebuildSelectionGrid();
+            if (_sourceBitmap != null) UpdatePreview();
+            _descLabel.Text = $"Pick a {_cols}×{_rows} grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.";
+        };
+        _rowsPicker.SelectedIndexChanged += (_, _) =>
+        {
+            ResetEdges();
+            if (_rowsPicker.SelectedItem is not string s) return;
+            if (!int.TryParse(s, out int v)) return;
+            _rows = v;
+            RebuildSelectionGrid();
+            if (_sourceBitmap != null) UpdatePreview();
+            _descLabel.Text = $"Pick a {_cols}×{_rows} grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.";
+        };
+
+        return new HorizontalStackLayout
+        {
+            Spacing = 8,
+            Children =
+            {
+                (new Label { Text = "Cols:", VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
+                _colsPicker,
+                (new Label { Text = "Rows:", VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
+                _rowsPicker
+            }
+        };
+    }
+
+    private View BuildSpacingRow()
+    {
+        var row = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        Entry Field(string title, int initial, Action<int> update)
+        {
+            var group = new HorizontalStackLayout { Spacing = 5, Margin = new Thickness(0, 0, 12, 0) };
+            group.Children.Add((new Label { Text = title, VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+            var field = (new Entry { Text = initial.ToString(), Keyboard = Keyboard.Numeric, WidthRequest = 76 })
+                .ThemeColor(Entry.TextColorProperty, ThemeKey.CardText1)
+                .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3)
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+            field.TextChanged += (_, _) =>
+            {
+                if (!int.TryParse((field.Text ?? "").ReplaceLineEndings("\n"), out int value) ||
+                    value is < 0 or > 10000) return;
+                update(value);
+                ResetEdges();
+                if (_sourceBitmap != null) UpdatePreview();
+            };
+            group.Children.Add(field);
+            row.Children.Add(group);
+            return field;
+        }
+        _marginField = Field("Outer margin (px)", _margin, value => _margin = value);
+        _gutterField = Field("Gutter (px)", _gutter, value => _gutter = value);
+        return row;
+    }
+
+    private View BuildStep1Content()
+    {
+        var v = new VerticalStackLayout { Spacing = 8 };
+        _pickButton = (new Button { Text = " Choose Image File", CornerRadius = 8, FontSize = 14, HeightRequest = 44 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _pickButton.Clicked += async (_, _) => await PickImageAsync();
+        v.Children.Add(_pickButton);
+        _imageInfoLabel = (new Label { Text = "No image selected.", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
+        v.Children.Add(_imageInfoLabel);
+        return v;
+    }
+
+    private View BuildStep2Content()
+    {
+        var v = new VerticalStackLayout { Spacing = 10 };
+        var wRow = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(new GridLength(60)),
+                new ColumnDefinition(new GridLength(38)),
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(new GridLength(38)),
+                new ColumnDefinition(new GridLength(60))
+            },
+            ColumnSpacing = 8
+        };
+        wRow.Add((new Label { Text = "Width", FontSize = 13, VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true), 0, 0);
+        var widthMinusBtn = (new Button
+        {
+            Text = "−",
+            FontSize = 16,
+            FontAttributes = FontAttributes.Bold,
+            HeightRequest = 36,
+            WidthRequest = 36,
+            CornerRadius = 6,
+            Padding = 0
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        widthMinusBtn.Clicked += (_, _) =>
+        {
+            _widthSlider.Value = Math.Max(
+                _widthSlider.Minimum,
+                _widthSlider.Value - 5);
+        };
+        wRow.Add(widthMinusBtn, 1, 0);
+        _widthSlider = new Slider { Minimum = 10, Maximum = 1000, Value = 100, IsEnabled = false };
+        _widthSlider.ValueChanged += OnSliderChanged;
+        wRow.Add(_widthSlider, 2, 0);
+        var widthPlusBtn = (new Button
+        {
+            Text = "+",
+            FontSize = 16,
+            FontAttributes = FontAttributes.Bold,
+            HeightRequest = 36,
+            WidthRequest = 36,
+            CornerRadius = 6,
+            Padding = 0
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        widthPlusBtn.Clicked += (_, _) =>
+        {
+            _widthSlider.Value = Math.Min(
+                _widthSlider.Maximum,
+                _widthSlider.Value + 5);
+        };
+        wRow.Add(widthPlusBtn, 3, 0);
+        _widthValueLabel = (new Label { Text = "100 px", FontSize = 12, VerticalOptions = LayoutOptions.Center, HorizontalTextAlignment = TextAlignment.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
+        wRow.Add(_widthValueLabel, 4, 0);
+        v.Children.Add(wRow);
+        var hRow = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(new GridLength(60)),
+                new ColumnDefinition(new GridLength(38)),
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(new GridLength(38)),
+                new ColumnDefinition(new GridLength(60))
+            },
+            ColumnSpacing = 8
+        };
+        hRow.Add((new Label { Text = "Height", FontSize = 13, VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true), 0, 0);
+        var heightMinusBtn = (new Button
+        {
+            Text = "−",
+            FontSize = 16,
+            FontAttributes = FontAttributes.Bold,
+            HeightRequest = 36,
+            WidthRequest = 36,
+            CornerRadius = 6,
+            Padding = 0
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        heightMinusBtn.Clicked += (_, _) =>
+        {
+            _heightSlider.Value = Math.Max(
+                _heightSlider.Minimum,
+                _heightSlider.Value - 5);
+        };
+        hRow.Add(heightMinusBtn, 1, 0);
+        _heightSlider = new Slider { Minimum = 10, Maximum = 1000, Value = 100, IsEnabled = false };
+        _heightSlider.ValueChanged += OnSliderChanged;
+        hRow.Add(_heightSlider, 2, 0);
+        var heightPlusBtn = (new Button
+        {
+            Text = "+",
+            FontSize = 16,
+            FontAttributes = FontAttributes.Bold,
+            HeightRequest = 36,
+            WidthRequest = 36,
+            CornerRadius = 6,
+            Padding = 0
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        heightPlusBtn.Clicked += (_, _) =>
+        {
+            _heightSlider.Value = Math.Min(
+                _heightSlider.Maximum,
+                _heightSlider.Value + 5);
+        };
+        hRow.Add(heightPlusBtn, 3, 0);
+        _heightValueLabel = (new Label { Text = "100 px", FontSize = 12, VerticalOptions = LayoutOptions.Center, HorizontalTextAlignment = TextAlignment.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
+        hRow.Add(_heightValueLabel, 4, 0);
+        v.Children.Add(hRow);
+
+        // Preset row
+        var presetRow = new HorizontalStackLayout { Spacing = 8 };
+
+        _presetPicker = (new Picker
+        {
+            Title = "No presets saved",
+            HorizontalOptions = LayoutOptions.FillAndExpand
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
+        _presetPicker.SelectedIndexChanged += (_, _) =>
+        {
+            ResetEdges();
+            if (_presetPicker.SelectedIndex < 0 ||
+                _presetPicker.SelectedIndex >= _presets.Count) return;
+            var p = _presets[_presetPicker.SelectedIndex];
+            // Apply preset values to sliders (clamp to current max)
+            if (p.Columns >= _options.MinimumColumns) _colsPicker.SelectedItem = p.Columns.ToString();
+            if (p.Rows >= _options.MinimumRows) _rowsPicker.SelectedItem = p.Rows.ToString();
+            int width = p.W > 0 ? p.W : _sourceBitmap == null ? _cellW :
+                Math.Max(1, (_sourceBitmap.Width - 2 * p.Margin - (Math.Max(1, p.Columns) - 1) * p.Gutter) / Math.Max(1, p.Columns));
+            int height = p.H > 0 ? p.H : _sourceBitmap == null ? _cellH :
+                Math.Max(1, (_sourceBitmap.Height - 2 * p.Margin - (Math.Max(1, p.Rows) - 1) * p.Gutter) / Math.Max(1, p.Rows));
+            _widthSlider.Value = Math.Min(width, _widthSlider.Maximum);
+            _heightSlider.Value = Math.Min(height, _heightSlider.Maximum);
+            // If image not yet picked, just store the values for later
+            _cellW = width;
+            _cellH = height;
+            _margin = p.Margin;
+            _gutter = p.Gutter;
+            if (_marginField != null) _marginField.Text = _margin.ToString();
+            if (_gutterField != null) _gutterField.Text = _gutter.ToString();
+            _widthValueLabel.Text = $"{_cellW} px";
+            _heightValueLabel.Text = $"{_cellH} px";
+            _options.OnPresetSelected?.Invoke(p);
+            UpdatePreview();
+        };
+        presetRow.Children.Add(_presetPicker);
+
+        var savePresetBtn = (new Button
+        {
+            Text = " Save Preset",
+            CornerRadius = 8,
+            FontSize = 12,
+            HeightRequest = 38,
+            Padding = new Thickness(10, 0)
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        savePresetBtn.Clicked += async (_, _) =>
+        {
+            string? name = await DisplayPromptAsync(
+                "Save Preset",
+                $"Name for {_cellW}×{_cellH}:",
+                "Save", "Cancel",
+                placeholder: "e.g. Instagram Square");
+            if (string.IsNullOrWhiteSpace(name)) return;
+
+            var saved = new GridCutPreset
+            {
+                Name = name.Trim(), W = _cellW, H = _cellH, Rows = _rows, Columns = _cols,
+                Margin = _margin, Gutter = _gutter
+            };
+            await _presetService.UpsertPresetAsync(_username,
+                _options.CustomizeSavedPreset?.Invoke(saved) ?? saved);
+            await LoadPresetsAsync();
+        };
+        presetRow.Children.Add(savePresetBtn);
+
+        var deletePresetBtn = (new Button
+        {
+            Text = "✕",
+            CornerRadius = 8,
+            FontSize = 13,
+            HeightRequest = 38,
+            WidthRequest = 38,
+            Padding = 0
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ErrorBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ErrorText);
+        deletePresetBtn.Clicked += async (_, _) =>
+        {
+            if (_presetPicker.SelectedIndex < 0 ||
+                _presetPicker.SelectedIndex >= _presets.Count)
+            {
+                await DisplayAlert("No preset selected",
+                    "Select a preset from the list first.", "OK");
+                return;
+            }
+            var p = _presets[_presetPicker.SelectedIndex];
+            bool confirm = await DisplayAlert("Delete Preset",
+                $"Delete '{p.Name}'?", "Delete", "Cancel");
+            if (!confirm) return;
+            await _presetService.DeletePresetAsync(_username, p.Id);
+            await LoadPresetsAsync();
+        };
+        presetRow.Children.Add(deletePresetBtn);
+
+        v.Children.Add(presetRow);
+
+        v.Children.Add((new Label { Text = "Sliders activate after an image is picked.", FontSize = 11, FontAttributes = FontAttributes.Italic }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true));
+        return v;
+    }
+
+    private View BuildStep3Content()
+    {
+        var v = new VerticalStackLayout { Spacing = 14 };
+
+        var cellCol = new VerticalStackLayout
+        {
+            Spacing = 6,
+            HorizontalOptions = LayoutOptions.Center
+        };
+        cellCol.Children.Add((new Label
+        {
+            Text = "Cell preview (top-left panel):",
+            FontSize = 13,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
+        _previewLabel = (new Label
+        {
+            Text = "Pick an image and adjust sliders to see the crop preview.",
+            FontSize = 12,
+            HorizontalTextAlignment = TextAlignment.Center
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
+        cellCol.Children.Add(_previewLabel);
+        _previewImage = new Image
+        {
+            HeightRequest = 260,
+            Aspect = Aspect.AspectFit,
+            IsVisible = false,
+            HorizontalOptions = LayoutOptions.Center
+        };
+        var cropTap = new TapGestureRecognizer();
+        cropTap.Tapped += async (_, _) =>
+        {
+            if (_previewImage.Source == null || !_previewImage.IsVisible) return;
+            await Navigation.PushAsync(new FullScreenImagePage(_previewImage.Source));
+        };
+        _previewImage.GestureRecognizers.Add(cropTap);
+        cellCol.Children.Add(_previewImage);
+        _cropPreviewHint = (new Label
+        {
+            Text = "Tap to fullscreen",
+            FontSize = 11,
+            FontAttributes = FontAttributes.Italic,
+            HorizontalOptions = LayoutOptions.Center,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true);
+        cellCol.Children.Add(_cropPreviewHint);
+        v.Children.Add(cellCol);
+
+        // ── GRID PREVIEW (full width, as before) ──────────────────────
+        _gridHeaderLabel = (new Label
+        {
+            Text = "Grid preview (full image with numbered cells):",
+            FontSize = 13,
+            FontAttributes = FontAttributes.Bold,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
+        v.Children.Add(_gridHeaderLabel);
+
+        _gridPreviewLabel = (new Label
+        {
+            Text = "",
+            FontSize = 12,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
+        v.Children.Add(_gridPreviewLabel);
+
+        _gridPreviewImage = new Image
+        {
+            HeightRequest = 760,
+            Aspect = Aspect.AspectFit,
+            IsVisible = false,
+            HorizontalOptions = LayoutOptions.Fill
+        };
+        var gridTap = new TapGestureRecognizer();
+        gridTap.Tapped += async (_, _) =>
+        {
+            if (_gridPreviewImage.Source == null || !_gridPreviewImage.IsVisible) return;
+            await Navigation.PushAsync(new FullScreenImagePage(
+                _cleanImageBytes ?? _gridImageBytes ?? Array.Empty<byte>(),
+                _selected,
+                _imagePixelW,
+                _imagePixelH,
+                BuildGeometry(),
+                updatedSelection =>
+                {
+                    for (int r = 0; r < _selected.GetLength(0); r++)
+                        for (int c = 0; c < _selected.GetLength(1); c++)
+                            _selected[r, c] = updatedSelection[r, c];
+                    MainThread.BeginInvokeOnMainThread(() =>
+                    {
+                        for (int r = 0; r < _selected.GetLength(0); r++)
+                            for (int c = 0; c < _selected.GetLength(1); c++)
+                                if (_selectionButtons[r, c] != null)
+                                    ApplyButtonStyle(_selectionButtons[r, c], _selected[r, c]);
+                        UpdateSelectionHint();
+                    });
+                },
+                geo =>
+                {
+                    _colEdges = geo.ColEdges;
+                    _rowEdges = geo.RowEdges;
+                    _bottomTop = geo.SeparateBottom ? geo.BottomTop : null;
+                    _bottomColEdges = geo.SeparateBottom ? geo.BottomColEdges : null;
+                    MainThread.BeginInvokeOnMainThread(UpdatePreview);
+                }));
+        };
+        _gridPreviewImage.GestureRecognizers.Add(gridTap);
+        v.Children.Add(_gridPreviewImage);
+        _gridPreviewHint = (new Label
+        {
+            Text = "Tap to fullscreen",
+            FontSize = 11,
+            FontAttributes = FontAttributes.Italic,
+            HorizontalOptions = LayoutOptions.Center,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true);
+        v.Children.Add(_gridPreviewHint);
+
+        // ── SELECTION GRID ────────────────────────────────────────────
+        _selectionHeader = (new Label
+        {
+            Text = "Select panels to crop:",
+            FontSize = 13,
+            FontAttributes = FontAttributes.Bold,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
+        v.Children.Add(_selectionHeader);
+
+        _selectionGrid = new Grid { ColumnSpacing = 4, RowSpacing = 4, IsVisible = false };
+        RebuildSelectionGrid();
+        v.Children.Add(_selectionGrid);
+
+        _selectAllRow = new HorizontalStackLayout { Spacing = 8, IsVisible = false };
+
+        var selectAllBtn = (new Button
+        {
+            Text = "Select All",
+            CornerRadius = 8,
+            FontSize = 12,
+            HeightRequest = 36,
+            Padding = new Thickness(12, 0)
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        selectAllBtn.Clicked += (_, _) =>
+        {
+            for (int r = 0; r < _selected.GetLength(0); r++)
+                for (int c = 0; c < _selected.GetLength(1); c++)
+                {
+                    if (_selectionButtons[r, c] == null) continue;
+                    _selected[r, c] = true;
+                    ApplyButtonStyle(_selectionButtons[r, c], true);
+                }
+            UpdateSelectionHint();
+        };
+        _selectAllRow.Children.Add(selectAllBtn);
+
+        var deselectAllBtn = (new Button
+        {
+            Text = "Deselect All",
+            CornerRadius = 8,
+            FontSize = 12,
+            HeightRequest = 36,
+            Padding = new Thickness(12, 0)
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        deselectAllBtn.Clicked += (_, _) =>
+        {
+            for (int r = 0; r < _selected.GetLength(0); r++)
+                for (int c = 0; c < _selected.GetLength(1); c++)
+                {
+                    if (_selectionButtons[r, c] == null) continue;
+                    _selected[r, c] = false;
+                    ApplyButtonStyle(_selectionButtons[r, c], false);
+                }
+            UpdateSelectionHint();
+        };
+        _selectAllRow.Children.Add(deselectAllBtn);
+        v.Children.Add(_selectAllRow);
+
+        _selectionHintLabel = (new Label
+        {
+            Text = "No panels selected.",
+            FontSize = 12,
+            IsVisible = false
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true);
+        v.Children.Add(_selectionHintLabel);
+
+        _cropButton = (new Button
+        {
+            Text = "✂️ Crop & Save Selected Panels",
+            CornerRadius = 8,
+            FontSize = 14,
+            HeightRequest = 44,
+            FontAttributes = FontAttributes.Bold,
+            IsVisible = false
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _cropButton.Text = _options.CropButtonText;
+        _cropButton.Clicked += async (_, _) => await CropAndSaveAsync();
+        v.Children.Add(_cropButton);
+
+        return v;
+    }
+
+    private void RebuildSelectionGrid()
+    {
+        var g = BuildGeometry();
+        int mainRows = g.MainRows;
+        int totalRows = g.SeparateBottom ? mainRows + 1 : mainRows;
+
+        _selected = new bool[totalRows, Math.Max(_cols, _bottomCols)];
+        _selectionButtons = new Button[totalRows, Math.Max(_cols, _bottomCols)];
+
+        _selectionGrid.Children.Clear();
+        _selectionGrid.RowDefinitions.Clear();
+        _selectionGrid.ColumnDefinitions.Clear();
+
+        int gridCols = _separateBottomRow ? Math.Max(_cols, _bottomCols) : _cols;
+        for (int c = 0; c < gridCols; c++)
+            _selectionGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        for (int r = 0; r < totalRows; r++)
+            _selectionGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+        for (int r = 0; r < mainRows; r++)
+        {
+            for (int c = 0; c < _cols; c++)
+            {
+                int panelNumber = r * _cols + c + 1;
+                int capturedR = r, capturedC = c;
+                var btn = (new Button
+                {
+                    Text = panelNumber.ToString(),
+                    FontSize = 16,
+                    FontAttributes = FontAttributes.Bold,
+                    HeightRequest = 64,
+                    CornerRadius = 8,
+                    Padding = 0,
+                    HorizontalOptions = LayoutOptions.Fill
+                }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
+                _selected[r, c] = _options.SelectAllInitially;
+                ApplyButtonStyle(btn, _selected[r, c]);
+                btn.Clicked += (_, _) =>
+                {
+                    _selected[capturedR, capturedC] = !_selected[capturedR, capturedC];
+                    ApplyButtonStyle(btn, _selected[capturedR, capturedC]);
+                    UpdateSelectionHint();
+                };
+                _selectionButtons[r, c] = btn;
+                _selectionGrid.Add(btn, c, r);
+            }
+        }
+
+        if (_separateBottomRow)
+        {
+            int stripOffset = mainRows * _cols;
+            for (int c = 0; c < _bottomCols; c++)
+            {
+                int panelNumber = stripOffset + c + 1;
+                int capturedC = c;
+                var btn = (new Button
+                {
+                    Text = $"B{panelNumber}",
+                    FontSize = 14, FontAttributes = FontAttributes.Bold,
+                    HeightRequest = 64, CornerRadius = 8, Padding = 0,
+                    HorizontalOptions = LayoutOptions.Fill
+                }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground).ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
+                btn.Clicked += (_, _) =>
+                {
+                    _selected[mainRows, capturedC] = !_selected[mainRows, capturedC];
+                    ApplyButtonStyle(btn, _selected[mainRows, capturedC]);
+                    UpdateSelectionHint();
+                };
+                _selectionButtons[mainRows, c] = btn;
+                _selectionGrid.Add(btn, c, mainRows);
+            }
+        }
+
+        UpdateSelectionHint();
+    }
+
+    private async Task PickImageAsync()
+    {
+        try
+        {
+            var sources = await _options.PickSourcesAsync();
+            if (sources.Count == 0) return;
+            _sources = sources;
+            await LoadSourceAsync(0);
+        }
+        catch (Exception ex) { await DisplayAlert("Error", $"Failed to open image: {ex.Message}", "OK"); }
+    }
+
+    private async Task LoadSourceAsync(int index)
+    {
+        _sourceIndex = index;
+        _source = _sources[index];
+        await using var stream = await _source.OpenReadAsync();
+        using var memory = new MemoryStream();
+        await stream.CopyToAsync(memory);
+        _sourceBytes = memory.ToArray();
+        _sourceBitmap?.Dispose();
+        _sourceBitmap = SKBitmap.Decode(_sourceBytes) ??
+            throw new InvalidOperationException($"Could not decode {_source.Name}.");
+        ResetEdges();
+        using (var cleanImage = SKImage.FromBitmap(_sourceBitmap))
+        using (var cleanData = cleanImage.Encode(SKEncodedImageFormat.Png, 100))
+            _cleanImageBytes = cleanData.ToArray();
+        int imgW = _sourceBitmap.Width;
+        int imgH = _sourceBitmap.Height;
+        if (index == 0 && _options.InitialPreset is { W: <= 0 } initial && initial.Columns >= 1)
+            _cellW = Math.Max(1, (imgW - 2 * initial.Margin - (initial.Columns - 1) * initial.Gutter) / initial.Columns);
+        if (index == 0 && _options.InitialPreset is { H: <= 0 } initialRows && initialRows.Rows >= 1)
+            _cellH = Math.Max(1, (imgH - 2 * initialRows.Margin - (initialRows.Rows - 1) * initialRows.Gutter) / initialRows.Rows);
+        _imageInfoLabel.Text = $"{_source.Name} — {imgW} × {imgH} px" +
+            (_sources.Count > 1 ? $" — image {index + 1} of {_sources.Count}" : "");
+        _widthSlider.Maximum = imgW;
+        _widthSlider.Value = Math.Min(_cellW, imgW);
+        _heightSlider.Maximum = imgH;
+        _heightSlider.Value = Math.Min(_cellH, imgH);
+        _widthSlider.IsEnabled = true;
+        _heightSlider.IsEnabled = true;
+        UpdatePreview();
+    }
+
+    private void OnSliderChanged(object? sender, ValueChangedEventArgs e)
+    {
+        ResetEdges();
+        _cellW = (int)Math.Round(_widthSlider.Value);
+        _cellH = (int)Math.Round(_heightSlider.Value);
+        _widthValueLabel.Text = $"{_cellW} px";
+        _heightValueLabel.Text = $"{_cellH} px";
+        UpdatePreview();
+    }
+
+    private void UpdatePreview()
+    {
+        if (_sourceBitmap == null) return;
+
+        int imgW = _sourceBitmap.Width;
+        int imgH = _sourceBitmap.Height;
+        var g = BuildGeometry();
+
+        // ── Crop preview: top-left cell ──────────────────────────────
+        {
+            var srcRect = g.MainCellRect(0, 0, imgW, imgH);
+            int left = srcRect.Left;
+            int top = srcRect.Top;
+            if (srcRect.Right <= left || srcRect.Bottom <= top)
+            {
+                _previewImage.IsVisible = false;
+                _gridPreviewImage.IsVisible = false;
+                _previewLabel.Text = "Cuts are outside the image. Reduce spacing or cell size.";
+                return;
+            }
+            int right = Math.Clamp(srcRect.Right, left + 1, imgW);
+            int bottom = Math.Clamp(srcRect.Bottom, top + 1, imgH);
+            int cellW = right - left;
+            int cellH = bottom - top;
+            srcRect = new SKRectI(left, top, right, bottom);
+            using var cropped = new SKBitmap(cellW, cellH);
+            using var canvas = new SKCanvas(cropped);
+            canvas.DrawBitmap(_sourceBitmap, srcRect, new SKRect(0, 0, cellW, cellH));
+            using var image = SKImage.FromBitmap(cropped);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            var bytes = data.ToArray();
+            _previewImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
+            _previewImage.IsVisible = true;
+            _cropPreviewHint.IsVisible = true;
+            _previewLabel.Text = $"Top-left panel: {cellW} × {cellH} px";
+        }
+
+        // ── Grid preview ──────────────────────────────────────────────
+        {
+            _imagePixelW = imgW;
+            _imagePixelH = imgH;
+            using var gridBmp = new SKBitmap(imgW, imgH);
+            using var gridCanvas = new SKCanvas(gridBmp);
+            gridCanvas.DrawBitmap(_sourceBitmap, 0, 0);
+            using var linePaint = new SKPaint
+            {
+                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()).WithAlpha(200),
+                StrokeWidth = 2, IsAntialias = true, Style = SKPaintStyle.Stroke
+            };
+            using var yellowPaint = new SKPaint
+            {
+                Color = new SKColor(AppColors.Get(ThemeKey.WarningButtonBackground).ToUint()).WithAlpha(230),
+                StrokeWidth = 3, IsAntialias = true, Style = SKPaintStyle.Stroke
+            };
+            for (int c = 1; c <= g.Cols; c++)
+                gridCanvas.DrawLine(g.ColEdges[c], 0, g.ColEdges[c],
+                    g.RowEdges[g.MainRows], linePaint);
+            for (int r = 1; r <= g.MainRows; r++)
+                gridCanvas.DrawLine(0, g.RowEdges[r], g.ColEdges[g.Cols],
+                    g.RowEdges[r], linePaint);
+            if (g.SeparateBottom)
+            {
+                gridCanvas.DrawLine(0, g.BottomTop, imgW, g.BottomTop, yellowPaint);
+                for (int c = 1; c <= g.BottomCols; c++)
+                    gridCanvas.DrawLine(g.BottomColEdges[c], g.BottomTop,
+                        g.BottomColEdges[c], imgH, yellowPaint);
+            }
+
+            using var textPaint = new SKPaint
+            {
+                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()),
+                TextSize = Math.Max(20, (g.ColEdges[1] - g.ColEdges[0]) / 8f),
+                IsAntialias = true, FakeBoldText = true
+            };
+            using var shadowPaint = new SKPaint
+            {
+                Color = new SKColor(AppColors.Get(ThemeKey.Overlay).ToUint()).WithAlpha(180),
+                TextSize = textPaint.TextSize, IsAntialias = true, FakeBoldText = true
+            };
+            for (int r = 0; r < g.MainRows; r++)
+            {
+                for (int c = 0; c < g.Cols; c++)
+                {
+                    int panel = r * g.Cols + c + 1;
+                    float tx = g.ColEdges[c] +
+                        (g.ColEdges[c + 1] - g.ColEdges[c]) * 0.08f;
+                    float ty = g.RowEdges[r] + textPaint.TextSize +
+                        (g.RowEdges[r + 1] - g.RowEdges[r]) * 0.05f;
+                    gridCanvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
+                    gridCanvas.DrawText(panel.ToString(), tx, ty, textPaint);
+                }
+            }
+            if (g.SeparateBottom)
+            {
+                int stripOffset = g.MainRows * g.Cols;
+                for (int c = 0; c < g.BottomCols; c++)
+                {
+                    int panel = stripOffset + c + 1;
+                    float tx = g.BottomColEdges[c] +
+                        (g.BottomColEdges[c + 1] - g.BottomColEdges[c]) * 0.08f;
+                    float ty = g.BottomTop + textPaint.TextSize +
+                        (imgH - g.BottomTop) * 0.05f;
+                    gridCanvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
+                    gridCanvas.DrawText(panel.ToString(), tx, ty, textPaint);
+                }
+            }
+            using var gridImage = SKImage.FromBitmap(gridBmp);
+            using var gridData = gridImage.Encode(SKEncodedImageFormat.Png, 90);
+            var gridBytes = gridData.ToArray();
+            _gridImageBytes = gridBytes;
+            _gridPreviewImage.Source = ImageSource.FromStream(
+                () => new MemoryStream(gridBytes));
+            _gridPreviewImage.IsVisible = true;
+            _gridPreviewHint.IsVisible = true;
+            _gridPreviewLabel.Text =
+                $"Full grid: {imgW}×{imgH} px — {_cols}×{g.MainRows} main" +
+                (g.SeparateBottom ? $" + {_bottomCols} bottom strip" : "");
+            _gridPreviewLabel.IsVisible = true;
+            _gridHeaderLabel.IsVisible = true;
+        }
+
+        _selectionHeader.IsVisible = true;
+        _selectionGrid.IsVisible = true;
+        _selectAllRow.IsVisible = true;
+        _selectionHintLabel.IsVisible = true;
+        UpdateSelectionHint();
+        _statusLabel.IsVisible = false;
+    }
+
+    private async Task CropAndSaveAsync()
+    {
+        if (_sourceBitmap == null || _source == null || _sourceBytes == null) return;
+
+        var g = BuildGeometry();
+        int mainRows = g.MainRows;
+        int totalRows = g.SeparateBottom ? mainRows + 1 : mainRows;
+        int selectedCount = 0;
+        for (int r = 0; r < totalRows; r++)
+            for (int c = 0; c < _selected.GetLength(1); c++)
+                if (_selected[r, c]) selectedCount++;
+        if (selectedCount == 0)
+        {
+            await DisplayAlert("Nothing to crop",
+                "Select at least one panel first.", "OK");
+            return;
+        }
+
+        if (_options.BeforeCropAsync != null && await _options.BeforeCropAsync() is { } reason)
+        {
+            await DisplayAlert("Cannot crop", reason, "OK");
+            return;
+        }
+
+        _cropButton.IsEnabled = false;
+        _cropButton.Text = "Cropping…";
+        var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        try
+        {
+            var panels = await Task.Run(() =>
+            {
+                var result = new List<GridCutPanel>();
+                for (int row = 0; row < mainRows; row++)
+                {
+                    for (int col = 0; col < g.Cols; col++)
+                    {
+                        if (!_selected[row, col]) continue;
+
+                        int panelNumber = row * g.Cols + col + 1;
+                        var srcRect = g.MainCellRect(row, col, _sourceBitmap.Width, _sourceBitmap.Height);
+                        int x = srcRect.Left;
+                        int y = srcRect.Top;
+                        int right = srcRect.Right;
+                        int bottom = srcRect.Bottom;
+                        int actualW = right - x;
+                        int actualH = bottom - y;
+                        if (actualW <= 0 || actualH <= 0) continue;
+
+                        using var cropped = new SKBitmap(actualW, actualH);
+                        using var cropCanvas = new SKCanvas(cropped);
+                        cropCanvas.DrawBitmap(_sourceBitmap, srcRect,
+                            new SKRect(0, 0, actualW, actualH));
+
+                        using var image = SKImage.FromBitmap(cropped);
+                        using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+                        result.Add(new GridCutPanel(row, col,
+                            $"panel_{panelNumber:D2}_{timestamp}.png", encoded.ToArray(), srcRect));
+                    }
+                }
+
+                if (g.SeparateBottom)
+                {
+                    int stripOffset = mainRows * g.Cols;
+                    for (int col = 0; col < g.BottomCols; col++)
+                    {
+                        if (!_selected[mainRows, col]) continue;
+                        int panelNumber = stripOffset + col + 1;
+                        int x = Math.Clamp(g.BottomColEdges[col], 0, _sourceBitmap.Width);
+                        int y = Math.Clamp(g.BottomTop, 0, _sourceBitmap.Height);
+                        int right = Math.Clamp(g.BottomColEdges[col + 1], 0, _sourceBitmap.Width);
+                        int actualW = right - x;
+                        int actualH = _sourceBitmap.Height - y;
+                        if (actualW <= 0 || actualH <= 0) continue;
+                        var srcRect = new SKRectI(x, y, right, _sourceBitmap.Height);
+                        using var cropped = new SKBitmap(actualW, actualH);
+                        using var cropCanvas = new SKCanvas(cropped);
+                        cropCanvas.DrawBitmap(_sourceBitmap, srcRect, new SKRect(0, 0, actualW, actualH));
+                        using var image = SKImage.FromBitmap(cropped);
+                        using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+                        result.Add(new GridCutPanel(mainRows, col,
+                            $"strip_{panelNumber:D2}_{timestamp}.png", encoded.ToArray(), srcRect));
+                    }
+                }
+                return result;
+            });
+
+            if (panels.Count == 0)
+            {
+                await DisplayAlert("Nothing to crop",
+                    "No valid panels could be cropped.", "OK");
+                return;
+            }
+
+            var output = new GridCuttingResult(_source, _sourceBytes, g.Clone(), panels);
+            string savedLocation = await _options.OutputAsync(output);
+
+            _statusLabel.Text = $"✓ {panels.Count} panels saved to:\n{savedLocation}";
+            _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1, classifyPageText: true);
+            _statusLabel.IsVisible = true;
+
+            if (_options.ShowSuccessAlert)
+                await DisplayAlert("Done", $"{panels.Count} panels saved to:\n{savedLocation}", "OK");
+            if (_options.AfterCropAsync != null) await _options.AfterCropAsync(this, output);
+            if (_sourceIndex + 1 < _sources.Count)
+            {
+                await LoadSourceAsync(_sourceIndex + 1);
+                _statusLabel.Text = $"Image {_sourceIndex + 1} of {_sources.Count}: adjust cut lines, then crop.";
+                _statusLabel.IsVisible = true;
+            }
+            else if (_options.CloseAfterLastSource)
+                await Navigation.PopAsync();
+        }
+        catch (Exception ex)
+        {
+            _statusLabel.Text = $"Error: {ex.Message}";
+            _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
+            _statusLabel.IsVisible = true;
+            await DisplayAlert("Error", ex.Message, "OK");
+        }
+        finally
+        {
+            _cropButton.IsEnabled = true;
+            _cropButton.Text = _options.CropButtonText;
+        }
+    }
+
+    private static void ApplyButtonStyle(Button btn, bool selected)
+    {
+        btn.ThemeColor(VisualElement.BackgroundColorProperty, selected ? ThemeKey.ButtonPrimaryBackground : ThemeKey.Separator);
+        btn.ThemeColor(Button.TextColorProperty, selected ? ThemeKey.ButtonPrimaryText : ThemeKey.CardText1);
+    }
+
+    private void UpdateSelectionHint()
+    {
+        int count = 0;
+        for (int r = 0; r < _selected.GetLength(0); r++)
+            for (int c = 0; c < _selected.GetLength(1); c++)
+                if (_selected[r, c]) count++;
+
+        if (_selectionHintLabel == null || _cropButton == null) return;
+
+        _selectionHintLabel.Text = count == 0
+            ? "No panels selected."
+            : $"{count} panel{(count == 1 ? "" : "s")} selected.";
+        _selectionHintLabel.ThemeColor(Label.TextColorProperty, count == 0 ? ThemeKey.CardText3 : ThemeKey.InfoText, ThemeKey.PageText1, classifyPageText: true);
+        _cropButton.IsVisible = count > 0;
+    }
+
+    private async Task LoadPresetsAsync()
+    {
+        _presets = await _presetService.GetPresetsAsync(_username, _options.ImportedPresets);
+        RefreshPresetPicker();
+    }
+
+    private void RefreshPresetPicker()
+    {
+        _presetPicker.Items.Clear();
+        foreach (var p in _presets)
+            _presetPicker.Items.Add($"{p.Name} ({p.W}×{p.H})");
+        _presetPicker.Title = _presets.Count == 0
+            ? "No presets saved"
+            : "Load a preset…";
+        _presetPicker.SelectedIndex = -1;
+    }
+
+    protected override void OnDisappearing()
+    {
+        base.OnDisappearing();
+        // Do not dispose here — navigation to sub-pages (e.g. fullscreen)
+        // triggers OnDisappearing and would destroy the bitmap.
+        // Bitmap is disposed when a new image is picked or page is GC'd.
+    }
+
+}

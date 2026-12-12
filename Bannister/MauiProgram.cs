@@ -156,6 +156,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<HookWordService>();
         builder.Services.AddSingleton<HookPrefixService>();
         builder.Services.AddSingleton<CropPresetService>();
+        builder.Services.AddSingleton<GridCutPresetStore>();
 #if ANDROID
         builder.Services.AddSingleton<IPanelSaver, Bannister.Platforms.Android.AndroidPanelSaver>();
 #elif WINDOWS
