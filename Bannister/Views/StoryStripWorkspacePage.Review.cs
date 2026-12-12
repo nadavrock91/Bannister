@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using Bannister.Services;
 
 namespace Bannister.Views;
@@ -18,7 +17,7 @@ public sealed partial class StoryStripWorkspacePage
 
     private async Task ShowReviewAsync()
     {
-        var frames = _project.Frames.Where(f => f.RoundId == ActiveRound.Id).ToList();
+        var frames = OrderedFrames(_project.Frames.Where(f => f.RoundId == ActiveRound.Id)).ToList();
         if (frames.Count == 0)
         {
             await StoryStripDialogs.NoticeAsync(this, "Review", "Import a grid into this round first.");
@@ -137,53 +136,8 @@ public sealed partial class StoryStripWorkspacePage
 
     private async Task ShowOtherRoundsAsync()
     {
-        var other = _project.Frames.Where(f => f.RoundId != ActiveRound.Id &&
-            f.Review is "Candidate" or "Winner").ToList();
-        if (other.Count == 0)
-        {
-            await StoryStripDialogs.NoticeAsync(this, "Other rounds", "No candidates or winners in other rounds yet.");
-            return;
-        }
-        var body = new VerticalStackLayout { Spacing = 5 };
-        var picker = new Picker { Title = "Filter round" };
-        var rounds = _project.Rounds.Where(r => r.Id != ActiveRound.Id && other.Any(f => f.RoundId == r.Id)).ToList();
-        picker.ItemsSource = new[] { "All rounds" }.Concat(rounds.Select(r => r.Name)).ToList();
-        picker.SelectedIndex = 0;
-        StoryStripDialogs.StylePicker(picker);
-        body.Children.Add(picker);
-        var items = new ObservableCollection<StoryTile>();
-        var list = new CollectionView { ItemsSource = items, HeightRequest = 490,
-            ItemsLayout = new GridItemsLayout(DeviceInfo.Idiom == DeviceIdiom.Phone ? 2 : 4,
-                ItemsLayoutOrientation.Vertical),
-            ItemTemplate = new DataTemplate(() =>
-            {
-                var stack = new VerticalStackLayout { Spacing = 2 };
-                var image = new Image { Aspect = Aspect.AspectFit,
-                    HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 220 : 250 };
-                image.SetBinding(Image.SourceProperty, nameof(StoryTile.Path));
-                stack.Children.Add(image);
-                var place = StoryStripDialogs.Button("Place +");
-                place.Clicked += async (sender, _) =>
-                {
-                    if ((sender as Button)?.BindingContext is StoryTile tile) await PlaceAsync(tile.Frame);
-                };
-                stack.Children.Add(place); return stack;
-            }) };
-        void Refresh()
-        {
-            items.Clear();
-            string? id = picker.SelectedIndex > 0 ? rounds[picker.SelectedIndex - 1].Id : null;
-            foreach (var frame in other.Where(f => id == null || f.RoundId == id))
-                items.Add(new StoryTile(frame, _store.ImagePath(_project, frame.ThumbnailFile)));
-        }
-        picker.SelectedIndexChanged += (_, _) => Refresh(); Refresh();
-        body.Children.Add(list);
-        var done = new TaskCompletionSource();
-        var close = StoryStripDialogs.Button("Done", ThemeKey.NeutralButtonBackground);
-        ViewportPopupHandle? popup = null;
-        close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
-        popup = ViewportPopup.Show(this, body, close,
-            StoryStripDialogs.Label("Candidates and winners from other rounds", ThemeKey.CardText1, 18), 900, 800);
-        await done.Task;
+        var selected = await PickFrameAsync("Candidates and winners from other rounds",
+            _project.Frames.Where(f => f.RoundId != ActiveRound.Id), true);
+        if (selected != null) await PlaceAsync(selected);
     }
 }

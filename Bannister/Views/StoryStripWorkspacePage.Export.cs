@@ -76,7 +76,7 @@ public sealed partial class StoryStripWorkspacePage
                     [(image, "context.png")], Prompt());
                 if (sharing) await _files.ShareFileAsync(package, "Story context");
                 else if (await _files.SaveFileAsync(package, Path.GetFileName(package)) == null) return;
-                await NewRoundAsync(strip.Id, alternative ? position : count);
+                await EnsurePoolAsync(strip.Id, alternative ? position : count, true);
                 popup?.Close(); done.TrySetResult();
             }
             catch (Exception ex) { await StoryStripDialogs.NoticeAsync(this, "Export failed", ex.Message); }

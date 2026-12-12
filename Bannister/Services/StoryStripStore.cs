@@ -17,6 +17,8 @@ public sealed class StoryStripProject
     public string ActiveRoundId { get; set; } = "";
     public string ActiveStripId { get; set; } = "";
     public string ReviewFilter { get; set; } = "Unreviewed";
+    public int ReviewPage { get; set; } = 1;
+    public int ReviewPageSize { get; set; } = 24;
     public string ActiveView { get; set; } = "Grid";
     public int SelectedSlot { get; set; } = -1;
     public string LastPresetId { get; set; } = "";
@@ -118,6 +120,7 @@ public sealed class StoryFrame
     public int StripIndex { get; set; } = -1;
     public int FrameIndex { get; set; } = -1;
     public string Review { get; set; } = "Unreviewed";
+    public DateTime ImportedUtc { get; set; }
 }
 
 public sealed class StoryStrip
@@ -128,6 +131,7 @@ public sealed class StoryStrip
     public string DerivedFromStripId { get; set; } = "";
     public string GeneratedFromGridId { get; set; } = "";
     public List<string?> Slots { get; set; } = [];
+    public string StartImageFile { get; set; } = "";
 }
 
 public sealed class StoryStripStore
@@ -248,6 +252,7 @@ public sealed class StoryStripStore
             var frame = new StoryFrame
             {
                 RoundId = round.Id, GridId = grid.Id,
+                ImportedUtc = grid.ImportedUtc,
                 Row = panel.Row, Column = panel.Column,
                 StripIndex = configuration.RowsAreStrips ? panel.Row : -1,
                 FrameIndex = configuration.RowsAreStrips ? panel.Column : -1,
@@ -283,6 +288,34 @@ public sealed class StoryStripStore
         await using (var target = File.Create(ImagePath(project, relative))) await source.CopyToAsync(target);
         frame.FullResolutionFile = relative;
         await SaveAsync(project);
+    }
+
+    public async Task<StoryFrame> AddStartFrameAsync(StoryStripProject project, StoryStrip strip,
+        AgentBatchInputFile input)
+    {
+        Directory.CreateDirectory(Path.Combine(Folder(project.Id), "media"));
+        var round = new StoryRound { Name = $"{strip.Name} · start frame",
+            TargetStripId = strip.Id, TargetPosition = 0 };
+        var frame = new StoryFrame
+        {
+            RoundId = round.Id, Review = "Winner", ImportedUtc = DateTime.UtcNow,
+            ImageFile = $"media/{Guid.NewGuid():N}{SafeExtension(input.FileName)}",
+            ThumbnailFile = $"media/{Guid.NewGuid():N}_thumb.png"
+        };
+        await using (var source = await input.OpenReadAsync())
+        await using (var target = File.Create(ImagePath(project, frame.ImageFile)))
+            await source.CopyToAsync(target);
+        using var original = SKBitmap.Decode(ImagePath(project, frame.ImageFile)) ??
+            throw new InvalidOperationException("Could not decode the start frame.");
+        int width = Math.Min(240, original.Width);
+        int height = Math.Max(1, (int)Math.Round((double)original.Height * width / original.Width));
+        using var thumb = original.Resize(new SKImageInfo(width, height), SKFilterQuality.Medium) ?? original.Copy();
+        await WritePngAsync(ImagePath(project, frame.ThumbnailFile), thumb);
+        frame.FullResolutionFile = frame.ImageFile;
+        project.Rounds.Add(round);
+        project.Frames.Add(frame);
+        await SaveAsync(project);
+        return frame;
     }
 
     public async Task<string> BuildNumberedImageAsync(StoryStripProject project,

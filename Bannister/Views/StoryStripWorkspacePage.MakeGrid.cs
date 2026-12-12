@@ -98,7 +98,8 @@ public sealed partial class StoryStripWorkspacePage
             if (!roundCreated)
             {
                 string shortIdea = idea.Length > 36 ? idea[..36].TrimEnd() + "…" : idea;
-                var round = new StoryRound { Name = $"{selected.Columns}×{selected.Rows} grid · {shortIdea}" };
+                var round = new StoryRound { Name = $"{selected.Columns}×{selected.Rows} grid · {shortIdea}",
+                    TargetStripId = ActiveStrip.Id, TargetPosition = NextEmptyPosition(ActiveStrip) };
                 _project.Rounds.Add(round);
                 _project.ActiveRoundId = round.Id;
                 _project.ReviewFilter = "Unreviewed";
