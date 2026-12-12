@@ -330,10 +330,13 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         var interviews = await _service.GetInterviewsAsync(_auth.CurrentUsername, companion.Id);
         if (_selectedInterview != null)
             _selectedInterview = interviews.FirstOrDefault(x => x.Id == _selectedInterview.Id);
-        var interviewActions = new HorizontalStackLayout { Spacing = 8 };
+        var interviewActions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         var start = Button("Start Interview", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
         start.Clicked += async (_, _) => await StartInterviewAsync(companion, allGames);
         interviewActions.Children.Add(start);
+        var gameInterview = Button("Interview about a game", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
+        gameInterview.Clicked += async (_, _) => await InterviewAboutGameAsync();
+        interviewActions.Children.Add(gameInterview);
         var history = Button($"Interview History ({interviews.Count})", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         history.Clicked += async (_, _) => await Navigation.PushAsync(new CompanionInterviewHistoryPage(
             _auth.CurrentUsername,
@@ -687,6 +690,46 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         string ideaNote = saved.IdeaLoggingFailures > 0 ? "\nCould not log the data point to Ideas." : "";
         await DisplayAlert("Data Point Added", $"Data point saved.{ideaNote}{AwardMessage([saved.Award])}", "OK");
         await RefreshAsync();
+    }
+
+    private async Task InterviewAboutGameAsync()
+    {
+        var visible = GameDisplayRules.Apply(
+            await _games.GetGamesAsync(_auth.CurrentUsername),
+            _privacyMode.GetDisplayMode(_auth.CurrentUsername));
+        if (visible.Count == 0)
+        {
+            await DisplayAlert("Interview about a game", "No games are visible in this mode.", "OK");
+            return;
+        }
+        var picker = new Picker { Title = "Game", ItemsSource = visible.Select(game => game.DisplayName).ToList(),
+            SelectedIndex = 0 };
+        picker.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var heading = (new Label { Text = "Interview about a game", FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var body = new VerticalStackLayout { Spacing = 10, Children = { heading, picker } };
+        var choose = Button("Continue", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
+        var cancel = Button("Cancel", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+        var footer = new HorizontalStackLayout { Spacing = 8, Children = { cancel, choose } };
+        var popup = ViewportPopup.Show(this, body, footer, maximumWidth: 500, maximumHeight: 500);
+        cancel.Clicked += (_, _) => popup.Close();
+        choose.Clicked += async (_, _) =>
+        {
+            int selected = picker.SelectedIndex;
+            if (selected < 0 || selected >= visible.Count) return;
+            var game = visible[selected];
+            popup.Close();
+            if (!GameDisplayRules.AllowsVisibility(game.GameVisibility,
+                _privacyMode.GetDisplayMode(_auth.CurrentUsername)))
+            {
+                await DisplayAlert("Mode changed", "Choose a game visible in the current mode.", "OK");
+                return;
+            }
+            if (await ContextGameQuickInterview.ShowAsync(this, game))
+                await RefreshAsync();
+        };
     }
 
     private async Task StartInterviewAsync(Companion companion, List<Game> games)

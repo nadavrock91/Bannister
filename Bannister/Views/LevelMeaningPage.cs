@@ -32,9 +32,7 @@ public sealed class LevelMeaningPage : ModeThemedPage
         var generate = Button("Generate / Regenerate with LLM", ThemeKey.InfoButtonBackground);
         var calibrate = Button("Calibrate EXP", ThemeKey.InfoButtonBackground);
         _paste = Button("Paste ladder", ThemeKey.SecondaryButtonBackground);
-        _interview = Button("Quick interview first", ThemeKey.InfoButtonBackground);
-        _interview.IsVisible = false;
-        _interview.IsEnabled = !_db.IsReadOnly;
+        _interview = Button("Interview about this game", ThemeKey.InfoButtonBackground);
         _paste.IsEnabled = !_db.IsReadOnly;
         generate.Clicked += async (_, _) => await GenerateAsync();
         calibrate.Clicked += async (_, _) =>
@@ -57,11 +55,7 @@ public sealed class LevelMeaningPage : ModeThemedPage
         };
         _interview.Clicked += async (_, _) =>
         {
-            if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
-            int level = (await _exp.GetProgressAsync(_game.Username, _game.GameId)).level;
-            var scope = new EscalationLevelCap { Username = _game.Username, GameId = _game.GameId,
-                Level = LevelMeaningService.TierStart(level) };
-            if (await ContextGameQuickInterview.ShowAsync(this, scope))
+            if (await ContextGameQuickInterview.ShowAsync(this, _game))
                 await GenerateAsync();
         };
         var controls = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
@@ -90,7 +84,9 @@ public sealed class LevelMeaningPage : ModeThemedPage
             var points = await _meanings.GetGamePointsAsync(_game);
             int allPointCount = (await _meanings.GetGamePointsAsync(_game,
                 includeAllVisibilities: true)).Count;
-            _interview.IsVisible = allPointCount == 0 && !_db.IsReadOnly;
+            _interview.Text = allPointCount == 0 ? "Interview about this game (recommended)" :
+                ContextGameQuickInterview.HasPending(_game) ? "Continue interview about this game" :
+                "Interview about this game";
             if (points.Count == 0)
                 _nextStep.Text = allPointCount > 0
                     ? "This game's data points are hidden in the current mode. Switch to Both mode to include them."

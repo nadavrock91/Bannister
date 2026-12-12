@@ -247,6 +247,7 @@ public partial class ActivityGamePage
 
         AddLevelCapsButton(stack);
         AddLevelMeaningButton(stack);
+        stack.Children.Add(BuildInterviewGameButton());
         AddExpCalibrationButton(stack);
 
         var btnViewLog = (new Button

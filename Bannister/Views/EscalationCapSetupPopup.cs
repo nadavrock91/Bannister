@@ -49,7 +49,7 @@ public static class EscalationCapSetupPopup
         var guidance = Label("", FontAttributes.None, ThemeKey.CardText2);
         var steps = Label("1. Copy interview prompt · 2. Paste conversation · 3. Paste extraction answer",
             FontAttributes.Bold, ThemeKey.CardText1);
-        var quickInterview = Button("Quick interview", ThemeKey.InfoButtonBackground);
+        var quickInterview = Button("Interview about this game", ThemeKey.InfoButtonBackground);
         var pasteRecommendation = Button("Paste recommendation", ThemeKey.SecondaryButtonBackground);
         var interviewPanel = new VerticalStackLayout { Spacing = 6, Children = { steps, quickInterview } };
         body.Children.Add(guidance);
@@ -79,7 +79,7 @@ public static class EscalationCapSetupPopup
             int totalPoints = game == null ? 0 :
                 (await Resolve<LevelMeaningService>().GetGamePointsAsync(game, includeAllVisibilities: true)).Count;
             bool hasPoints = points.Count > 0;
-            interviewPanel.IsVisible = totalPoints == 0;
+            interviewPanel.IsVisible = true;
             pasteRecommendation.IsVisible = hasPoints;
             consult.IsVisible = hasPoints;
             guidance.Text = hasPoints
@@ -87,7 +87,9 @@ public static class EscalationCapSetupPopup
                 : totalPoints > 0
                     ? "This game's data points are hidden in the current mode. Switch to Both mode to use them for recommendations."
                 : "There are no data points for this game yet. A quick interview will collect context first.";
-            quickInterview.Text = ContextGameQuickInterview.HasPending(cap) ? "Continue interview" : "Quick interview";
+            quickInterview.Text = ContextGameQuickInterview.HasPending(cap)
+                ? "Continue interview about this game"
+                : totalPoints == 0 ? "Interview about this game (recommended)" : "Interview about this game";
         }
 
         consult.Clicked += async (_, _) =>

@@ -689,6 +689,7 @@ public partial class CompanionService
         sb.AppendLine($"You are extracting durable knowledge for the Bannister Context Game persona {companion.Nickname} from an interview transcript.");
         AppendAnchor(sb, companion);
         sb.AppendLine("Extract only useful facts, preferences, motivations, constraints, patterns, goals, or corrections. Avoid duplicates and temporary conversational details.");
+        sb.AppendLine("When the conversation corrects, updates, or deepens an existing data point, propose updatePoint for its ID instead of adding a duplicate. Leave existing points unchanged when there is no clear new information.");
         sb.AppendLine();
         sb.AppendLine("FIRST-PERSON WRITING RULES:");
         sb.AppendLine("Write every addPoint and updatePoint text in the first person, as the user would say it about themselves (for example, \"I want...\", \"I go to Tel Aviv on Sundays...\", or \"I feel a gap between how I see myself and how others treat me\").");

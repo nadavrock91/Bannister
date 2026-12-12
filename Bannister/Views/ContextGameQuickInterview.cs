@@ -2,6 +2,7 @@ using Bannister.Models;
 using Bannister.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui.Storage;
+using System.Text;
 
 namespace Bannister.Views;
 
@@ -14,18 +15,38 @@ public static class ContextGameQuickInterview
     private const string CopyExtraction = "Copy Extraction Prompt Again";
 
     // Only the interview ID lives in preferences. History owns the transcript and completion state.
-    private static string Key(EscalationLevelCap cap) =>
+    private static string Key(string username, string gameId) =>
+        $"context.interview.game.{Uri.EscapeDataString(username)}:{Uri.EscapeDataString(gameId)}";
+
+    public static bool HasPending(Game game) => Preferences.Default.Get(Key(game.Username, game.GameId), 0) > 0;
+    public static bool HasPending(EscalationLevelCap cap) =>
+        Preferences.Default.Get(Key(cap.Username, cap.GameId), 0) > 0 ||
+        Preferences.Default.Get(LegacyKey(cap), 0) > 0;
+
+    private static string LegacyKey(EscalationLevelCap cap) =>
         $"context.interview.{Uri.EscapeDataString(cap.Username)}:{Uri.EscapeDataString(cap.GameId)}:{cap.Level}";
 
-    public static bool HasPending(EscalationLevelCap cap) => Preferences.Default.Get(Key(cap), 0) > 0;
+    public static Task<bool> ShowAsync(ModeThemedPage page, Game game,
+        Action<string>? onPromptCopied = null) => ShowAsync(page, game.Username, game.GameId, onPromptCopied);
 
     /// <summary>Run one interaction. Returns true only after the user applies a reviewed extraction.</summary>
-    public static async Task<bool> ShowAsync(ModeThemedPage page, EscalationLevelCap cap,
+    public static Task<bool> ShowAsync(ModeThemedPage page, EscalationLevelCap cap,
         Action<string>? onPromptCopied = null)
+    {
+        string key = Key(cap.Username, cap.GameId);
+        string oldKey = LegacyKey(cap);
+        if (Preferences.Default.Get(key, 0) == 0 && Preferences.Default.Get(oldKey, 0) is int oldId && oldId > 0)
+            Preferences.Default.Set(key, oldId);
+        Preferences.Default.Remove(oldKey);
+        return ShowAsync(page, cap.Username, cap.GameId, onPromptCopied);
+    }
+
+    private static async Task<bool> ShowAsync(ModeThemedPage page, string username, string gameId,
+        Action<string>? onPromptCopied)
     {
         try
         {
-            return await RunStepAsync(page, cap, onPromptCopied);
+            return await RunStepAsync(page, username, gameId, onPromptCopied);
         }
         catch (Exception ex)
         {
@@ -34,26 +55,24 @@ public static class ContextGameQuickInterview
         }
     }
 
-    private static async Task<bool> RunStepAsync(ModeThemedPage page, EscalationLevelCap cap,
+    private static async Task<bool> RunStepAsync(ModeThemedPage page, string username, string gameId,
         Action<string>? onPromptCopied)
     {
         var services = page.Handler?.MauiContext?.Services
             ?? throw new InvalidOperationException("Open the interview from an active page.");
-        EnsureWritable(page);
         var service = services.GetRequiredService<CompanionService>();
         var games = services.GetRequiredService<GameService>();
         var privacy = services.GetRequiredService<PrivacyModeService>();
-        string username = cap.Username;
-        string key = Key(cap);
+        bool readOnly = services.GetRequiredService<DatabaseService>().IsReadOnly;
+        string key = Key(username, gameId);
         var allGames = (await games.GetGamesAsync(username))
             .Concat(await games.GetInactiveGamesAsync(username))
             .DistinctBy(game => game.GameId, StringComparer.OrdinalIgnoreCase)
             .OrderBy(game => game.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var target = allGames.FirstOrDefault(game =>
-            string.Equals(game.GameId, cap.GameId, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException("The escalation game could not be found.");
-        EnsureWritable(page);
+            string.Equals(game.GameId, gameId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException("The interview game could not be found.");
         var persona = (await service.EnsureSinglePersonaAsync(username)).Persona;
         int id = Preferences.Default.Get(key, 0);
         CompanionInterview? interview = null;
@@ -65,6 +84,7 @@ public static class ContextGameQuickInterview
         }
 
         string? action;
+        string focusText = Preferences.Default.Get(key + ".focus", "");
         if (interview == null)
         {
             var questions = (new Entry
@@ -72,22 +92,32 @@ public static class ContextGameQuickInterview
                 Keyboard = Keyboard.Numeric, Text = persona.DefaultQuestionCount.ToString()
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
               .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+            var focus = (new Editor { Placeholder = "e.g. my morning routine", Text = focusText,
+                HeightRequest = 75 })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+            var inputs = new VerticalStackLayout { Spacing = 6,
+                Children = { questions, Text("Focus (optional)"), focus } };
             int count;
             do
             {
                 if (await ChooseAsync(page, "Step 1 of 3 · Copy Interview Prompt",
                     $"Have your LLM interview you about {target.DisplayName}.\n2. Save the conversation and copy the extraction prompt.\n3. Paste the result and review changes.\n\nNumber of questions (1–50)",
-                    questions, "Copy Prompt") == null) return false;
+                    inputs, "Copy Prompt") == null) return false;
                 if (int.TryParse((questions.Text ?? "").ReplaceLineEndings("\n"), out count) && count is >= 1 and <= 50) break;
                 await NoticeAsync(page, "Invalid Number of Questions", "Enter a whole number from 1 to 50.");
             } while (true);
-            EnsureWritable(page);
+            focusText = (focus.Text ?? "").ReplaceLineEndings("\n").Trim();
             interview = new CompanionInterview
             {
                 Username = username, CompanionId = persona.Id, QuestionCount = count, StartedAt = DateTime.UtcNow
             };
-            await service.SaveInterviewAsync(interview);
-            Preferences.Default.Set(key, interview.Id);
+            if (!readOnly)
+            {
+                await service.SaveInterviewAsync(interview);
+                Preferences.Default.Set(key, interview.Id);
+                Preferences.Default.Set(key + ".focus", focusText);
+            }
             action = CopyInterview;
         }
         else
@@ -113,8 +143,10 @@ public static class ContextGameQuickInterview
                     Scope(target), allGames, mode,
                     point => point.GameId != null && sameVisibilityIds.Contains(point.GameId) &&
                         CompanionService.GetEffectiveVisibility(point, byId) == target.GameVisibility);
-                if (await ClipboardFeedback.CopyAsync(page, prompt.Prompt, "Interview prompt copied to clipboard."))
+                var expandedPrompt = await ExpandPromptAsync(services, service, persona, target, prompt.Prompt, focusText);
+                if (await ClipboardFeedback.CopyAsync(page, expandedPrompt, "Interview prompt copied to clipboard."))
                     onPromptCopied?.Invoke("Interview prompt copied. Run it in your LLM, then click Continue interview to paste the conversation."
+                        + (readOnly ? " Save and extraction are available on the primary device." : "")
                         + OmittedPointsNote(prompt.OmittedPointCount));
                 else
                     onPromptCopied?.Invoke("Could not copy the interview prompt. Click Continue interview and try again.");
@@ -165,6 +197,59 @@ public static class ContextGameQuickInterview
         return (visible, scoped.Count - visible.Count);
     }
 
+    private static async Task<string> ExpandPromptAsync(IServiceProvider services,
+        CompanionService companion, Companion persona, Game target, string basePrompt, string focus)
+    {
+        var privacy = services.GetRequiredService<PrivacyModeService>();
+        var current = new CompanionInterview { Username = target.Username, CompanionId = persona.Id };
+        var (points, _) = await TargetPointsAsync(companion, privacy, current, target);
+        var context = new StringBuilder();
+        context.AppendLine("GAME-SPECIFIC FOLLOW-UP:");
+        context.AppendLine($"Interview only about {target.DisplayName}. Treat the data points above as existing knowledge, not as questions to repeat.");
+        if (points.Count > 0)
+        {
+            context.AppendLine("Expand what is already known: avoid asking for facts already stated; probe gaps, contradictions, outdated points, and what has changed recently.");
+            context.AppendLine("Ask for concrete examples and explore what now differs from the existing points.");
+        }
+        if (!string.IsNullOrWhiteSpace(focus))
+            context.AppendLine($"Optional focus: {focus}. Give this topic priority while still following the interview rules.");
+
+        var level = (await services.GetRequiredService<ExpService>()
+            .GetProgressAsync(target.Username, target.GameId)).level;
+        context.AppendLine($"Current game level: {level}.");
+        var tiers = await services.GetRequiredService<LevelMeaningService>()
+            .GetTiersAsync(target.Username, target.GameId);
+        var currentTier = tiers.Where(tier => tier.StartLevel <= level)
+            .OrderByDescending(tier => tier.StartLevel).FirstOrDefault();
+        var nextTier = tiers.Where(tier => tier.StartLevel > level)
+            .OrderBy(tier => tier.StartLevel).FirstOrDefault();
+        if (currentTier != null)
+            context.AppendLine($"Current ladder tier: Lv {currentTier.StartLevel} {currentTier.Title}. {currentTier.InRealLife}");
+        if (nextTier != null)
+            context.AppendLine($"Next ladder tier: Lv {nextTier.StartLevel} {nextTier.Title}. {nextTier.InRealLife}");
+        var activities = (await services.GetRequiredService<ActivityService>()
+            .GetActivitiesAsync(target.Username, target.GameId))
+            .Where(activity => activity.IsActive).ToList();
+        if (activities.Count > 0)
+            context.AppendLine("Active activities: " + string.Join("; ", activities.Select(activity => activity.Name)) + ".");
+        var caps = (await services.GetRequiredService<EscalationCapService>()
+            .GetCapsAsync(target.Username, target.GameId))
+            .Where(cap => cap.LiftedAt == null && cap.Level >= level)
+            .OrderBy(cap => cap.Level).ToList();
+        foreach (var cap in caps.Take(2))
+        {
+            string requirement = cap.RequirementType == LevelCapRequirementType.UnlockOnce
+                ? cap.Condition
+                : activities.FirstOrDefault(activity => activity.Id == cap.TargetActivityId)?.Name ?? cap.Condition;
+            context.AppendLine($"Upcoming escalation cap: Lv {cap.Level}, {cap.RequirementType}, {requirement}, target {cap.RequiredAmount}.");
+        }
+        if (activities.Count > 0 || currentTier != null || nextTier != null || caps.Count > 0)
+            context.AppendLine("Go deeper on the activities, current and next ladder tiers, and the escalation cap where relevant. Ask how these play out in real life.");
+        context.AppendLine();
+        return basePrompt.Replace("Begin the interview now with your first question.",
+            context + "Begin the interview now with your first question.", StringComparison.Ordinal);
+    }
+
     private static async Task<bool> ReviewAsync(ModeThemedPage page, CompanionService service, PrivacyModeService privacy,
         Companion persona, CompanionInterview interview, Game target, string key)
     {
@@ -198,8 +283,8 @@ public static class ContextGameQuickInterview
             $"Point {x.PointId} → priority {x.Priority}");
         var archives = ReviewRows(review, "Archives", extraction.Archives, x =>
             $"Point {x.PointId} · {x.Reason}");
-        var updates = ReviewRows(review, "Replacements", extraction.Updates, x =>
-            $"Point {x.PointId}\nOld: {byId[x.PointId].Text}\nNew: {x.Text}");
+        var updates = ReviewRows(review, "Updates (unchecked by default)", extraction.Updates, x =>
+            $"Update point {x.PointId}\nOld: {byId[x.PointId].Text}\nNew: {x.Text}", false);
         foreach (var warning in extraction.Warnings) review.Children.Add(Text(warning));
         foreach (var line in extraction.SkippedLines) review.Children.Add(Text($"Skipped · {line}"));
         if (await ChooseAsync(page, "Step 3 of 3 · Review Extraction",
@@ -216,9 +301,11 @@ public static class ContextGameQuickInterview
         // A point can be moved, archived or deleted while the review is open.
         var (current, _) = await TargetPointsAsync(service, privacy, interview, target);
         var allowed = current.Select(point => point.Id).ToHashSet();
+        var currentById = current.ToDictionary(point => point.Id);
         if (selectedPriorities.Any(x => !allowed.Contains(x.PointId)) ||
             selectedArchives.Any(x => !allowed.Contains(x.PointId)) ||
-            selectedUpdates.Any(x => !allowed.Contains(x.PointId)))
+            selectedUpdates.Any(x => !allowed.Contains(x.PointId) ||
+                !string.Equals(currentById[x.PointId].Text, byId[x.PointId].Text, StringComparison.Ordinal)))
         {
             await NoticeAsync(page, "Review Required",
                 $"A selected point is no longer available for {target.DisplayName}. Nothing was applied. Reopen step 3 to review again.");
@@ -230,6 +317,7 @@ public static class ContextGameQuickInterview
         var applied = await service.ApplyExtractionAsync(interview.Username, persona, interview, Scope(target),
             selectedAdds, selectedPriorities, selectedArchives, selectedUpdates);
         Preferences.Default.Remove(key);
+        Preferences.Default.Remove(key + ".focus");
         await TryLogAsync(page, service, persona, interview, target);
 
         var summary = $"Added {applied.Added}, reprioritized {applied.Reprioritized}, archived {applied.Archived}, replaced {applied.Updated}";
@@ -264,13 +352,13 @@ public static class ContextGameQuickInterview
     }
 
     private static Func<List<T>> ReviewRows<T>(VerticalStackLayout body, string heading,
-        List<T> proposals, Func<T, string> describe)
+        List<T> proposals, Func<T, string> describe, bool checkedByDefault = true)
     {
         var rows = new List<(CheckBox Check, T Proposal)>();
         if (proposals.Count > 0) body.Children.Add(Text(heading, true));
         foreach (var proposal in proposals)
         {
-            var check = new CheckBox { IsChecked = true };
+            var check = new CheckBox { IsChecked = checkedByDefault };
             var row = new Grid
             {
                 ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) },

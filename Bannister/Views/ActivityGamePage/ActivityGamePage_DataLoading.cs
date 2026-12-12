@@ -17,6 +17,7 @@ public partial class ActivityGamePage
     private async Task LoadGameAsync()
     {
         _dataPointsButton.IsVisible = false;
+        if (_interviewGameButton != null) _interviewGameButton.IsVisible = false;
         if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = false;
         if (_calibrateExpButton != null) _calibrateExpButton.IsVisible = false;
         try
@@ -78,6 +79,7 @@ public partial class ActivityGamePage
             Title = _game.DisplayName;
             lblGameTitle.Text = $"{_game.DisplayName} Game";
             _dataPointsButton.IsVisible = true;
+            if (_interviewGameButton != null) _interviewGameButton.IsVisible = true;
             if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = true;
             if (_calibrateExpButton != null) _calibrateExpButton.IsVisible = true;
             await expBarView.SetGameAsync(_game.GameId);

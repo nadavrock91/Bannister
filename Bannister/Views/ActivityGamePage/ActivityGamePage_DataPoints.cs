@@ -7,6 +7,21 @@ public partial class ActivityGamePage
 {
     private readonly CompanionService _companionService;
     private Button _dataPointsButton = null!;
+    private Button _interviewGameButton = null!;
+
+    private Button BuildInterviewGameButton()
+    {
+        _interviewGameButton = (new Button { Text = "Interview about this game",
+            CornerRadius = 8, FontSize = 13, IsVisible = false })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _interviewGameButton.Clicked += async (_, _) =>
+        {
+            if (!_isGroupingMode && _game is { } game)
+                await ContextGameQuickInterview.ShowAsync(this, game);
+        };
+        return _interviewGameButton;
+    }
 
     private Button BuildDataPointsButton()
     {
@@ -99,13 +114,25 @@ public partial class ActivityGamePage
         var edit = (new Button { Text = "Edit in The Context Game", IsEnabled = !_db.IsReadOnly })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
+        var interview = (new Button { Text = "Interview about this game" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         var close = (new Button { Text = "Close" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
-        var footer = new VerticalStackLayout { Spacing = 6, Children = { edit, close } };
+        var footer = new VerticalStackLayout { Spacing = 6, Children = { interview, edit, close } };
         var popup = ViewportPopup.Show(this, list, footer, header, maximumWidth: 640, maximumHeight: 680);
 
         close.Clicked += (_, _) => popup.Close();
+        interview.Clicked += async (_, _) =>
+        {
+            popup.Close();
+            if (_game is { } game)
+            {
+                if (await ContextGameQuickInterview.ShowAsync(this, game))
+                    OnDataPointsClicked(null, EventArgs.Empty);
+            }
+        };
         edit.Clicked += async (_, _) =>
         {
             if (_db.IsReadOnly)
