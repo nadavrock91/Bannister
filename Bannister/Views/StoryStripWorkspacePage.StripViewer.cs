@@ -1,0 +1,149 @@
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public sealed partial class StoryStripWorkspacePage
+{
+    private async Task ShowStripViewerAsync(int initialSlot)
+    {
+        var strip = ActiveStrip;
+        if (strip.Slots.Count == 0) return;
+        int index = Math.Clamp(initialSlot, 0, strip.Slots.Count - 1);
+        var done = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        var title = StoryStripDialogs.Label("", ThemeKey.CardText1, 18);
+        var source = StoryStripDialogs.Label("", ThemeKey.CardText2, 13);
+        var blank = StoryStripDialogs.Label("Blank slot", ThemeKey.CardText2, 20);
+        blank.HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 520 : 680;
+        blank.HorizontalTextAlignment = TextAlignment.Center;
+        blank.VerticalTextAlignment = TextAlignment.Center;
+
+        var moveEarlier = StoryStripDialogs.Button("Move earlier");
+        var moveLater = StoryStripDialogs.Button("Move later");
+        var remove = StoryStripDialogs.Button("Remove from strip", ThemeKey.ErrorButtonBackground);
+        var changeStart = StoryStripDialogs.Button("Change start frame");
+        ImageViewerNavigation navigation = null!;
+        navigation = new ImageViewerNavigation(
+            () => NavigateAsync(-1), () => NavigateAsync(1),
+            () => NavigateAsync(1), () => NavigateAsync(-1));
+        navigation.AttachSwipes(blank);
+        var body = new VerticalStackLayout { Spacing = 8,
+            Children = { navigation.Image, blank, source } };
+#if WINDOWS
+        body.Children.Add(navigation.KeyboardInput);
+#endif
+        var close = StoryStripDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { close, navigation.PreviousButton, navigation.NextButton,
+                moveEarlier, moveLater, remove, changeStart } };
+
+        void Display()
+        {
+            if (strip.Slots.Count == 0) return;
+            index = Math.Clamp(index, 0, strip.Slots.Count - 1);
+            _project.SelectedSlot = index;
+            var frame = FrameAt(strip.Slots[index]);
+            title.Text = $"Slot {index + 1} of {strip.Slots.Count} · {strip.Name}";
+            string? relative = frame == null ? null : index == 0 && frame.FullResolutionFile.Length > 0
+                ? frame.FullResolutionFile : frame.ImageFile;
+            string? path = relative == null ? null : _store.ImagePath(_project, relative);
+            bool hasImage = path != null && File.Exists(path);
+            navigation.Image.Source = hasImage ? ImageSource.FromFile(path!) : null;
+            navigation.Image.IsVisible = hasImage;
+            blank.Text = frame == null ? "Blank slot" : "Image file missing";
+            blank.IsVisible = !hasImage;
+            if (frame == null) source.Text = "No frame placed here.";
+            else
+            {
+                var round = _project.Rounds.FirstOrDefault(r => r.Id == frame.RoundId);
+                var grid = _project.Grids.FirstOrDefault(g => g.Id == frame.GridId);
+                source.Text = $"Source: {round?.Name ?? "Unknown round"}" +
+                    (grid == null ? " · standalone image" :
+                        $" · {grid.OriginalName} · row {frame.Row + 1}, column {frame.Column + 1}");
+            }
+            navigation.SetBounds(index, strip.Slots.Count);
+            moveEarlier.IsEnabled = index > 0;
+            moveLater.IsEnabled = index < strip.Slots.Count - 1;
+            changeStart.IsVisible = index == 0;
+            RefreshStrip();
+#if WINDOWS
+            navigation.KeyboardInput.Focus();
+#endif
+        }
+
+        Task NavigateAsync(int direction)
+        {
+            if (strip.Slots.Count == 0) return Task.CompletedTask;
+            index = Math.Clamp(index + direction, 0, strip.Slots.Count - 1);
+            Display();
+            return Task.CompletedTask;
+        }
+
+        async Task CloseAsync()
+        {
+            popup?.Close();
+            _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : Math.Clamp(index, 0, strip.Slots.Count - 1);
+            try
+            {
+                await SaveStripAsync();
+                await ScrollToViewedSlotAsync();
+            }
+            finally { done.TrySetResult(); }
+        }
+
+        async Task SwapAsync(int direction)
+        {
+            int target = index + direction;
+            if (target < 0 || target >= strip.Slots.Count) return;
+            if ((index == 0 || target == 0) && !await StoryStripDialogs.ConfirmAsync(this,
+                "Move start frame", "This changes which frame starts the strip. Continue?", "Move")) return;
+            (strip.Slots[index], strip.Slots[target]) = (strip.Slots[target], strip.Slots[index]);
+            index = target;
+            _project.SelectedSlot = index;
+            await SaveStripAsync();
+            Display();
+        }
+
+        async Task RemoveAsync()
+        {
+            string message = index == 0
+                ? "Remove the start frame? The next slot becomes the start. The frame remains in its pool."
+                : $"Remove slot {index + 1} from this strip? The frame remains in its pool.";
+            if (!await StoryStripDialogs.ConfirmAsync(this,
+                index == 0 ? "Remove start frame" : "Remove slot", message, "Remove")) return;
+            strip.Slots.RemoveAt(index);
+            if (strip.Slots.Count > 0) index = Math.Min(index, strip.Slots.Count - 1);
+            _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : index;
+            await SaveStripAsync();
+            if (strip.Slots.Count == 0) await CloseAsync();
+            else Display();
+        }
+
+        close.Clicked += async (_, _) => await RunAsync(CloseAsync);
+        moveEarlier.Clicked += async (_, _) => await RunAsync(() => SwapAsync(-1));
+        moveLater.Clicked += async (_, _) => await RunAsync(() => SwapAsync(1));
+        remove.Clicked += async (_, _) => await RunAsync(RemoveAsync);
+        changeStart.Clicked += async (_, _) =>
+        {
+            await RunAsync(ChooseStartFrameAsync);
+            if (strip.Slots.Count > 0) { index = 0; Display(); }
+#if WINDOWS
+            navigation.KeyboardInput.Focus();
+#endif
+        };
+        Display();
+        popup = ViewportPopup.Show(this, body, footer, title, 10000, 10000);
+#if WINDOWS
+        navigation.KeyboardInput.Focus();
+#endif
+        await done.Task;
+    }
+
+    private async Task ScrollToViewedSlotAsync()
+    {
+        if (_stripScroll == null || _project.SelectedSlot < 0) return;
+        await Task.Yield();
+        double center = _project.SelectedSlot * 114 + 54;
+        await _stripScroll.ScrollToAsync(Math.Max(0, center - _stripScroll.Width / 2), 0, true);
+    }
+}

@@ -23,6 +23,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private readonly Label _stripTitle = StoryStripDialogs.Label("", ThemeKey.CardText1, 14);
     private readonly Button _chooseStartButton = StoryStripDialogs.Button("Choose start frame", ThemeKey.SuccessButtonBackground);
     private readonly HorizontalStackLayout _slots = new() { Spacing = 6 };
+    private ScrollView? _stripScroll;
     private readonly CollectionView _reviewGrid;
     private readonly VerticalStackLayout _stripContents = new() { Spacing = 5 };
     private bool _updatingPickers;
@@ -304,9 +305,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             header.Children.Add(expand);
         }
         outer.Children.Add(header);
-        var scroll = new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _slots,
+        _stripScroll = new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _slots,
             HeightRequest = 160 };
-        _stripContents.Children.Add(scroll);
+        _stripContents.Children.Add(_stripScroll);
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         void Add(string text, Func<Task> action)
         {
@@ -321,6 +322,8 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         Add("Remove", async () =>
         {
             if (_project.SelectedSlot < 0 || _project.SelectedSlot >= ActiveStrip.Slots.Count) return;
+            if (_project.SelectedSlot == 0 && !await StoryStripDialogs.ConfirmAsync(this, "Remove start frame",
+                "Remove the start frame? The frame stays in its pool, and the next slot becomes the start.", "Remove")) return;
             ActiveStrip.Slots.RemoveAt(_project.SelectedSlot); _project.SelectedSlot = -1;
             await SaveStripAsync();
         });
@@ -386,6 +389,8 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     {
         int old = _project.SelectedSlot, next = old + direction;
         if (old < 0 || next < 0 || next >= ActiveStrip.Slots.Count) return;
+        if ((old == 0 || next == 0) && !await StoryStripDialogs.ConfirmAsync(this, "Move start frame",
+            "This changes which frame starts the strip. Continue?", "Move")) return;
         (ActiveStrip.Slots[old], ActiveStrip.Slots[next]) = (ActiveStrip.Slots[next], ActiveStrip.Slots[old]);
         _project.SelectedSlot = next;
         await SaveStripAsync();
@@ -493,11 +498,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
                 $"{i + 1}{(frame == null ? " · empty" : "")}", ThemeKey.CardText1, 11), 0, 1);
             slot.Content = contents;
             var tap = new TapGestureRecognizer();
-            tap.Tapped += async (_, _) =>
-            {
-                _project.SelectedSlot = _project.SelectedSlot == index ? -1 : index;
-                await _store.SaveAsync(_project); RefreshStrip();
-            };
+            tap.Tapped += async (_, _) => await RunAsync(() => ShowStripViewerAsync(index));
             slot.GestureRecognizers.Add(tap);
             var drag = new DragGestureRecognizer();
             drag.DragStarting += (_, _) => _dragSlot = index;
@@ -506,6 +507,12 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             drop.Drop += async (_, _) =>
             {
                 if (_dragSlot < 0 || _dragSlot >= strip.Slots.Count || _dragSlot == index) return;
+                if ((_dragSlot == 0 || index == 0) && !await StoryStripDialogs.ConfirmAsync(this,
+                    "Move start frame", "This changes which frame starts the strip. Continue?", "Move"))
+                {
+                    _dragSlot = -1;
+                    return;
+                }
                 string? moved = strip.Slots[_dragSlot];
                 strip.Slots.RemoveAt(_dragSlot);
                 strip.Slots.Insert(index, moved);

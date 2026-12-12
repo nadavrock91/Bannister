@@ -59,30 +59,7 @@ public sealed partial class StoryStripWorkspacePage
                 "Change start frame", "View full size");
         if (action == "Change start frame") await ChooseStartFrameAsync();
         else if (action == "View full size" && frame != null)
-            await ViewStartFrameAsync(frame);
-    }
-
-    private async Task ViewStartFrameAsync(StoryFrame frame)
-    {
-        string source = !string.IsNullOrWhiteSpace(ActiveStrip.StartImageFile)
-            ? ActiveStrip.StartImageFile : !string.IsNullOrWhiteSpace(frame.FullResolutionFile)
-                ? frame.FullResolutionFile : frame.ImageFile;
-        string path = _store.ImagePath(_project, source);
-        if (!File.Exists(path))
-        {
-            await StoryStripDialogs.NoticeAsync(this, "Start frame", "The start image file is missing.");
-            return;
-        }
-        var image = new Image { Source = ImageSource.FromFile(path), Aspect = Aspect.AspectFit,
-            HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 560 : 720 };
-        var done = new TaskCompletionSource();
-        var close = StoryStripDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
-        ViewportPopupHandle? popup = null;
-        close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
-        popup = ViewportPopup.Show(this, image, close,
-            StoryStripDialogs.Label("Start frame · full-resolution image", ThemeKey.CardText1, 18),
-            1000, 850);
-        await done.Task;
+            await ShowStripViewerAsync(0);
     }
 
     private async Task<StoryRound?> ChooseImportPoolAsync()

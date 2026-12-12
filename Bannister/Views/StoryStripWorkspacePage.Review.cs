@@ -28,22 +28,42 @@ public sealed partial class StoryStripWorkspacePage
         _project.ActiveView = "Review";
         await _store.SaveAsync(_project);
         var body = new VerticalStackLayout { Spacing = 6 };
-        var image = new Image { Aspect = Aspect.AspectFit,
-            HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 520 : 680 };
         var info = StoryStripDialogs.Label("", ThemeKey.CardText1, 15);
+        ImageViewerNavigation navigation = null!;
+        Image image = null!;
+        navigation = new ImageViewerNavigation(
+            () => { _reviewIndex = Math.Max(0, _reviewIndex - 1); Display(); return Task.CompletedTask; },
+            () => { _reviewIndex = Math.Min(frames.Count - 1, _reviewIndex + 1); Display(); return Task.CompletedTask; },
+            () => Mark("Rejected"), () => Mark("Candidate")
+#if WINDOWS
+            , async key =>
+            {
+                switch (key)
+                {
+                    case Windows.System.VirtualKey.C: await Mark("Candidate"); return true;
+                    case Windows.System.VirtualKey.W: await Mark("Winner"); return true;
+                    case Windows.System.VirtualKey.X: await Mark("Rejected"); return true;
+                    case Windows.System.VirtualKey.P: await PlaceAsync(frames[_reviewIndex]); return true;
+                    case Windows.System.VirtualKey.Z: await Undo(); return true;
+                    default: return false;
+                }
+            }
+#endif
+            );
+        image = navigation.Image;
         body.Children.Add(image); body.Children.Add(info);
         var keyHint = StoryStripDialogs.Label("Swipe left: reject · right: candidate · tap: winner · Windows: ←/→ browse, C/W/X review, P place, Z undo", ThemeKey.CardText2, 11);
         body.Children.Add(keyHint);
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         var close = StoryStripDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
-        var previous = StoryStripDialogs.Button("← Prev");
+        var previous = navigation.PreviousButton;
         var reject = StoryStripDialogs.Button("Reject", ThemeKey.ErrorButtonBackground);
         var candidate = StoryStripDialogs.Button("Candidate");
         var winner = StoryStripDialogs.Button("Winner", ThemeKey.SuccessButtonBackground);
         var place = StoryStripDialogs.Button("Place in strip", ThemeKey.SuccessButtonBackground);
         var attach = StoryStripDialogs.Button("Attach full-res");
         var extract = StoryStripDialogs.Button("Save crop");
-        var next = StoryStripDialogs.Button("Next →");
+        var next = navigation.NextButton;
         var undo = StoryStripDialogs.Button("Undo");
         foreach (var button in new[] { close, previous, reject, candidate, winner, place, attach, extract, next, undo })
             footer.Children.Add(button);
@@ -54,6 +74,7 @@ public sealed partial class StoryStripWorkspacePage
             var frame = frames[_reviewIndex];
             image.Source = ImageSource.FromFile(_store.ImagePath(_project, frame.ImageFile));
             info.Text = $"{_reviewIndex + 1} / {frames.Count} · {frame.Review} · grid row {frame.Row + 1}, column {frame.Column + 1}";
+            navigation.SetBounds(_reviewIndex, frames.Count);
         }
         async Task Mark(string status)
         {
@@ -70,8 +91,6 @@ public sealed partial class StoryStripWorkspacePage
             popup?.Close(); _reviewOpen = false; _project.ActiveView = "Grid";
             await _store.SaveAsync(_project); done.TrySetResult();
         };
-        previous.Clicked += (_, _) => { _reviewIndex = Math.Max(0, _reviewIndex - 1); Display(); };
-        next.Clicked += (_, _) => { _reviewIndex = Math.Min(frames.Count - 1, _reviewIndex + 1); Display(); };
         reject.Clicked += async (_, _) => await Mark("Rejected");
         candidate.Clicked += async (_, _) => await Mark("Candidate");
         winner.Clicked += async (_, _) => await Mark("Winner");
@@ -99,38 +118,17 @@ public sealed partial class StoryStripWorkspacePage
             await _store.SaveAsync(_project); UpdateReviewTile(frame); Display();
         }
         undo.Clicked += async (_, _) => await Undo();
-        image.GestureRecognizers.Add(new SwipeGestureRecognizer { Direction = SwipeDirection.Left,
-            Command = new Command(async () => await Mark("Rejected")) });
-        image.GestureRecognizers.Add(new SwipeGestureRecognizer { Direction = SwipeDirection.Right,
-            Command = new Command(async () => await Mark("Candidate")) });
         var tap = new TapGestureRecognizer(); tap.Tapped += async (_, _) => await Mark("Winner");
         image.GestureRecognizers.Add(tap);
 #if WINDOWS
-        var keyboard = StoryStripDialogs.StyleEntry(new Entry { Placeholder = "Keyboard shortcuts here", WidthRequest = 190 });
-        body.Children.Add(keyboard);
-        keyboard.HandlerChanged += (_, _) =>
-        {
-            if (keyboard.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.TextBox native)
-                native.PreviewKeyDown += async (_, args) =>
-                {
-                    switch (args.Key)
-                    {
-                        case Windows.System.VirtualKey.Left: _reviewIndex = Math.Max(0, _reviewIndex - 1); Display(); break;
-                        case Windows.System.VirtualKey.Right: _reviewIndex = Math.Min(frames.Count - 1, _reviewIndex + 1); Display(); break;
-                        case Windows.System.VirtualKey.C: await Mark("Candidate"); break;
-                        case Windows.System.VirtualKey.W: await Mark("Winner"); break;
-                        case Windows.System.VirtualKey.X: await Mark("Rejected"); break;
-                        case Windows.System.VirtualKey.P: await PlaceAsync(frames[_reviewIndex]); break;
-                        case Windows.System.VirtualKey.Z: await Undo(); break;
-                        default: return;
-                    }
-                    args.Handled = true;
-                };
-        };
+        body.Children.Add(navigation.KeyboardInput);
 #endif
         Display();
         popup = ViewportPopup.Show(this, body, footer,
             StoryStripDialogs.Label("Frame review", ThemeKey.CardText1, 18), 10000, 10000);
+#if WINDOWS
+        navigation.KeyboardInput.Focus();
+#endif
         await done.Task;
     }
 
