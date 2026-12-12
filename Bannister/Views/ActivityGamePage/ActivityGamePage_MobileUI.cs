@@ -134,6 +134,8 @@ public partial class ActivityGamePage
         btnNextGame.Clicked += OnNextGameClicked;
         stack.Children.Add(btnNextGame);
 
+        stack.Children.Add(BuildDataPointsButton());
+
         btnHome = (new Button
         {
             Text = " Home",

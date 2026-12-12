@@ -1,0 +1,312 @@
+using Bannister.Models;
+using Bannister.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Maui.Storage;
+
+namespace Bannister.Views;
+
+public static class ContextGameQuickInterview
+{
+    private static string Scope(Game target) => $"Game: {target.DisplayName}";
+    private const string PasteConversation = "Paste Conversation";
+    private const string PasteResult = "Paste Extraction Result";
+    private const string CopyInterview = "Copy Interview Prompt Again";
+    private const string CopyExtraction = "Copy Extraction Prompt Again";
+
+    // Only the interview ID lives in preferences. History owns the transcript and completion state.
+    private static string Key(EscalationLevelCap cap) =>
+        $"context.interview.{Uri.EscapeDataString(cap.Username)}:{Uri.EscapeDataString(cap.GameId)}:{cap.Level}";
+
+    public static bool HasPending(EscalationLevelCap cap) => Preferences.Default.Get(Key(cap), 0) > 0;
+
+    /// <summary>Run one interaction. Returns true only after the user applies a reviewed extraction.</summary>
+    public static async Task<bool> ShowAsync(ModeThemedPage page, EscalationLevelCap cap)
+    {
+        try
+        {
+            return await RunStepAsync(page, cap);
+        }
+        catch (Exception ex)
+        {
+            await NoticeAsync(page, "Quick Interview", ex.Message);
+            return false;
+        }
+    }
+
+    private static async Task<bool> RunStepAsync(ModeThemedPage page, EscalationLevelCap cap)
+    {
+        var services = page.Handler?.MauiContext?.Services
+            ?? throw new InvalidOperationException("Open the interview from an active page.");
+        EnsureWritable(page);
+        var service = services.GetRequiredService<CompanionService>();
+        var games = services.GetRequiredService<GameService>();
+        var privacy = services.GetRequiredService<PrivacyModeService>();
+        string username = cap.Username;
+        string key = Key(cap);
+        var allGames = (await games.GetGamesAsync(username))
+            .Concat(await games.GetInactiveGamesAsync(username))
+            .DistinctBy(game => game.GameId, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(game => game.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var target = allGames.FirstOrDefault(game =>
+            string.Equals(game.GameId, cap.GameId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException("The escalation game could not be found.");
+        EnsureWritable(page);
+        var persona = (await service.EnsureSinglePersonaAsync(username)).Persona;
+        int id = Preferences.Default.Get(key, 0);
+        CompanionInterview? interview = null;
+        if (id > 0)
+        {
+            interview = (await service.GetInterviewsAsync(username, persona.Id))
+                .FirstOrDefault(item => item.Id == id && !item.ExpAwarded && string.IsNullOrWhiteSpace(item.Notes));
+            if (interview == null) Preferences.Default.Remove(key);
+        }
+
+        string? action;
+        if (interview == null)
+        {
+            var questions = (new Entry
+            {
+                Keyboard = Keyboard.Numeric, Text = persona.DefaultQuestionCount.ToString()
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+              .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+            int count;
+            do
+            {
+                if (await ChooseAsync(page, "Step 1 of 3 · Copy Interview Prompt",
+                    $"Have your LLM interview you about {target.DisplayName}.\n2. Save the conversation and copy the extraction prompt.\n3. Paste the result and review changes.\n\nNumber of questions (1–50)",
+                    questions, "Copy Prompt") == null) return false;
+                if (int.TryParse((questions.Text ?? "").ReplaceLineEndings("\n"), out count) && count is >= 1 and <= 50) break;
+                await NoticeAsync(page, "Invalid Number of Questions", "Enter a whole number from 1 to 50.");
+            } while (true);
+            EnsureWritable(page);
+            interview = new CompanionInterview
+            {
+                Username = username, CompanionId = persona.Id, QuestionCount = count, StartedAt = DateTime.UtcNow
+            };
+            await service.SaveInterviewAsync(interview);
+            Preferences.Default.Set(key, interview.Id);
+            action = CopyInterview;
+        }
+        else
+        {
+            action = string.IsNullOrWhiteSpace(interview.Transcript)
+                ? await ChooseAsync(page, "Continue Interview · Step 2 of 3 · Save Conversation",
+                    $"Continue the {interview.QuestionCount}-question interview for {target.DisplayName}. Paste the complete conversation to save it and copy the extraction prompt.",
+                    null, PasteConversation, CopyInterview)
+                : await ChooseAsync(page, "Continue Interview · Step 3 of 3 · Review Extraction",
+                    $"Conversation saved. Paste the extraction result to review changes. New points will be assigned to {target.DisplayName}.",
+                    null, PasteResult, CopyExtraction, "Replace Conversation");
+        }
+
+        switch (action)
+        {
+            case CopyInterview:
+                var prompt = await service.BuildInterviewPromptAsync(username, persona, interview.QuestionCount,
+                    Scope(target), allGames, privacy.GetDisplayMode(username));
+                await Clipboard.SetTextAsync(prompt.Prompt);
+                await NoticeAsync(page, "Step 1 of 3 · Interview Prompt Copied",
+                    "Run the interview in your LLM. Choose Continue Interview for step 2 to paste the conversation."
+                    + OmittedPointsNote(prompt.OmittedPointCount));
+                return false;
+
+            case PasteConversation:
+            case "Replace Conversation":
+                var transcript = await LlmTableImportFlow.ShowPasteOverlayAsync(page,
+                    "Step 2 of 3 · " + action, "Paste the complete interview transcript.", "Save and Copy Extraction Prompt");
+                if (string.IsNullOrWhiteSpace(transcript)) return false;
+                EnsureWritable(page);
+                interview.Transcript = transcript.Trim();
+                await service.SaveInterviewAsync(interview);
+                await TryLogAsync(page, service, persona, interview, target);
+                goto case CopyExtraction;
+
+            case CopyExtraction:
+                var (visible, omitted) = await TargetPointsAsync(service, privacy, interview, target);
+                await Clipboard.SetTextAsync(CompanionService.BuildExtractionPrompt(persona, interview, visible, [target]));
+                await NoticeAsync(page, "Step 2 of 3 · Extraction Prompt Copied",
+                    "Conversation saved. Run the copied prompt in your LLM, then choose Continue Interview for step 3 to paste and review the result."
+                    + OmittedPointsNote(omitted));
+                return false;
+
+            case PasteResult:
+                return await ReviewAsync(page, service, privacy, persona, interview, target, key);
+            default:
+                return false;
+        }
+    }
+
+    private static async Task<(List<CompanionDataPoint> Visible, int Omitted)> TargetPointsAsync(
+        CompanionService service, PrivacyModeService privacy, CompanionInterview interview, Game target)
+    {
+        var points = await service.GetPointsAsync(interview.Username, interview.CompanionId);
+        var games = new Dictionary<string, Game>(StringComparer.OrdinalIgnoreCase) { [target.GameId] = target };
+        var mode = privacy.GetDisplayMode(interview.Username);
+        var scoped = points.Where(point =>
+            string.Equals(point.GameId, target.GameId, StringComparison.OrdinalIgnoreCase)).ToList();
+        var visible = scoped.Where(point => CompanionService.IsVisibleInDisplayMode(point, games, mode)).ToList();
+        return (visible, scoped.Count - visible.Count);
+    }
+
+    private static async Task<bool> ReviewAsync(ModeThemedPage page, CompanionService service, PrivacyModeService privacy,
+        Companion persona, CompanionInterview interview, Game target, string key)
+    {
+        var response = await LlmTableImportFlow.ShowPasteOverlayAsync(page,
+            "Step 3 of 3 · " + PasteResult, "Paste the structured extraction result.", "Review");
+        if (string.IsNullOrWhiteSpace(response)) return false;
+        var extraction = CompanionService.ParseExtraction(response.ReplaceLineEndings("\n"));
+        var (points, _) = await TargetPointsAsync(service, privacy, interview, target);
+        var byId = points.ToDictionary(point => point.Id);
+        int skipped = extraction.Priorities.RemoveAll(x => !byId.ContainsKey(x.PointId))
+            + extraction.Archives.RemoveAll(x => !byId.ContainsKey(x.PointId))
+            + extraction.Updates.RemoveAll(x => !byId.ContainsKey(x.PointId));
+        if (skipped > 0)
+            extraction.Warnings.Add($"Skipped {skipped} changes outside the visible active points for {target.DisplayName}.");
+        if (extraction.Adds.Count + extraction.Priorities.Count + extraction.Archives.Count + extraction.Updates.Count == 0)
+        {
+            string details = string.Join("\n", extraction.SkippedLines.Concat(extraction.Warnings));
+            await NoticeAsync(page, "Nothing Recognized",
+                $"Nothing recognized in the pasted result\n\n{details}".TrimEnd());
+            return false;
+        }
+
+        // Show the actual destination before selection, even when the model suggests another game.
+        for (int i = 0; i < extraction.Adds.Count; i++)
+            extraction.Adds[i] = extraction.Adds[i] with { GameId = target.GameId, GameName = target.DisplayName };
+
+        var review = new VerticalStackLayout { Spacing = 8 };
+        var adds = ReviewRows(review, "Add points", extraction.Adds, x =>
+            $"P{x.Priority} · {x.GameName} · {x.Category ?? "No category"}\n{x.Text}");
+        var priorities = ReviewRows(review, "Priority changes", extraction.Priorities, x =>
+            $"Point {x.PointId} → priority {x.Priority}");
+        var archives = ReviewRows(review, "Archives", extraction.Archives, x =>
+            $"Point {x.PointId} · {x.Reason}");
+        var updates = ReviewRows(review, "Replacements", extraction.Updates, x =>
+            $"Point {x.PointId}\nOld: {byId[x.PointId].Text}\nNew: {x.Text}");
+        foreach (var warning in extraction.Warnings) review.Children.Add(Text(warning));
+        foreach (var line in extraction.SkippedLines) review.Children.Add(Text($"Skipped · {line}"));
+        if (await ChooseAsync(page, "Step 3 of 3 · Review Extraction",
+            $"New points will be assigned to {target.DisplayName}. Uncheck any changes you want to skip.",
+            review, "Apply Selected") == null) return false;
+
+        var selectedAdds = adds();
+        var selectedPriorities = priorities();
+        var selectedArchives = archives();
+        var selectedUpdates = updates();
+        if (selectedAdds.Count + selectedPriorities.Count + selectedArchives.Count + selectedUpdates.Count == 0)
+            return false;
+
+        // A point can be moved, archived or deleted while the review is open.
+        var (current, _) = await TargetPointsAsync(service, privacy, interview, target);
+        var allowed = current.Select(point => point.Id).ToHashSet();
+        if (selectedPriorities.Any(x => !allowed.Contains(x.PointId)) ||
+            selectedArchives.Any(x => !allowed.Contains(x.PointId)) ||
+            selectedUpdates.Any(x => !allowed.Contains(x.PointId)))
+        {
+            await NoticeAsync(page, "Review Required",
+                $"A selected point is no longer available for {target.DisplayName}. Nothing was applied. Reopen step 3 to review again.");
+            return false;
+        }
+        EnsureWritable(page);
+        if (Preferences.Default.Get(key, 0) != interview.Id)
+            throw new InvalidOperationException("This quick interview is no longer pending.");
+        var applied = await service.ApplyExtractionAsync(interview.Username, persona, interview, Scope(target),
+            selectedAdds, selectedPriorities, selectedArchives, selectedUpdates);
+        Preferences.Default.Remove(key);
+        await TryLogAsync(page, service, persona, interview, target);
+
+        var summary = $"Added {applied.Added}, reprioritized {applied.Reprioritized}, archived {applied.Archived}, replaced {applied.Updated}";
+        if (applied.IdeaLoggingFailures > 0) summary += $", idea logging failures {applied.IdeaLoggingFailures}";
+        var messages = applied.Awards.SelectMany(award => new[] { award.FailureReason, award.CapReason })
+            .OfType<string>().Distinct();
+        await NoticeAsync(page, "Extraction Applied",
+            $"{summary}\nEXP awarded: {applied.Awards.Sum(award => award.ExpAwarded)}\n{string.Join("\n", messages)}".TrimEnd());
+        return true;
+    }
+
+    private static async Task TryLogAsync(ModeThemedPage page, CompanionService service,
+        Companion persona, CompanionInterview interview, Game target)
+    {
+        try
+        {
+            EnsureWritable(page);
+            await service.SaveInterviewIdeaAsync(interview.Username, persona, interview, Scope(target));
+        }
+        catch
+        {
+            await NoticeAsync(page, "Idea Logging Warning",
+                "The interview was saved, but it could not be logged on the Ideas page.");
+        }
+    }
+
+    private static void EnsureWritable(ModeThemedPage page)
+    {
+        var database = page.Handler?.MauiContext?.Services.GetRequiredService<DatabaseService>();
+        if (database?.IsReadOnly != false)
+            throw new ReadOnlyDatabaseException("Quick interviews are available on the primary device only.");
+    }
+
+    private static Func<List<T>> ReviewRows<T>(VerticalStackLayout body, string heading,
+        List<T> proposals, Func<T, string> describe)
+    {
+        var rows = new List<(CheckBox Check, T Proposal)>();
+        if (proposals.Count > 0) body.Children.Add(Text(heading, true));
+        foreach (var proposal in proposals)
+        {
+            var check = new CheckBox { IsChecked = true };
+            var row = new Grid
+            {
+                ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star) },
+                ColumnSpacing = 8
+            };
+            row.Add(check);
+            row.Add(Text(describe(proposal)), 1, 0);
+            body.Children.Add(row);
+            rows.Add((check, proposal));
+        }
+        return () => rows.Where(row => row.Check.IsChecked).Select(row => row.Proposal).ToList();
+    }
+
+    private static Label Text(string value, bool heading = false) => (new Label
+    {
+        Text = value, LineBreakMode = LineBreakMode.WordWrap,
+        FontAttributes = heading ? FontAttributes.Bold : FontAttributes.None,
+        FontSize = heading ? 18 : 14
+    }).ThemeColor(Label.TextColorProperty, heading ? ThemeKey.CardText1 : ThemeKey.CardText2);
+
+    private static Task NoticeAsync(ModeThemedPage page, string title, string message) =>
+        ChooseAsync(page, title, message, null);
+
+    private static Task<string?> ChooseAsync(ModeThemedPage page, string title, string message,
+        View? content, params string[] choices)
+    {
+        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = new VerticalStackLayout { Spacing = 10, Children = { Text(title, true), Text(message) } };
+        if (content != null) body.Children.Add(content);
+        ViewportPopupHandle? popup = null;
+
+        Button ActionButton(string label, string? result)
+        {
+            var button = (new Button { Text = label, LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(VisualElement.BackgroundColorProperty,
+                    result == null ? ThemeKey.SecondaryButtonBackground : ThemeKey.ButtonPrimaryBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            button.Clicked += (_, _) =>
+            {
+                popup?.Close();
+                if (content != null) body.Children.Remove(content);
+                completion.TrySetResult(result);
+            };
+            return button;
+        }
+
+        foreach (var choice in choices) body.Children.Add(ActionButton(choice, choice));
+        var close = ActionButton(choices.Length == 0 ? "OK" : "Cancel", null);
+        popup = ViewportPopup.Show(page, body, close, maximumWidth: 700, maximumHeight: 700);
+        return completion.Task;
+    }
+
+    private static string OmittedPointsNote(int omitted) => omitted > 0
+        ? $"\n\n{omitted} data point{(omitted == 1 ? " was" : "s were")} left out because of the current privacy mode."
+        : "\n\nNo data points were left out by the current privacy mode.";
+}

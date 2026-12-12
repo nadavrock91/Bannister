@@ -364,7 +364,7 @@ public partial class ActivityGamePage
         _ => "Not enforced"
     };
 
-    private async Task ShowNextEscalationSetupAsync(bool promptOnlyWhenMissing = false)
+    private async Task ShowNextEscalationSetupAsync(bool promptOnlyWhenMissing = false, bool automaticPrompt = false)
     {
         if (_game == null || !_game.UseEscalationCaps || _db.IsReadOnly || _showingEscalationSetup)
             return;
@@ -386,6 +386,8 @@ public partial class ActivityGamePage
             else if (promptOnlyWhenMissing && cap.RequirementType != LevelCapRequirementType.NotSetUp)
                 return;
 
+            if (automaticPrompt && EscalationCapSetupPopup.SuppressedToday(_auth.CurrentUsername, _game.GameId))
+                return;
             if (cap.RequirementType == LevelCapRequirementType.NotSetUp)
                 await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activities, cap);
             await RefreshLevelCapsPanelAsync();

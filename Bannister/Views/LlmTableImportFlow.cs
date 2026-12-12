@@ -28,6 +28,7 @@ public sealed class LlmTableImportRequest<T>
     public Func<string, Task<bool>>? ValidateBeforeReviewAsync { get; init; }
     public required Func<string, LlmTableParseResult<T>> Parse { get; init; }
     public bool ShowReview { get; init; }
+    public bool SingleSelection { get; init; }
     public string ReviewTitle { get; init; } = "Review estimates";
     public required Func<T, string> ReviewPrimaryText { get; init; }
     public Func<T, string>? ReviewSecondaryText { get; init; }
@@ -223,7 +224,8 @@ public static class LlmTableImportFlow
         const int pageSize = 50;
         var completion = new TaskCompletionSource<IReadOnlyList<T>?>();
         ViewportPopupHandle? popup = null;
-        var selected = Enumerable.Repeat(true, rows.Count).ToArray();
+        var selected = Enumerable.Range(0, rows.Count)
+            .Select(index => !request.SingleSelection || index == 0).ToArray();
         var displayOrder = Enumerable.Range(0, rows.Count).ToList();
         int pageIndex = 0;
         int activeSortIndex = request.ReviewSorts.Count > 0 ? 0 : -1;
@@ -277,6 +279,8 @@ public static class LlmTableImportFlow
                 };
                 check.CheckedChanged += (_, args) =>
                 {
+                    if (request.SingleSelection && args.Value)
+                        Array.Fill(selected, false);
                     selected[capturedIndex] = args.Value;
                     ApplySort(activeSortIndex, resetPage: false);
                 };
@@ -427,13 +431,14 @@ public static class LlmTableImportFlow
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         var instructions = (new Label
         {
-            Text = "Untick any rows you do not want to save.",
+            Text = request.SingleSelection ? "Choose one row to use." : "Untick any rows you do not want to save.",
             FontSize = 12,
             LineBreakMode = LineBreakMode.WordWrap,
             HorizontalOptions = LayoutOptions.Fill
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
         var selectionControls = new FlexLayout
         {
+            IsVisible = !request.SingleSelection,
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
             Children = { checkAll, uncheckAll, checkedLabel }

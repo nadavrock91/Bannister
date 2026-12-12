@@ -136,7 +136,8 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
         PendingActivityIdeaService pendingIdeas, IdeasService ideas,
         ActivitySuggestionService activitySuggestions,
         LastCalculatedLocationService lastCalculated,
-        EscalationCapService escalationCaps)
+        EscalationCapService escalationCaps,
+        CompanionService companionService)
     {
         _auth = auth;
         _games = games;
@@ -156,6 +157,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
         _activitySuggestions = activitySuggestions;
         _lastCalculated = lastCalculated;
         _escalationCaps = escalationCaps;
+        _companionService = companionService;
 
         Title = "Game";
 

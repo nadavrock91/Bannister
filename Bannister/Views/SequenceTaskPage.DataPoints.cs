@@ -32,9 +32,11 @@ public partial class SequenceTaskPage
     }
 
     private static string PointId(int id) => $"DP{id:0000}";
+    private const string SequenceHeaderKind = "SEQUENCE";
+
     private static string SequenceKey(SequenceTaskGroup group) => $"S{group.Id}";
     private static string SequenceHeader(SequenceTaskGroup group) =>
-        $"SEQUENCE|{SequenceKey(group)}|{CleanPromptField(group.Name)}";
+        $"{SequenceHeaderKind}|{SequenceKey(group)}|{CleanPromptField(group.Name)}";
 
     private async Task ShowDataPointsAsync(SequenceTaskGroup group)
     {
@@ -419,8 +421,8 @@ public partial class SequenceTaskPage
             lineNumber++;
             string line = raw.Trim();
             if (line.Length == 0 ||
-                IsMarkdownFenceLine(CleanCopiedHeaderLine(line)) ||
-                IsSequenceHeaderLine(line) ||
+                LlmImportHeader.IsFenceLine(line) ||
+                LlmImportHeader.IsHeaderLine(line, SequenceHeaderKind) ||
                 IsDataPointSectionHeader(line)) continue;
             string[] parts = line.Split('|');
             string kind = parts[0].Trim().ToUpperInvariant();
@@ -482,16 +484,6 @@ public partial class SequenceTaskPage
 
     private static bool IsNewPointToken(string token) =>
         token.Length > 1 && token[0] == 'N' && token[1..].All(char.IsDigit);
-
-    private static bool IsSequenceHeaderLine(string line)
-    {
-        string cleaned = CleanCopiedHeaderLine(line);
-        string[] parts = cleaned.Split('|');
-        return parts.Length > 0 && string.Equals(
-            StripMarkdownWrapper(parts[0]).Trim(),
-            "SEQUENCE",
-            StringComparison.OrdinalIgnoreCase);
-    }
 
     private static bool IsDataPointSectionHeader(string line)
     {
@@ -652,8 +644,8 @@ public partial class SequenceTaskPage
             lineNumber++;
             string line = raw.Trim();
             if (line.Length == 0 ||
-                IsMarkdownFenceLine(CleanCopiedHeaderLine(line)) ||
-                IsSequenceHeaderLine(line) ||
+                LlmImportHeader.IsFenceLine(line) ||
+                LlmImportHeader.IsHeaderLine(line, SequenceHeaderKind) ||
                 IsTaskSectionHeader(line)) continue;
             string[] parts = line.Split('|');
             if (!string.Equals(parts[0].Trim(), "TASK", StringComparison.OrdinalIgnoreCase))
@@ -743,109 +735,22 @@ public partial class SequenceTaskPage
         await RefreshAsync();
     }
 
-    private async Task<bool> ValidateSequenceHeaderAsync(
-        SequenceTaskGroup current,
-        string text)
-    {
-        string normalized = text.ReplaceLineEndings("\n");
-        TryReadSequenceHeader(normalized, out string? key);
-
-        if (string.Equals(key, SequenceKey(current), StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        string title;
-        string message;
-        if (!string.IsNullOrWhiteSpace(key))
-        {
-            var groups = await _service.GetAllGroupsAsync();
-            var other = groups.FirstOrDefault(group =>
-                string.Equals(SequenceKey(group), key, StringComparison.OrdinalIgnoreCase));
-            if (other != null)
+    private Task<bool> ValidateSequenceHeaderAsync(SequenceTaskGroup current, string text) =>
+        LlmImportHeader.ValidateAsync(
+            text,
+            SequenceHeaderKind,
+            SequenceKey(current),
+            current.Name,
+            "Sequence mismatch",
+            "Unverified sequence",
+            async key =>
             {
-                title = "Sequence mismatch";
-                message = $"This answer is for {other.Name}, but you're importing into {current.Name}.";
-                return await ConfirmSequenceOverrideAsync(current, title, message);
-            }
-        }
-
-        title = "Unverified sequence";
-        message = $"This answer can't be verified as belonging to {current.Name}.";
-        return await ConfirmSequenceOverrideAsync(current, title, message);
-    }
-
-    private static bool TryReadSequenceHeader(string normalizedText, out string? key)
-    {
-        key = null;
-        foreach (string rawLine in normalizedText.Split('\n'))
-        {
-            string line = CleanCopiedHeaderLine(rawLine);
-            if (line.Length == 0 || IsMarkdownFenceLine(line)) continue;
-            if (!IsSequenceHeaderLine(line)) return false;
-
-            string[] parts = line.Split('|');
-            if (parts.Length != 3) return false;
-            string candidate = RemoveCopyArtifacts(
-                StripMarkdownWrapper(parts[1])).Trim();
-            candidate = string.Concat(candidate.Where(character =>
-                !char.IsWhiteSpace(character)));
-            if (candidate.Length == 0) return false;
-            key = candidate;
-            return true;
-        }
-        return false;
-    }
-
-    private static string CleanCopiedHeaderLine(string value)
-    {
-        string cleaned = RemoveCopyArtifacts(value)
-            .Replace('\u00A0', ' ')
-            .Trim();
-        if (cleaned.StartsWith('>'))
-            cleaned = cleaned[1..].TrimStart();
-        if (cleaned.Length > 6 &&
-            ((cleaned.StartsWith("```", StringComparison.Ordinal) &&
-              cleaned.EndsWith("```", StringComparison.Ordinal)) ||
-             (cleaned.StartsWith("~~~", StringComparison.Ordinal) &&
-              cleaned.EndsWith("~~~", StringComparison.Ordinal))))
-            cleaned = cleaned[3..^3].Trim();
-        return StripMarkdownWrapper(cleaned).Trim();
-    }
-
-    private static string RemoveCopyArtifacts(string value) =>
-        string.Concat(value.Where(character => character is not
-            ('\uFEFF' or '\u200B' or '\u200C' or '\u200D' or '\u2060')));
-
-    private static bool IsMarkdownFenceLine(string line) =>
-        line.StartsWith("```", StringComparison.Ordinal) ||
-        line.StartsWith("~~~", StringComparison.Ordinal) ||
-        line.All(character => character == '`' || character == '~');
-
-    private static string StripMarkdownWrapper(string value)
-    {
-        string result = value.Trim();
-        bool changed;
-        do
-        {
-            changed = false;
-            foreach ((string start, string end) in new[]
-            {
-                ("**", "**"), ("__", "__"), ("~~", "~~"),
-                ("`", "`"), ("*", "*"), ("_", "_")
-            })
-            {
-                if (result.Length <= start.Length + end.Length ||
-                    !result.StartsWith(start, StringComparison.Ordinal) ||
-                    !result.EndsWith(end, StringComparison.Ordinal) ||
-                    result.IndexOf(end, start.Length, StringComparison.Ordinal) !=
-                        result.Length - end.Length)
-                    continue;
-                result = result[start.Length..^end.Length].Trim();
-                changed = true;
-                break;
-            }
-        } while (changed);
-        return result;
-    }
+                var groups = await _service.GetAllGroupsAsync();
+                var other = groups.FirstOrDefault(group =>
+                    string.Equals(SequenceKey(group), key, StringComparison.OrdinalIgnoreCase));
+                return other == null ? null : other.Name ?? "";
+            },
+            (title, message) => ConfirmSequenceOverrideAsync(current, title, message));
 
     private async Task<bool> ConfirmSequenceOverrideAsync(
         SequenceTaskGroup current,

@@ -114,7 +114,7 @@ public partial class ActivityGamePage
         string levelUpMsg = leveledUp ? $"\n\n🎉 LEVEL UP! Now Level {levelAfter}!" : "";
         await DisplayAlert("EXP Applied", $"Total: {sign2}{totalExp} EXP{levelUpMsg}\n\n{string.Join("\n", details)}", "OK");
         if (escalationCapLifted)
-            await ShowNextEscalationSetupAsync();
+            await ShowNextEscalationSetupAsync(automaticPrompt: true);
         await PromptForAutoAwardSuggestionsAsync();
     }
 

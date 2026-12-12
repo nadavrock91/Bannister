@@ -45,13 +45,79 @@ public static class EscalationCapSetupPopup
         body.Children.Add(amountLabel);
         body.Children.Add(amount);
         body.Children.Add(validation);
+        var guidance = Label("", FontAttributes.None, ThemeKey.CardText2);
+        var steps = Label("1. Copy interview prompt · 2. Paste conversation · 3. Paste extraction answer",
+            FontAttributes.Bold, ThemeKey.CardText1);
+        var quickInterview = Button("Quick interview", ThemeKey.InfoButtonBackground);
+        var pasteRecommendation = Button("Paste recommendation", ThemeKey.SecondaryButtonBackground);
+        var interviewPanel = new VerticalStackLayout { Spacing = 6, Children = { steps, quickInterview } };
+        body.Children.Add(guidance);
+        body.Children.Add(interviewPanel);
+        body.Children.Add(pasteRecommendation);
 
         var save = Button("Save", ThemeKey.SuccessButtonBackground);
         var later = Button("Later", ThemeKey.SecondaryButtonBackground);
-        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        var optOut = Button("Opt out for this game", ThemeKey.ErrorButtonBackground);
+        var today = Button("Don't ask again today", ThemeKey.WarningButtonBackground);
+        var consult = Button("Consult LLM", ThemeKey.InfoButtonBackground);
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
+        footer.Children.Add(optOut);
+        footer.Children.Add(today);
+        footer.Children.Add(consult);
         footer.Children.Add(later);
         footer.Children.Add(save);
         ViewportPopupHandle? popup = null;
+
+        async Task RefreshConsultAsync()
+        {
+            var companion = Resolve<CompanionService>();
+            var points = new List<CompanionDataPoint>();
+            foreach (var persona in await companion.GetCompanionsAsync(cap.Username))
+                points.AddRange((await companion.GetPointsAsync(cap.Username, persona.Id))
+                    .Where(point => string.Equals(point.GameId, cap.GameId, StringComparison.OrdinalIgnoreCase)));
+            bool hasPoints = points.Count > 0;
+            interviewPanel.IsVisible = !hasPoints;
+            pasteRecommendation.IsVisible = hasPoints;
+            consult.IsVisible = hasPoints;
+            guidance.Text = hasPoints
+                ? $"{points.Count} game data point{(points.Count == 1 ? "" : "s")} available for recommendations."
+                : "There are no data points for this game yet. A quick interview will collect context first.";
+            quickInterview.Text = ContextGameQuickInterview.HasPending(cap) ? "Continue interview" : "Quick interview";
+        }
+
+        consult.Clicked += async (_, _) =>
+        {
+            var prompt = await EscalationRecommendationFlow.BuildPromptAsync(cap);
+            if (prompt == null) { await RefreshConsultAsync(); return; }
+            await Clipboard.SetTextAsync(prompt);
+            guidance.Text = "Recommendation prompt copied. Paste the LLM answer when ready.";
+        };
+        pasteRecommendation.Clicked += async (_, _) =>
+        {
+            await EscalationRecommendationFlow.PasteAsync(page, cap, async recommendation =>
+            {
+                typePicker.SelectedIndex = Array.IndexOf(Types, recommendation.Type);
+                condition.Text = recommendation.Type == LevelCapRequirementType.UnlockOnce ? recommendation.Subject : "";
+                amount.Text = recommendation.Amount.ToString(CultureInfo.InvariantCulture);
+                if (recommendation.Type != LevelCapRequirementType.UnlockOnce)
+                {
+                    activityPicker.SelectedIndex = candidates.FindIndex(activity =>
+                        string.Equals(activity.Name, recommendation.Subject, StringComparison.OrdinalIgnoreCase));
+                }
+                Refresh();
+                if (recommendation.Type != LevelCapRequirementType.UnlockOnce && activityPicker.SelectedIndex < 0)
+                    validation.Text = $"Unknown activity '{recommendation.Subject}'. Choose a target activity.";
+                await Task.CompletedTask;
+            });
+        };
+        quickInterview.Clicked += async (_, _) =>
+        {
+            bool applied = await ContextGameQuickInterview.ShowAsync(page, cap);
+            await RefreshConsultAsync();
+            if (applied)
+                guidance.Text = "Interview data points are available. Consult LLM to get cap recommendations.";
+        };
 
         async Task LoadActivitiesAsync()
         {
@@ -88,6 +154,22 @@ public static class EscalationCapSetupPopup
         amount.TextChanged += (_, _) => Refresh();
         activityPicker.SelectedIndexChanged += (_, _) => Refresh();
         later.Clicked += (_, _) => { popup?.Close(); completion.TrySetResult(false); };
+        today.Clicked += (_, _) =>
+        {
+            SuppressToday(cap.Username, cap.GameId);
+            popup?.Close();
+            completion.TrySetResult(false);
+        };
+        optOut.Clicked += async (_, _) =>
+        {
+            var games = Resolve<GameService>();
+            var game = (await games.GetGamesAsync(cap.Username)).FirstOrDefault(x => x.GameId == cap.GameId);
+            if (game == null) { validation.Text = "Game not found."; return; }
+            game.UseEscalationCaps = false;
+            await games.UpdateGameAsync(game);
+            popup?.Close();
+            completion.TrySetResult(false);
+        };
         save.Clicked += async (_, _) =>
         {
             var type = Types[Math.Max(0, typePicker.SelectedIndex)];
@@ -111,9 +193,23 @@ public static class EscalationCapSetupPopup
         popup = ViewportPopup.Show(page, body, footer,
             Label("Set up escalation cap", FontAttributes.Bold, ThemeKey.CardText1, 19), 560, 680);
         _ = LoadActivitiesAsync();
+        _ = RefreshConsultAsync();
         Refresh();
         return completion.Task;
     }
+
+    public static bool SuppressedToday(string username, string gameId) =>
+        Preferences.Default.Get(SuppressionKey(username, gameId), "") == DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static void SuppressToday(string username, string gameId) =>
+        Preferences.Default.Set(SuppressionKey(username, gameId), DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+    private static string SuppressionKey(string username, string gameId) =>
+        $"escalation_prompt_suppressed_{username}_{gameId}";
+
+    private static T Resolve<T>() where T : class =>
+        (T?)Application.Current?.Handler?.MauiContext?.Services.GetService(typeof(T))
+        ?? throw new InvalidOperationException($"{typeof(T).Name} is not registered.");
 
     private static Label Label(string text, FontAttributes attributes,
         ThemeKey color = ThemeKey.CardText2, double size = 12) =>
