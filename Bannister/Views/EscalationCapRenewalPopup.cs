@@ -6,10 +6,19 @@ namespace Bannister.Views;
 public static class EscalationCapRenewalPopup
 {
     public static Task<bool> ShowAsync(ModeThemedPage page, EscalationCapService service,
-        ActivityService activities, EscalationCapProgress stale)
+        ActivityService activities, EscalationCapProgress stale, bool forCalculateExp = false)
     {
         var completion = new TaskCompletionSource<bool>();
         var body = new VerticalStackLayout { Spacing = 10 };
+        if (forCalculateExp)
+        {
+            var blocked = Text(
+                $"Calculate EXP is blocked until you decide on your Lv {stale.Cap.Level} " +
+                $"unlock '{stale.RequirementText}' (waiting {stale.DaysWaiting ?? 0} days).",
+                ThemeKey.CardText1, 16);
+            blocked.FontAttributes = FontAttributes.Bold;
+            body.Children.Add(blocked);
+        }
         body.Children.Add(Text(
             $"Your Lv {stale.Cap.Level} unlock '{stale.RequirementText}' has been waiting " +
             $"{stale.DaysWaiting ?? 0} days without being reached or completed.",
@@ -27,7 +36,8 @@ public static class EscalationCapRenewalPopup
 
         var extend = Button("Extend days", ThemeKey.SuccessButtonBackground);
         var replace = Button("Replace", ThemeKey.WarningButtonBackground);
-        var today = Button("Don't ask again today", ThemeKey.SecondaryButtonBackground);
+        var today = Button(forCalculateExp ? "Cancel" : "Don't ask again today",
+            ThemeKey.SecondaryButtonBackground);
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
         footer.Children.Add(today);
@@ -49,7 +59,7 @@ public static class EscalationCapRenewalPopup
 
         extend.Clicked += async (_, _) =>
         {
-            extend.IsEnabled = replace.IsEnabled = false;
+            extend.IsEnabled = replace.IsEnabled = today.IsEnabled = false;
             try
             {
                 int value = int.Parse((days.Text ?? "").ReplaceLineEndings("\n").Trim(),
@@ -61,30 +71,39 @@ public static class EscalationCapRenewalPopup
             catch (Exception ex)
             {
                 validation.Text = ex.Message;
-                replace.IsEnabled = true;
+                replace.IsEnabled = today.IsEnabled = true;
                 Validate();
             }
         };
         replace.Clicked += async (_, _) =>
         {
-            extend.IsEnabled = replace.IsEnabled = false;
+            extend.IsEnabled = replace.IsEnabled = today.IsEnabled = false;
+            bool retired = false;
             try
             {
                 var placeholder = await service.RetireAsync(stale);
+                retired = true;
                 popup?.Close();
                 await EscalationCapSetupPopup.ShowAsync(page, service, activities, placeholder);
                 completion.TrySetResult(true);
             }
             catch (Exception ex)
             {
+                if (retired)
+                {
+                    await ShowFailureAsync(page, ex.Message);
+                    completion.TrySetResult(false);
+                    return;
+                }
                 validation.Text = ex.Message;
-                replace.IsEnabled = true;
+                replace.IsEnabled = today.IsEnabled = true;
                 Validate();
             }
         };
         today.Clicked += (_, _) =>
         {
-            EscalationCapSetupPopup.SuppressToday(stale.Cap.Username, stale.Cap.GameId);
+            if (!forCalculateExp)
+                EscalationCapSetupPopup.SuppressToday(stale.Cap.Username, stale.Cap.GameId);
             popup?.Close();
             completion.TrySetResult(false);
         };
@@ -101,4 +120,16 @@ public static class EscalationCapRenewalPopup
         (new Button { Text = value, HeightRequest = 42, Padding = new Thickness(12, 0) })
         .ThemeColor(VisualElement.BackgroundColorProperty, background)
         .ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+
+    private static async Task ShowFailureAsync(ModeThemedPage page, string message)
+    {
+        var done = new TaskCompletionSource();
+        var close = Button("Close", ThemeKey.SecondaryButtonBackground);
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
+        popup = ViewportPopup.Show(page,
+            Text(message, ThemeKey.CardText1, 13), close,
+            Text("Could not open cap setup", ThemeKey.CardText1, 18), 500, 360);
+        await done.Task;
+    }
 }

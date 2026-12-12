@@ -18,6 +18,9 @@ public partial class ActivityGamePage
     /// </summary>
     private async void OnCalculateClicked(object? sender, EventArgs e)
     {
+        if (!_db.IsReadOnly && !await ResolveStaleCapsBeforeCalculationAsync())
+            return;
+
         var selected = _allActivities?.Where(a => a.IsSelected).ToList();
 
         if (selected == null || selected.Count == 0)
@@ -117,6 +120,60 @@ public partial class ActivityGamePage
         if (escalationCapLifted)
             await ShowNextEscalationSetupAsync(automaticPrompt: true);
         await PromptForAutoAwardSuggestionsAsync();
+    }
+
+    private async Task<bool> ResolveStaleCapsBeforeCalculationAsync()
+    {
+        var gameIds = _isGroupingMode
+            ? _allActivities.Where(item => item.IsSelected)
+                .Select(item => item.Activity.Game)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            : _game == null ? [] : new List<string> { _game.GameId };
+        try
+        {
+            foreach (string gameId in gameIds)
+            {
+                while (true)
+                {
+                    var game = await _games.GetGameAsync(_auth.CurrentUsername, gameId);
+                    if (game?.UseEscalationCaps != true) break;
+                    int level = (await _exp.GetProgressAsync(_auth.CurrentUsername, gameId)).level;
+                    var stale = (await _escalationCaps.GetProgressAsync(
+                        _auth.CurrentUsername, gameId, level, enabled: true))
+                        .FirstOrDefault(cap => cap.IsStale);
+                    if (stale == null) break;
+                    // The automatic prompt's local "don't ask today" preference does not apply here.
+                    if (!await EscalationCapRenewalPopup.ShowAsync(
+                        this, _escalationCaps, _activities, stale, forCalculateExp: true))
+                        return false;
+                    await RefreshLevelCapsPanelAsync();
+                    await RefreshActivitiesAsync();
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await ShowCalculateExpGateErrorAsync(ex.Message);
+            return false;
+        }
+    }
+
+    private async Task ShowCalculateExpGateErrorAsync(string message)
+    {
+        var body = (new Label { Text = message, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var close = (new Button { Text = "Close" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var done = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
+        var title = (new Label { Text = "Calculate EXP", FontSize = 18,
+            FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        popup = ViewportPopup.Show(this, body, close, title, 500, 360);
+        await done.Task;
     }
 
     private async void OnNextGameClicked(object? sender, EventArgs e)
