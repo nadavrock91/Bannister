@@ -9,6 +9,11 @@ internal static class LevelMeaningImportFlow
     public static async Task<bool> PasteAsync(ModeThemedPage page, Game game,
         LevelMeaningService service)
     {
+        if (Resolve<DatabaseService>(page).IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return false;
+        }
         var games = await Resolve<GameService>(page).GetGamesAsync(game.Username);
         return await LlmTableImportFlow.RunAsync(page, new LlmTableImportRequest<LevelMeaning>
         {
@@ -39,8 +44,57 @@ internal static class LevelMeaningImportFlow
             ReviewSecondaryText = tier => $"In real life: {tier.InRealLife}\nHow it feels: {tier.HowItFeels}",
             ReviewEditor = EditTier,
             ApplyButtonText = "Save selected tiers",
-            ApplyAsync = rows => service.SaveTiersAsync(rows)
+            ApplyAsync = async rows =>
+            {
+                var previous = (await service.GetTiersAsync(game.Username, game.GameId))
+                    .ToDictionary(tier => tier.StartLevel);
+                var changed = rows.Where(tier =>
+                    !previous.TryGetValue(tier.StartLevel, out var old) || !SameMeaning(old, tier))
+                    .ToList();
+                await service.SaveTiersAsync(rows);
+
+                string category = $"{game.DisplayName.Trim()} level meaning";
+                var requests = changed.Select(tier => new IdeaLogRequest
+                {
+                    Username = game.Username,
+                    Category = category,
+                    IsLlmSource = false,
+                    Title = $"{game.DisplayName} · Lv {tier.StartLevel}–{TierEnd(tier.StartLevel)} '{tier.Title}'",
+                    Body = $"In real life: {tier.InRealLife}\nFeels like: {tier.HowItFeels}\nSomeone at this level: {tier.Example}\nWhat separates it from the next tier: {tier.NextDifference}"
+                });
+                var result = await Resolve<IdeaLoggerService>(page).LogBatchSilentAsync(requests);
+                string message = $"{rows.Count} tiers saved. {result.SavedCount} ideas logged to '{category}'.";
+                if (result.Failures.Count > 0)
+                    message += $"\n{result.Failures.Count} ideas could not be logged: {result.Failures[0].Error}";
+                await ShowResultAsync(page, message);
+            }
         });
+    }
+
+    private static bool SameMeaning(LevelMeaning left, LevelMeaning right) =>
+        string.Equals(left.Title, right.Title, StringComparison.Ordinal) &&
+        string.Equals(left.InRealLife, right.InRealLife, StringComparison.Ordinal) &&
+        string.Equals(left.HowItFeels, right.HowItFeels, StringComparison.Ordinal) &&
+        string.Equals(left.Example, right.Example, StringComparison.Ordinal) &&
+        string.Equals(left.NextDifference, right.NextDifference, StringComparison.Ordinal);
+
+    private static int TierEnd(int start) => start == 90 ? 100 : start == 1 ? 9 : start + 9;
+
+    private static async Task ShowResultAsync(ModeThemedPage page, string message)
+    {
+        var title = (new Label { Text = "Level meanings saved", FontSize = 18,
+            FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var body = (new Label { Text = message, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var ok = (new Button { Text = "OK" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var closed = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        ok.Clicked += (_, _) => { popup?.Close(); closed.TrySetResult(); };
+        popup = ViewportPopup.Show(page, body, ok, title, 520, 340);
+        await closed.Task;
     }
 
     private static LlmTableParseResult<LevelMeaning> Parse(string response, Game game)

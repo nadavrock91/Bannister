@@ -16,13 +16,27 @@ public partial class ActivityGamePage
             Spacing = 12
         };
 
-        // Dragon panel (collapsed on mobile)
-        var dragonCard = BuildDragonCardCollapsed();
-        stack.Children.Add(dragonCard);
-
-        // Action buttons
-        var buttonPanel = BuildMobileButtonPanel();
-        stack.Children.Add(buttonPanel);
+        // Keep the two controls equally sized within a bounded part of the phone viewport.
+        // The outer page remains scrollable to charts and activities.
+        var controls = new Grid
+        {
+            HeightRequest = 320,
+            RowSpacing = 12,
+            RowDefinitions =
+            {
+                new RowDefinition { Height = GridLength.Star },
+                new RowDefinition { Height = GridLength.Star }
+            }
+        };
+        var dragonScroll = new ScrollView { Content = BuildDragonCardCollapsed() };
+        controls.Add(dragonScroll, 0, 0);
+        var buttonsScroll = new ScrollView { Content = BuildMobileButtonPanel() };
+        controls.Add(buttonsScroll, 0, 1);
+        SizeChanged += (_, _) =>
+        {
+            if (Height > 0) controls.HeightRequest = Math.Max(260, Height * 0.7);
+        };
+        stack.Children.Add(controls);
 
         // Charts (before activities on mobile so they're visible)
         var chartsPanel = BuildChartsPanel();

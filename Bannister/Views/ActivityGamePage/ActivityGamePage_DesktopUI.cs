@@ -48,7 +48,7 @@ public partial class ActivityGamePage
             RowDefinitions =
             {
                 new RowDefinition { Height = GridLength.Star },
-                new RowDefinition { Height = GridLength.Auto }
+                new RowDefinition { Height = GridLength.Star }
             }
         };
 
@@ -60,10 +60,10 @@ public partial class ActivityGamePage
         Grid.SetRow(scrollView, 0);
         grid.Children.Add(scrollView);
 
-        // Button Panel (fixed at bottom)
-        var buttonPanel = BuildButtonPanel();
-        Grid.SetRow(buttonPanel, 1);
-        grid.Children.Add(buttonPanel);
+        // Buttons have their own half of the column, independent of the dragon card.
+        var buttonScroll = new ScrollView { Content = BuildButtonPanel() };
+        Grid.SetRow(buttonScroll, 1);
+        grid.Children.Add(buttonScroll);
 
         return grid;
     }
