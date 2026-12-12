@@ -79,6 +79,7 @@ public partial class ActivityGamePage
 
         expBarView = new ExpBarView(
             _auth.CurrentUsername, "", ExpBarPresentation.LeftCard);
+        ConfigureLevelMeaningTitle();
         infoStack.Children.Add(expBarView);
 
         lblDragonTitle = new Label
@@ -186,6 +187,7 @@ public partial class ActivityGamePage
         stack.Children.Add(btnManage);
 
         AddLevelCapsButton(stack);
+        AddLevelMeaningButton(stack);
 
         var btnViewLog = (new Button
         {

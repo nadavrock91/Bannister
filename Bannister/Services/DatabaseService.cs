@@ -475,6 +475,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<Game>();
             await _db!.CreateTableAsync<Activity>();
             await _db!.CreateTableAsync<EscalationLevelCap>();
+            await _db!.CreateTableAsync<LevelMeaning>();
+            await _db!.CreateTableAsync<LevelMeaningReflection>();
             await _db!.ExecuteAsync(
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_escalation_cap_game_level " +
                 "ON escalation_level_caps(Username, GameId, Level)");

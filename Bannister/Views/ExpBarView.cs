@@ -101,6 +101,16 @@ public sealed class ExpBarView : ContentView
         await RefreshAsync();
     }
 
+    // Callers can place contextual text directly below the level without coupling
+    // this shared EXP control to a specific feature.
+    public void SetSubtitle(View subtitle)
+    {
+        if (Content is not VerticalStackLayout layout) return;
+        if (layout.Children.Count > 1 && layout.Children[1] is not ProgressBar)
+            layout.Children.RemoveAt(1);
+        layout.Children.Insert(1, subtitle);
+    }
+
     public async Task RefreshAsync()
     {
         if (string.IsNullOrWhiteSpace(_gameId))

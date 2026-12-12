@@ -35,7 +35,8 @@ public static class EscalationCapSetupPopup
         var validation = Label("", FontAttributes.None, ThemeKey.CardText2);
         List<Activity> candidates = [];
 
-        body.Children.Add(Label($"Lv {cap.Level} escalation cap", FontAttributes.Bold, ThemeKey.CardText1, 18));
+        var tierHeading = Label($"Lv {cap.Level} escalation cap", FontAttributes.Bold, ThemeKey.CardText1, 18);
+        body.Children.Add(tierHeading);
         body.Children.Add(Label("Requirement type", FontAttributes.Bold));
         body.Children.Add(typePicker);
         body.Children.Add(conditionLabel);
@@ -207,10 +208,23 @@ public static class EscalationCapSetupPopup
 
         popup = ViewportPopup.Show(page, body, footer,
             Label("Set up escalation cap", FontAttributes.Bold, ThemeKey.CardText1, 19), 560, 680);
+        _ = LoadTierHeadingAsync();
         _ = LoadActivitiesAsync();
         _ = RefreshConsultAsync();
         Refresh();
         return completion.Task;
+
+        async Task LoadTierHeadingAsync()
+        {
+            try
+            {
+                var tier = (await Resolve<LevelMeaningService>().GetTiersAsync(cap.Username, cap.GameId))
+                    .FirstOrDefault(item => item.StartLevel == LevelMeaningService.TierStart(cap.Level));
+                if (tier != null && !string.IsNullOrWhiteSpace(tier.Title))
+                    tierHeading.Text = $"Lv {cap.Level} unlock: becoming {tier.Title}";
+            }
+            catch (Exception ex) { guidance.Text = ex.Message; }
+        }
     }
 
     public static bool SuppressedToday(string username, string gameId) =>

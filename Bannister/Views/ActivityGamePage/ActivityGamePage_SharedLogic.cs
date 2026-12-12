@@ -474,6 +474,7 @@ public partial class ActivityGamePage
                         $"Recorded {times} times.\n+{totalExp} EXP total." +
                         (capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : ""),
                         "OK");
+                    await CheckTierCrossingAsync();
                 }
                 else if (activityVM != null)
                 {

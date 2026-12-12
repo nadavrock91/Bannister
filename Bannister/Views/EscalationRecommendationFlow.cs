@@ -41,6 +41,17 @@ internal static class EscalationRecommendationFlow
             sb.AppendLine($"- Lv {old.Cap.Level} | {old.Cap.RequirementType} | {old.RequirementText} | {old.ProgressText} | {(old.Cap.LiftedAt.HasValue ? "Lifted" : old.Evaluation.State.ToString())}");
         foreach (var old in activities.Where(item => item.HasLevelCap))
             sb.AppendLine($"- Lv {old.LevelCapAt} | Streak | {old.Name} | streak {old.DisplayDayStreak}/{old.LevelCapStreakRequired} | {ExpService.EvaluateLevelCap(old, level).State}");
+        var meanings = Resolve<LevelMeaningService>();
+        var tiers = await meanings.GetTiersAsync(cap.Username, cap.GameId);
+        int currentTier = LevelMeaningService.TierStart(level);
+        int guardedTier = LevelMeaningService.TierStart(cap.Level);
+        sb.AppendLine("Current and guarded level meanings (the requirement should help you actually become the next tier):");
+        foreach (var tier in tiers.Where(item => item.StartLevel == currentTier || item.StartLevel == guardedTier))
+            sb.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | In real life: {tier.InRealLife} | How it feels: {tier.HowItFeels} | Example: {tier.Example} | Next difference: {tier.NextDifference}");
+        sb.AppendLine("Reflections that did not feel true:");
+        foreach (var reflection in (await meanings.GetReflectionsAsync(cap.Username, cap.GameId))
+            .Where(item => item.DoesNotFeelTrue))
+            sb.AppendLine($"- Lv {reflection.StartLevel}: {reflection.Text}");
         sb.AppendLine("All data points sorted to this game:");
         foreach (var point in points.OrderByDescending(item => item.Priority).ThenByDescending(item => item.CreatedAt))
             sb.AppendLine($"- Priority {point.Priority}: {point.Text}");

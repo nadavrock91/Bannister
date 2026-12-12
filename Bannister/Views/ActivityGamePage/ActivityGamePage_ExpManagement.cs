@@ -22,6 +22,7 @@ public partial class ActivityGamePage
 
         var (level, _, _) = await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId);
         _currentLevel = level;
+        await RefreshLevelMeaningTitleAsync();
 
         if (await ExpAwarder.Current.CheckDragonVictoryAsync(_auth.CurrentUsername, _game.GameId, level))
         {
@@ -154,6 +155,7 @@ public partial class ActivityGamePage
 
             await RefreshExpAsync();
             await RefreshActivitiesAsync();
+            await CheckTierCrossingAsync();
         }
     }
 

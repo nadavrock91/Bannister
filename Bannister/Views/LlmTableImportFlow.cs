@@ -33,6 +33,7 @@ public sealed class LlmTableImportRequest<T>
     public required Func<T, string> ReviewPrimaryText { get; init; }
     public Func<T, string>? ReviewSecondaryText { get; init; }
     public Func<T, IReadOnlyList<LlmTableReviewLine>>? ReviewLines { get; init; }
+    public Func<T, View>? ReviewEditor { get; init; }
     public Func<T, IReadOnlyList<T>, IReadOnlyList<LlmTableReviewLine>>? ReviewLinesForSelection { get; init; }
     public IReadOnlyList<LlmTableReviewSort<T>> ReviewSorts { get; init; } = [];
     public string ApplyButtonText { get; init; } = "Apply selected";
@@ -328,6 +329,8 @@ public static class LlmTableImportFlow
                             HorizontalOptions = LayoutOptions.Fill
                         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 }
+                if (request.ReviewEditor != null)
+                    text.Children.Add(request.ReviewEditor(row));
 
                 var rowLayout = new Grid
                 {

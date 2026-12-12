@@ -141,6 +141,8 @@ public partial class ActivityGamePage
             var levelCaps = await _exp.GetAllLevelCapsAsync(_auth.CurrentUsername, _game.GameId, currentLevel);
             var escalationCaps = await _escalationCaps.GetProgressAsync(
                 _auth.CurrentUsername, _game.GameId, currentLevel, _game.UseEscalationCaps);
+            var tierNames = (await MeaningService.GetTiersAsync(_auth.CurrentUsername, _game.GameId))
+                .ToDictionary(tier => tier.StartLevel, tier => tier.Title);
             var capTimings = (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, _game.GameId))
                 .ToDictionary(status => status.CapKey);
             int blockingCount = levelCaps.Count(cap =>
@@ -306,7 +308,10 @@ public partial class ActivityGamePage
                 var capStack = new VerticalStackLayout { Spacing = 2 };
                 capStack.Children.Add((new Label
                 {
-                    Text = $"Escalation · Lv {cap.Cap.Level} · {cap.Cap.RequirementType}",
+                    Text = tierNames.TryGetValue(LevelMeaningService.TierStart(cap.Cap.Level), out string? tierTitle)
+                        && !string.IsNullOrWhiteSpace(tierTitle)
+                            ? $"Lv {cap.Cap.Level} unlock: becoming {tierTitle} · {cap.Cap.RequirementType}"
+                            : $"Escalation · Lv {cap.Cap.Level} · {cap.Cap.RequirementType}",
                     FontSize = 12,
                     FontAttributes = FontAttributes.Bold
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));

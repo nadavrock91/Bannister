@@ -93,6 +93,7 @@ public partial class ActivityGamePage
 
         expBarView = new ExpBarView(
             _auth.CurrentUsername, "", ExpBarPresentation.CenteredCard);
+        ConfigureLevelMeaningTitle();
         innerStack.Children.Add(expBarView);
 
         // Dragon image below EXP info (smaller)
@@ -245,6 +246,7 @@ public partial class ActivityGamePage
         stack.Children.Add(btnManage);
 
         AddLevelCapsButton(stack);
+        AddLevelMeaningButton(stack);
 
         var btnViewLog = (new Button
         {

@@ -17,6 +17,7 @@ public partial class ActivityGamePage
     private async Task LoadGameAsync()
     {
         _dataPointsButton.IsVisible = false;
+        if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = false;
         try
         {
             // GROUPING MODE: Load activities by grouping instead of game
@@ -76,6 +77,7 @@ public partial class ActivityGamePage
             Title = _game.DisplayName;
             lblGameTitle.Text = $"{_game.DisplayName} Game";
             _dataPointsButton.IsVisible = true;
+            if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = true;
             await expBarView.SetGameAsync(_game.GameId);
 
             // Record that this game was visited today

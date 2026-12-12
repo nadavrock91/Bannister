@@ -12,7 +12,8 @@ public sealed class LevelCapsPage : ModeThemedPage
         string GameName,
         int CurrentLevel,
         LevelCapEvaluation Evaluation,
-        LevelCapStatus? Timing)
+        LevelCapStatus? Timing,
+        string GuardTitle = "")
     {
         public int Level => Activity?.LevelCapAt ?? Escalation!.Cap.Level;
         public string RequirementType => Activity != null ? "Streak" : Escalation!.Cap.RequirementType switch
@@ -28,6 +29,8 @@ public sealed class LevelCapsPage : ModeThemedPage
             ? $"streak {Activity.DisplayDayStreak} / {Activity.LevelCapStreakRequired}"
             : Escalation!.ProgressText;
         public bool IsEscalation => Escalation != null;
+        public string Guards => IsEscalation && !string.IsNullOrWhiteSpace(GuardTitle)
+            ? $"Lv {Level} unlock: becoming {GuardTitle}" : "";
     }
 
     private readonly AuthService _auth;
@@ -349,11 +352,17 @@ public sealed class LevelCapsPage : ModeThemedPage
 
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var timings = new Dictionary<string, Dictionary<LevelCapKey, LevelCapStatus>>(StringComparer.OrdinalIgnoreCase);
+        var meanings = new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
+        var meaningService = (LevelMeaningService?)Application.Current?.Handler?.MauiContext?.Services
+            .GetService(typeof(LevelMeaningService))
+            ?? throw new InvalidOperationException("Level meaning service is unavailable.");
         foreach (var game in relevantGames)
         {
             levels[game.GameId] = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
             timings[game.GameId] = (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, game.GameId))
                 .ToDictionary(status => status.CapKey);
+            meanings[game.GameId] = (await meaningService.GetTiersAsync(_auth.CurrentUsername, game.GameId))
+                .ToDictionary(tier => tier.StartLevel, tier => tier.Title);
         }
 
         var gameNames = relevantGames.ToDictionary(game => game.GameId, game => game.DisplayName, StringComparer.OrdinalIgnoreCase);
@@ -378,7 +387,8 @@ public sealed class LevelCapsPage : ModeThemedPage
                 _auth.CurrentUsername, game.GameId, level, game.UseEscalationCaps);
             visibleRows.AddRange(escalationRows.Select(progress =>
                 new CapRow(null, progress, game.DisplayName, level, progress.Evaluation,
-                    timings[game.GameId].GetValueOrDefault(progress.Cap.CapKey))));
+                    timings[game.GameId].GetValueOrDefault(progress.Cap.CapKey),
+                    meanings[game.GameId].GetValueOrDefault(LevelMeaningService.TierStart(progress.Cap.Level)) ?? "")));
         }
 
         var gamesWithCaps = visibleRows
@@ -406,7 +416,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         var headers = new List<string>
         {
             "Game", "Cap level", "Requirement type", "Requirement",
-            "Progress", "Status", "Days capped", "Marker"
+            "Progress", "Status", "Days capped", "Tier guarded", "Marker"
         };
         var rows = _visibleRows.Select(row => new List<string>
         {
@@ -417,6 +427,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             row.Progress,
             StatusText(row),
             row.Timing?.DurationText ?? "",
+            row.Guards,
             row.IsEscalation ? "Escalation" : "Legacy"
         }).ToList();
 
@@ -437,6 +448,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             .WithSortableTextColumn("Progress", index => _visibleRows[index].Progress)
             .WithSortableTextColumn("Status", index => StatusText(_visibleRows[index]))
             .WithSortableNumberColumn("Days capped", index => _visibleRows[index].Timing?.DaysCapped ?? -1)
+            .WithSortableTextColumn("Tier guarded", index => _visibleRows[index].Guards)
             .WithSortableTextColumn("Marker", index => _visibleRows[index].IsEscalation ? "Escalation" : "Legacy")
             .WithWrappedColumn("Status", 360)
             .WithWrappedColumn("Requirement", 300)

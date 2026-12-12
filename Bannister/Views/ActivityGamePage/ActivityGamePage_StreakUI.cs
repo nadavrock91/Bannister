@@ -602,6 +602,8 @@ public partial class ActivityGamePage
                 $"Display Day Streak: {activity.DisplayDayStreak} days",
                 "Nice!");
 
+            await CheckTierCrossingAsync();
+
             await PromptForNextStreakTargetIfNeededAsync(activity, updatedAttempt);
         }
     }
