@@ -92,7 +92,12 @@ public partial class ActivityGamePage
 
             await _exp.EnsureUserStateAsync(username, _game.GameId);
             await LoadDragonAsync();
-            await CheckAutoAwardActivitiesAsync();
+            try { await CheckAutoAwardActivitiesAsync(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Auto-award failed: {ex}");
+                await DisplayAlert("Auto-award failed", ex.Message, "OK");
+            }
             
             System.Diagnostics.Debug.WriteLine($"[LOAD GAME] About to call CheckAndMoveExpiredActivitiesAsync");
             await CheckAndMoveExpiredActivitiesAsync(); // Check for expired activities

@@ -18,6 +18,16 @@ public partial class ActivityGamePage
     /// </summary>
     private async void OnCalculateClicked(object? sender, EventArgs e)
     {
+        try { await CalculateSelectedExpAsync(); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Calculate EXP failed: {ex}");
+            await DisplayAlert("Calculate EXP failed", ex.Message, "OK");
+        }
+    }
+
+    private async Task CalculateSelectedExpAsync()
+    {
         if (!_db.IsReadOnly && !await ResolveStaleCapsBeforeCalculationAsync())
             return;
 
@@ -529,9 +539,17 @@ public partial class ActivityGamePage
         }
         else if (result.StartsWith("Applied X Times"))
         {
-            await HandleAppliedXTimes(
-                activity, activityVM,
-                isStreakAttempt: false, attemptVM: null);
+            try
+            {
+                await HandleAppliedXTimes(
+                    activity, activityVM,
+                    isStreakAttempt: false, attemptVM: null);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Activity completion failed: {ex}");
+                await DisplayAlert("Activity completion failed", ex.Message, "OK");
+            }
         }
         else if (result == "Update Streak Values")
         {

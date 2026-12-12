@@ -213,7 +213,12 @@ public partial class ActivityGamePage
         }
         else if (action.StartsWith("Applied X Times"))
         {
-            await HandleAppliedXTimes(activity, activityVM, isStreakAttempt, attemptVM);
+            try { await HandleAppliedXTimes(activity, activityVM, isStreakAttempt, attemptVM); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Repeated activity completion failed: {ex}");
+                await DisplayAlert("Activity completion failed", ex.Message, "OK");
+            }
         }
         else if (action == "Update Streak Values")
         {

@@ -147,6 +147,16 @@ public sealed partial class ExpAwarder(
         if (activity.RewardType != "PercentOfLevel")
             return activity.ExpGain;
 
+        // Historical rows were allowed to carry a zero percent. ExpEngine intentionally
+        // returned +1 for that value; strict editing rules must not change stored awards.
+        // A non-finite or unrepresentable percent cannot produce a safe integer award.
+        if (!double.IsFinite(activity.PercentOfLevel))
+            return 0;
+        int calculationLevel = Math.Min(level, activity.PercentCutoffLevel);
+        double candidate = ExpEngine.ExpSpanForLevel(calculationLevel) *
+            activity.PercentOfLevel / 100.0;
+        if (!double.IsFinite(candidate) || candidate is < int.MinValue or > int.MaxValue)
+            return 0;
         return mode == ExpAwardMode.StreakCard
             ? ExpEngine.ExpForPercentOfLevel(Math.Min(level, activity.PercentCutoffLevel), activity.PercentOfLevel)
             : ExpEngine.ExpForPercentOfLevel(level, activity.PercentOfLevel, activity.PercentCutoffLevel);
@@ -248,14 +258,16 @@ public sealed partial class ExpAwarder(
             if (outgrown)
                 capReason = $"No EXP: {activity.Name} stopped contributing at Lv {activity.StopsContributingAtLevel}";
             bool backdatedMode = mode is ExpAwardMode.AutoAward or ExpAwardMode.CatchUp;
-            int multiplier = effectiveMultiplier ?? (backdatedMode ? Math.Max(1, activity.Multiplier) : activity.Multiplier);
-            string? settingsError = ValidateExpSettings(activity.RewardType, activity.ExpGain,
-                activity.PercentOfLevel, activity.PercentCutoffLevel, multiplier,
-                activity.StopsContributingAtLevel);
-            if (settingsError != null)
-                return new(0, 0, 0, false, "", $"Invalid EXP settings for {activity.Name}: {settingsError}");
+            int multiplier = Math.Max(1, effectiveMultiplier ?? activity.Multiplier);
             firstZeroCount = mode != ExpAwardMode.CatchUp && activity.IsZeroCount && activity.TimesCompleted == 0;
-            baseRequested = baseExp * multiplier * (firstZeroCount ? 10 : 1);
+            long requested = (long)baseExp * multiplier * (firstZeroCount ? 10 : 1);
+            if (requested is < int.MinValue or > int.MaxValue ||
+                (long)totalExpBefore + requested is < int.MinValue or > int.MaxValue)
+            {
+                baseExp = 0;
+                requested = 0;
+            }
+            baseRequested = (int)requested;
             bool combinedEntry = firstZeroCount || mode is ExpAwardMode.StreakCard or ExpAwardMode.AutoAward;
             string displayName = activity.IsImageOnly ? "" : activity.Name;
             int entries = combinedEntry ? 1 : multiplier;

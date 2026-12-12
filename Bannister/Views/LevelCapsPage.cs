@@ -61,6 +61,7 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly Button _removeButton;
     private readonly Button _toggleButton;
     private readonly Button _byGameButton;
+    private readonly Button _unusualExpButton;
 
     private List<Game> _games = [];
     private List<Activity> _allActivities = [];
@@ -120,6 +121,9 @@ public sealed class LevelCapsPage : ModeThemedPage
         _removeButton = ActionButton("Remove cap", ThemeKey.ErrorButtonBackground);
         _toggleButton = ActionButton("Enable activity", ThemeKey.WarningButtonBackground);
         _byGameButton = ActionButton("Escalation caps by game", ThemeKey.InfoButtonBackground);
+        _unusualExpButton = ActionButton("Activities with unusual EXP settings",
+            ThemeKey.SecondaryButtonBackground);
+        _unusualExpButton.Clicked += (_, _) => ShowUnusualExpSettings();
         _byGameButton.Clicked += async (_, _) => await Navigation.PushAsync(new EscalationCapsByGamePage(
             _auth, _gamesService, _activitiesService, _exp, _db, _privacyMode, _escalationCaps,
             ResolveSettings()));
@@ -168,6 +172,48 @@ public sealed class LevelCapsPage : ModeThemedPage
             return;
 
         Dispatcher.Dispatch(async () => await LoadAsync());
+    }
+
+    private void ShowUnusualExpSettings()
+    {
+        string? selectedGame = SelectedGameId();
+        var visibleGames = _games.ToDictionary(game => game.GameId,
+            game => game.DisplayName, StringComparer.OrdinalIgnoreCase);
+        var unusual = _allActivities
+            .Where(activity => visibleGames.ContainsKey(activity.Game) &&
+                (selectedGame == null || string.Equals(activity.Game, selectedGame,
+                    StringComparison.OrdinalIgnoreCase)))
+            .Select(activity => (Activity: activity,
+                Reason: ExpAwarder.ValidateExpSettings(activity.RewardType, activity.ExpGain,
+                    activity.PercentOfLevel, activity.PercentCutoffLevel, activity.Multiplier,
+                    activity.StopsContributingAtLevel)))
+            .Where(item => item.Reason != null)
+            .OrderBy(item => visibleGames[item.Activity.Game], StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Activity.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var body = new VerticalStackLayout { Spacing = 9 };
+        body.Children.Add(CardText($"{unusual.Count} unusual activit{(unusual.Count == 1 ? "y" : "ies")} " +
+            $"in {(selectedGame == null ? "visible games" : "this game")}. Read only; no settings were changed.",
+            13, ThemeKey.CardText2));
+        foreach (var item in unusual)
+        {
+            var activity = item.Activity;
+            body.Children.Add(CardText(
+                $"{visibleGames[activity.Game]} · {activity.Name}" +
+                (activity.IsActive ? "" : " (inactive)"), 14, ThemeKey.CardText1,
+                FontAttributes.Bold));
+            body.Children.Add(CardText(
+                $"{activity.RewardType}: flat {activity.ExpGain}, percent {activity.PercentOfLevel}, " +
+                $"cutoff Lv {activity.PercentCutoffLevel}, multiplier {activity.Multiplier}, " +
+                $"stop {(activity.StopsContributingAtLevel?.ToString() ?? "none")}. {item.Reason}",
+                12, ThemeKey.CardText2));
+        }
+        var close = ActionButton("Close", ThemeKey.SecondaryButtonBackground);
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) => popup?.Close();
+        popup = ViewportPopup.Show(this, body, close,
+            CardText("Activities with unusual EXP settings", 18, ThemeKey.CardText1,
+                FontAttributes.Bold), 760, 760);
     }
 
     private void BuildUi()
@@ -260,6 +306,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         actions.Children.Add(_removeButton);
         actions.Children.Add(_toggleButton);
         actions.Children.Add(_byGameButton);
+        actions.Children.Add(_unusualExpButton);
         content.Children.Add(actions);
 
         var noCapsFrame = (new Frame

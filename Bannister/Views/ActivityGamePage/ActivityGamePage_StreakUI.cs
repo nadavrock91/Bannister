@@ -475,7 +475,15 @@ public partial class ActivityGamePage
         if (attemptVM.IsActive)
         {
             var tapGesture = new TapGestureRecognizer();
-            tapGesture.Tapped += async (s, e) => await OnStreakAttemptCardClicked(attemptVM);
+            tapGesture.Tapped += async (s, e) =>
+            {
+                try { await OnStreakAttemptCardClicked(attemptVM); }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Streak completion failed: {ex}");
+                    await DisplayAlert("Streak completion failed", ex.Message, "OK");
+                }
+            };
             outerFrame.GestureRecognizers.Add(tapGesture);
         }
         else
