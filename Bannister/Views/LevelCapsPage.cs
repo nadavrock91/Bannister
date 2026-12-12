@@ -51,6 +51,7 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly Button _editButton;
     private readonly Button _removeButton;
     private readonly Button _toggleButton;
+    private readonly Button _byGameButton;
 
     private List<Game> _games = [];
     private List<Activity> _allActivities = [];
@@ -108,6 +109,10 @@ public sealed class LevelCapsPage : ModeThemedPage
         _editButton = ActionButton("Edit", ThemeKey.SecondaryButtonBackground);
         _removeButton = ActionButton("Remove cap", ThemeKey.ErrorButtonBackground);
         _toggleButton = ActionButton("Enable activity", ThemeKey.WarningButtonBackground);
+        _byGameButton = ActionButton("Escalation caps by game", ThemeKey.InfoButtonBackground);
+        _byGameButton.Clicked += async (_, _) => await Navigation.PushAsync(new EscalationCapsByGamePage(
+            _auth, _gamesService, _activitiesService, _exp, _db, _privacyMode, _escalationCaps,
+            ResolveSettings()));
 
         _addButton.Clicked += (_, _) => ShowEscalationAddEditor();
         _addLegacyButton.Clicked += (_, _) => ShowCapEditor(null);
@@ -197,6 +202,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         };
         blockingStack.Children.Add(PageText("Blocking only", 12, ThemeKey.PageText2, FontAttributes.Bold));
         _blockingOnly.Toggled += (_, _) => RebuildGrid();
+        HideNativeSwitchLabels(_blockingOnly);
         blockingStack.Children.Add(_blockingOnly);
         filters.Add(blockingStack, 1, 0);
         content.Children.Add(filters);
@@ -205,6 +211,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         _escalationToggleRow.ColumnSpacing = 12;
         _escalationToggleRow.Add(PageText("Use escalation caps for this game", 13, ThemeKey.PageText1, FontAttributes.Bold), 0, 0);
         _escalationEnabled.Toggled += OnEscalationEnabledToggled;
+        HideNativeSwitchLabels(_escalationEnabled);
         _escalationToggleRow.Add(_escalationEnabled, 1, 0);
         content.Children.Add(_escalationToggleRow);
         content.Children.Add(_summary);
@@ -228,6 +235,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         actions.Children.Add(_editButton);
         actions.Children.Add(_removeButton);
         actions.Children.Add(_toggleButton);
+        actions.Children.Add(_byGameButton);
         content.Children.Add(actions);
 
         var noCapsFrame = (new Frame
@@ -413,6 +421,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             .WithSortableTextColumn("Marker", index => _visibleRows[index].IsEscalation ? "Escalation" : "Legacy")
             .WithWrappedColumn("Status", 360)
             .WithWrappedColumn("Requirement", 300)
+            .WithFillColumn("Requirement")
             .WithRowBackgroundColor(index => _visibleRows[index].Evaluation.IsBlocking
                 ? AppColors.Get(ThemeKey.ErrorBackground)
                 : null)
@@ -423,6 +432,11 @@ public sealed class LevelCapsPage : ModeThemedPage
                 UpdateActionState();
             })
             .Build();
+        void SizeGrid() => grid.WidthRequest = Math.Max(720, Width - 40);
+        SizeGrid();
+        EventHandler sizeHandler = (_, _) => SizeGrid();
+        SizeChanged += sizeHandler;
+        grid.Unloaded += (_, _) => SizeChanged -= sizeHandler;
         _gridHost.Children.Add(grid);
 
         BuildNoCapsList(relevantGames);
@@ -736,6 +750,24 @@ public sealed class LevelCapsPage : ModeThemedPage
     private static Label PageText(string text, double size, ThemeKey color, FontAttributes attributes = FontAttributes.None) =>
         (new Label { Text = text, FontSize = size, FontAttributes = attributes })
         .ThemeColor(Label.TextColorProperty, color, color, classifyPageText: true);
+
+    private static AppSettingsService ResolveSettings() =>
+        (AppSettingsService?)Application.Current?.Handler?.MauiContext?.Services.GetService(typeof(AppSettingsService))
+        ?? throw new InvalidOperationException("AppSettingsService is not registered.");
+
+    private static void HideNativeSwitchLabels(Switch control)
+    {
+#if WINDOWS
+        control.HandlerChanged += (_, _) =>
+        {
+            if (control.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.ToggleSwitch native)
+            {
+                native.OnContent = "";
+                native.OffContent = "";
+            }
+        };
+#endif
+    }
 
     private static Label CardText(string text, double size, ThemeKey color, FontAttributes attributes = FontAttributes.None) =>
         (new Label { Text = text, FontSize = size, FontAttributes = attributes })

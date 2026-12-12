@@ -107,6 +107,7 @@ public class DataGridView : ContentView
     public double HeaderFontSize { get; set; } = 14;
     public double MinColumnWidth { get; set; } = 80;
     public double MaxColumnWidth { get; set; } = 300;
+    public int FillColumnIndex { get; set; } = -1;
     public string? Title { get; set; }
 
     /// <summary>Rows per page. 0 = no pagination (show all).</summary>
@@ -118,6 +119,7 @@ public class DataGridView : ContentView
     public event EventHandler<HeaderTappedEventArgs>? HeaderTapped;
     public Func<int, string>? HeaderTextProvider { get; set; }
     public Func<int, Color?>? RowBackgroundColorProvider { get; set; }
+    public Func<int, int, View?>? CellViewProvider { get; set; }
 
     /// <summary>Display box + ⋯ menu. Place OUTSIDE scroll.</summary>
     public View ToolbarView { get; private set; }
@@ -330,7 +332,10 @@ public class DataGridView : ContentView
         if (_displayHeader != null)
             _displayHeader.Text = "Left-click: select · Right-click: edit";
         if (_displayBox != null)
+        {
             _displayBox.Text = "";
+            _displayBox.IsVisible = false;
+        }
     }
 
     private void BuildToolbar()
@@ -367,7 +372,7 @@ public class DataGridView : ContentView
         _displayBox = (new Editor
         {
             Text = "", FontSize = 13, FontFamily = "Consolas",
-            IsReadOnly = true, HeightRequest = 85,
+            IsReadOnly = true, HeightRequest = 85, IsVisible = false,
             AutoSize = EditorAutoSizeOption.Disabled
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground).ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
 
@@ -504,7 +509,10 @@ public class DataGridView : ContentView
         ApplyGridColor(grid, BackgroundColorProperty, nameof(BorderColor));
 
         for (int c = 0; c < _columnCount; c++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition
+            {
+                Width = c == FillColumnIndex ? GridLength.Star : GridLength.Auto
+            });
         for (int r = 0; r < totalGridRows; r++)
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
@@ -522,7 +530,7 @@ public class DataGridView : ContentView
                     Padding = new Thickness(CellPadding), VerticalTextAlignment = TextAlignment.Center,
                     LineBreakMode = LineBreakMode.TailTruncation, MaxLines = 1,
                     MinimumWidthRequest = Math.Min(MinColumnWidth, columnMaximumWidth),
-                    MaximumWidthRequest = columnMaximumWidth,
+                    MaximumWidthRequest = col == FillColumnIndex ? double.PositiveInfinity : columnMaximumWidth,
                     Margin = new Thickness(0, 0, 1, 1)
                 };
                 ApplyGridColor(label, Label.TextColorProperty, nameof(HeaderTextColor));
@@ -571,7 +579,7 @@ public class DataGridView : ContentView
                     LineBreakMode = wraps ? LineBreakMode.WordWrap : LineBreakMode.TailTruncation,
                     MaxLines = wraps ? -1 : 1,
                     MinimumWidthRequest = Math.Min(MinColumnWidth, columnMaximumWidth),
-                    MaximumWidthRequest = columnMaximumWidth,
+                    MaximumWidthRequest = col == FillColumnIndex ? double.PositiveInfinity : columnMaximumWidth,
                     Margin = new Thickness(0, 0, 1, 1)
                 };
 
@@ -594,6 +602,12 @@ public class DataGridView : ContentView
                 label.GestureRecognizers.Add(hover);
 
                 grid.Add(label, col, currentRow);
+                var customView = CellViewProvider?.Invoke(_allOriginalRowIndices[absoluteRow], col);
+                if (customView != null)
+                {
+                    grid.Children.Remove(label);
+                    grid.Add(customView, col, currentRow);
+                }
             }
             currentRow++;
         }
@@ -824,7 +838,11 @@ public class DataGridView : ContentView
         _originalCellValue = fullValue;
 
         if (_displayHeader != null) _displayHeader.Text = $"Row {absRow + 1} • {_selectedColumnName}";
-        if (_displayBox != null) _displayBox.Text = fullValue;
+        if (_displayBox != null)
+        {
+            _displayBox.Text = fullValue;
+            _displayBox.IsVisible = true;
+        }
 
         CellTapped?.Invoke(this, new CellTappedEventArgs
         {
@@ -1096,12 +1114,14 @@ public class DataGridViewBuilder
     public DataGridViewBuilder WithFontSize(double cell, double hdr) { _grid.FontSize = cell; _grid.HeaderFontSize = hdr; return this; }
     public DataGridViewBuilder WithCellPadding(double p) { _grid.CellPadding = p; return this; }
     public DataGridViewBuilder WithColumnWidths(double min, double max) { _grid.MinColumnWidth = min; _grid.MaxColumnWidth = max; return this; }
+    public DataGridViewBuilder WithFillColumn(string column) { _grid.FillColumnIndex = FindColumnIndex(column); return this; }
     public DataGridViewBuilder HideHeaders() { _grid.ShowHeaders = false; return this; }
     public DataGridViewBuilder WithFullRows(List<List<string>> f) { _fullRows = f; return this; }
     public DataGridViewBuilder OnCellTapped(EventHandler<CellTappedEventArgs> h) { _grid.CellTapped += h; return this; }
     public DataGridViewBuilder OnHeaderTapped(EventHandler<HeaderTappedEventArgs> h) { _grid.HeaderTapped += h; return this; }
     public DataGridViewBuilder WithHeaderTextProvider(Func<int, string> provider) { _grid.HeaderTextProvider = provider; return this; }
     public DataGridViewBuilder WithRowBackgroundColor(Func<int, Color?> provider) { _grid.RowBackgroundColorProvider = provider; return this; }
+    public DataGridViewBuilder WithCellView(Func<int, int, View?> provider) { _grid.CellViewProvider = provider; return this; }
     public DataGridViewBuilder WithUpdateCallback(CellUpdateDelegate cb) { _grid.OnUpdateCell = cb; return this; }
     public DataGridViewBuilder WithIdColumn(string id) { _grid.IdColumnName = id; return this; }
     public DataGridViewBuilder WithPageSize(int size) { _grid.PageSize = size; return this; }

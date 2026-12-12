@@ -290,6 +290,22 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         escalationCapsRow.Add(_newGameEscalationCapsSwitch, 1, 0);
         homeStack.Children.Add(escalationCapsRow);
+        var manageEscalationGames = (new Button
+        {
+            Text = "Escalation caps by game",
+            HeightRequest = 44,
+            CornerRadius = 8
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
+        manageEscalationGames.Clicked += async (_, _) => await Navigation.PushAsync(
+            new EscalationCapsByGamePage(_auth, _gameService, _activityService,
+                (ExpService?)Application.Current?.Handler?.MauiContext?.Services.GetService(typeof(ExpService))
+                    ?? throw new InvalidOperationException("ExpService is not registered."),
+                _db, _privacyMode,
+                (EscalationCapService?)Application.Current?.Handler?.MauiContext?.Services.GetService(typeof(EscalationCapService))
+                    ?? throw new InvalidOperationException("EscalationCapService is not registered."),
+                _appSettings));
+        homeStack.Children.Add(manageEscalationGames);
 
         var btnHomePopups = (new Button
         {
