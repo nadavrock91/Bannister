@@ -21,8 +21,6 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private readonly Label _reviewPageLabel = StoryStripDialogs.Label("", ThemeKey.PageText2, 12);
     private readonly Entry _reviewGoPage = StoryStripDialogs.StyleEntry(new Entry { Placeholder = "Page", Keyboard = Keyboard.Numeric, WidthRequest = 65 });
     private readonly Label _stripTitle = StoryStripDialogs.Label("", ThemeKey.CardText1, 14);
-    private readonly Image _startPreview = new() { Aspect = Aspect.AspectFit,
-        HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 145 : 210, IsVisible = false };
     private readonly Button _chooseStartButton = StoryStripDialogs.Button("Choose start frame", ThemeKey.SuccessButtonBackground);
     private readonly HorizontalStackLayout _slots = new() { Spacing = 6 };
     private readonly CollectionView _reviewGrid;
@@ -84,7 +82,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     {
         var stack = new VerticalStackLayout { Spacing = 4 };
         stack.Children.Add(StoryStripDialogs.Label(_project.Name, ThemeKey.PageText1, 19));
-        stack.Children.Add(_startPreview);
+        _chooseStartButton.HorizontalOptions = LayoutOptions.Start;
+        _chooseStartButton.MinimumHeightRequest = 36;
+        _chooseStartButton.FontSize = 12;
         _chooseStartButton.Clicked += async (_, _) => await RunAsync(ChooseStartFrameAsync);
         stack.Children.Add(_chooseStartButton);
         var selectors = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
@@ -229,8 +229,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
 
     private View CreateTile()
     {
-        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 240 : 265,
-            RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
+        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 275 : 300,
+            RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) }, RowSpacing = 2 };
         var image = new Image { Aspect = Aspect.AspectFit };
         image.SetBinding(Image.SourceProperty, nameof(StoryTile.Path));
         var tap = new TapGestureRecognizer();
@@ -245,24 +246,45 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         };
         image.GestureRecognizers.Add(tap);
         tile.Children.Add(image);
-        var bottom = new HorizontalStackLayout { Spacing = 2 };
         var status = StoryStripDialogs.Label("", ThemeKey.PageText2, 10);
         status.SetBinding(Label.TextProperty, nameof(StoryTile.Caption));
-        bottom.Children.Add(status);
+        Grid.SetRow(status, 1); tile.Children.Add(status);
+        var actions = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
+            new ColumnDefinition(GridLength.Star) }, ColumnSpacing = 3 };
+        var select = StoryStripDialogs.Button("Select");
+        select.MinimumHeightRequest = 36;
+        select.FontSize = 11;
+        select.Padding = new Thickness(2);
+        select.Clicked += (sender, _) =>
+        {
+            if ((sender as Button)?.BindingContext is not StoryTile item) return;
+            var selected = _reviewGrid.SelectedItems?.ToList() ?? [];
+            if (selected.Contains(item)) selected.Remove(item);
+            else selected.Add(item);
+            _reviewGrid.SelectedItems = selected;
+            select.Text = selected.Contains(item) ? "Selected" : "Select";
+        };
+        actions.Add(select, 0, 0);
         var place = StoryStripDialogs.Button("Place", ThemeKey.SuccessButtonBackground);
+        place.MinimumHeightRequest = 36;
+        place.FontSize = 11;
+        place.Padding = new Thickness(2);
         place.Clicked += async (sender, _) =>
         {
             if ((sender as Button)?.BindingContext is StoryTile item)
                 await PlaceAsync(item.Frame);
         };
-        bottom.Children.Add(place);
-        var nextFrom = StoryStripDialogs.Button("Next");
+        actions.Add(place, 1, 0);
+        Grid.SetRow(actions, 2); tile.Children.Add(actions);
+        var nextFrom = StoryStripDialogs.Button("Generate next from this");
+        nextFrom.MinimumHeightRequest = 36;
+        nextFrom.FontSize = 11;
+        nextFrom.Padding = new Thickness(2);
         nextFrom.Clicked += async (sender, _) =>
         {
             if ((sender as Button)?.BindingContext is StoryTile item) await RunAsync(() => GenerateNextFromAsync(item.Frame));
         };
-        bottom.Children.Add(nextFrom);
-        Grid.SetRow(bottom, 1); tile.Children.Add(bottom);
+        Grid.SetRow(nextFrom, 3); tile.Children.Add(nextFrom);
         return tile;
     }
 
@@ -426,9 +448,6 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     {
         var strip = ActiveStrip;
         var start = strip.Slots.Count > 0 ? FrameAt(strip.Slots[0]) : null;
-        _startPreview.IsVisible = start != null && strip.Slots.Count <= 1;
-        if (_startPreview.IsVisible && start != null)
-            _startPreview.Source = ImageSource.FromFile(_store.ImagePath(_project, start.ThumbnailFile));
         _chooseStartButton.IsVisible = start == null;
         string origin = strip.DerivedFromStripId.Length == 0 ? "" :
             $" · from {_project.Strips.FirstOrDefault(s => s.Id == strip.DerivedFromStripId)?.Name ?? "another strip"}";
@@ -458,7 +477,19 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
                     Aspect = Aspect.AspectFit
                 }, 0, 0);
             }
-            contents.Add(StoryStripDialogs.Label(
+            if (index == 0)
+            {
+                var startActions = new HorizontalStackLayout { Spacing = 2 };
+                startActions.Children.Add(StoryStripDialogs.Label(
+                    frame == null ? "Start · empty" : "Start", ThemeKey.CardText1, 11));
+                var menu = StoryStripDialogs.Button("⋯", ThemeKey.NeutralButtonBackground);
+                menu.WidthRequest = 44;
+                menu.Padding = new Thickness(1);
+                menu.Clicked += async (_, _) => await RunAsync(OpenStartSlotMenuAsync);
+                startActions.Children.Add(menu);
+                contents.Add(startActions, 0, 1);
+            }
+            else contents.Add(StoryStripDialogs.Label(
                 $"{i + 1}{(frame == null ? " · empty" : "")}", ThemeKey.CardText1, 11), 0, 1);
             slot.Content = contents;
             var tap = new TapGestureRecognizer();
