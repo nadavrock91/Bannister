@@ -162,6 +162,17 @@ namespace Bannister.Services
                     _db = new SQLiteAsyncConnection(roOptions);
                 }
 
+                try
+                {
+                    // Read-only schema check: a secondary must sync the primary's new activity column.
+                    await _db.ExecuteScalarAsync<int?>(
+                        "SELECT StopsContributingAtLevel FROM game_activities LIMIT 0");
+                }
+                catch (SQLiteException ex) when (ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("This secondary device needs a fresh sync before activity EXP limits can be shown.", ex);
+                }
                 _isInitialized = true;
                 System.Diagnostics.Debug.WriteLine("✓ Database opened in READ-ONLY mode (secondary device)");
                 return;
@@ -730,6 +741,9 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN VisibilityOverride INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacedByPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacesPointId INTEGER NULL"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StopsContributingAtLevel INTEGER NULL"); } catch { }
+            // NULL is the intentional default: no contribution limit for existing activities.
+            await _db!.ExecuteAsync("UPDATE game_activities SET StopsContributingAtLevel = NULL WHERE StopsContributingAtLevel IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImage BLOB NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AnchorTheme TEXT NOT NULL DEFAULT ''"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AnchorPrinciples TEXT NOT NULL DEFAULT ''"); } catch { }
@@ -768,6 +782,14 @@ namespace Bannister.Services
             await _db!.ExecuteAsync(@"
                 CREATE INDEX IF NOT EXISTS idx_streak_activity 
                 ON streak_attempts(Username, Game, ActivityId)");
+
+            await _db!.ExecuteAsync(@"
+                CREATE INDEX IF NOT EXISTS idx_companion_points_page
+                ON companion_data_points(Username, CompanionId, Status, Priority DESC, CreatedAt DESC, Id DESC)");
+
+            await _db!.ExecuteAsync(@"
+                CREATE INDEX IF NOT EXISTS idx_companion_points_filters
+                ON companion_data_points(Username, CompanionId, GameId, Category, VisibilityOverride)");
 
             System.Diagnostics.Debug.WriteLine("✓ All indexes created/verified");
         }

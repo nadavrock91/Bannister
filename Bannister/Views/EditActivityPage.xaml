@@ -58,6 +58,18 @@
 
             <!-- Streak Tracking -->
             <VerticalStackLayout Spacing="8">
+                <Label Text="Stops contributing at level (optional, 1–100)" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                <Entry x:Name="txtStopContributing" Keyboard="Numeric" Placeholder="Empty = no limit" />
+                <Label Text="Fixed EXP amount" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                <Entry x:Name="txtFixedExp" Keyboard="Numeric" Placeholder="Fixed EXP" />
+                <FlexLayout Wrap="Wrap">
+                    <Button Text="Recommend EXP" Clicked="OnRecommendExp" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
+                    <Button Text="Paste recommendation" Clicked="OnPasteExpRecommendation" BackgroundColor="{DynamicResource ModeNeutralButtonBackground}" TextColor="{DynamicResource ModeNeutralButtonText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=NeutralButtonBackground,TextColor=NeutralButtonText" />
+                </FlexLayout>
+            </VerticalStackLayout>
+
+            <!-- Streak Tracking -->
+            <VerticalStackLayout Spacing="8">
                 <Label Text="Streak Tracking" FontAttributes="Bold" />
                 <HorizontalStackLayout Spacing="12">
                     <CheckBox x:Name="chkStreakTracked" CheckedChanged="OnStreakTrackedChanged" />

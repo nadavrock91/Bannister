@@ -32,7 +32,7 @@ internal static class EscalationRecommendationFlow
         sb.AppendLine($"Current level: {level}; milestone: Lv {cap.Level}; total EXP: {totalExp}");
         sb.AppendLine("Active activities (last 30 days, total completions, display-day streak):");
         foreach (var activity in activities.Where(item => item.IsActive))
-            sb.AppendLine($"- {activity.Name} | recent {recent.GetValueOrDefault(activity.Id)} | total {activity.TimesCompleted} | streak {activity.DisplayDayStreak}");
+            sb.AppendLine($"- {activity.Name} | recent {recent.GetValueOrDefault(activity.Id)} | total {activity.TimesCompleted} | streak {activity.DisplayDayStreak} | stops contributing at Lv {activity.StopsContributingAtLevel?.ToString() ?? "none"}");
         sb.AppendLine("Existing and past level caps:");
         foreach (var old in (await Resolve<EscalationCapService>().GetProgressAsync(cap.Username, cap.GameId, level, game.UseEscalationCaps))
             .Where(old => old.TargetActivity == null || ActivityDisplayRules.IsVisible(old.TargetActivity, mode)))

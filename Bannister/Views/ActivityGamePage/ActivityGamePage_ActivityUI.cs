@@ -474,10 +474,28 @@ public partial class ActivityGamePage
         var expTapGesture = new TapGestureRecognizer();
         expTapGesture.Tapped += async (s, e) => {
             await Application.Current.MainPage.DisplayAlert("EXP Reward", 
-                $"This activity gives +{activity.ExpGain} EXP when applied.", "OK");
+                activity.Activity.StopsContributingAtLevel is int limit
+                    ? _currentLevel >= limit
+                        ? $"No EXP: {activity.Name} stopped contributing at Lv {limit}. Completion still counts."
+                        : $"Contributes until Lv {limit}. This activity currently gives +{activity.ExpGain} EXP when applied."
+                    : $"This activity gives +{activity.ExpGain} EXP when applied.", "OK");
         };
         expFrame.GestureRecognizers.Add(expTapGesture);
         grid.Children.Add(expFrame);
+
+        if (activity.Activity.StopsContributingAtLevel is int stopLevel)
+        {
+            bool outgrown = _currentLevel >= stopLevel;
+            var marker = (new Label
+            {
+                Text = outgrown ? $"Outgrown at Lv {stopLevel}" : $"Contributes until Lv {stopLevel}",
+                FontSize = 10, FontAttributes = FontAttributes.Bold,
+                HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Start,
+                Margin = new Thickness(4, 4), LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay)
+              .ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            grid.Children.Add(marker);
+        }
 
         // Streak Badge (below EXP badge, only if streak tracked)
         if (activity.ShowStreakBadge)

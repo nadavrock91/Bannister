@@ -52,6 +52,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout percentExpSection;
     private Entry txtPercentOfLevel;
     private Entry txtPercentCutoff;
+    private Entry txtFixedExp;
+    private Entry txtStopContributing;
     private CheckBox chkStartDate;
     private DatePicker dateStart;
     private TimePicker timeStart;
@@ -577,6 +579,10 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         meaningfulStack.Children.Add(lblExpPreview);
 
         fixedExpSection.Children.Add(meaningfulStack);
+        fixedExpSection.Children.Add((new Label { Text = "Fixed EXP amount (optional override)", FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+        txtFixedExp = new Entry { Placeholder = "Uses meaningful level × 2 when empty", Keyboard = Keyboard.Numeric };
+        fixedExpSection.Children.Add(txtFixedExp);
         mainStack.Children.Add(fixedExpSection);
 
         // Percent of Level Section (hidden by default)
@@ -642,6 +648,23 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessButtonBackground, ThemeKey.PageText3));
 
         mainStack.Children.Add(percentExpSection);
+
+        mainStack.Children.Add((new Label { Text = "Stops contributing at level (optional, 1–100)", FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+        txtStopContributing = new Entry { Placeholder = "Empty = no limit", Keyboard = Keyboard.Numeric };
+        mainStack.Children.Add(txtStopContributing);
+        var recommendExp = (new Button { Text = "Recommend EXP" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        recommendExp.Clicked += async (_, _) => await ActivityExpRecommendationFlow.CopyAsync(this, GameId,
+            BuildExpRecommendationDraft());
+        var pasteExp = (new Button { Text = "Paste recommendation" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        pasteExp.Clicked += async (_, _) => await ActivityExpRecommendationFlow.PasteAsync(this,
+            GameId, _auth.CurrentUsername, FillExpRecommendation);
+        mainStack.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { recommendExp, pasteExp } });
 
         // Schedule Section
         mainStack.Children.Add((new Label
@@ -1352,6 +1375,32 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         return crc ^ 0xFFFFFFFF;
     }
 
+    private Activity BuildExpRecommendationDraft() => new()
+    {
+        Username = _auth.CurrentUsername, Game = GameId,
+        Name = (txtName.Text ?? "").ReplaceLineEndings("\n").Trim(),
+        Notes = (_descriptionEditor.Text ?? "").ReplaceLineEndings("\n").Trim(),
+        Category = (entryCategory.Text ?? "").ReplaceLineEndings("\n").Trim(),
+        RewardType = pickerRewardType.SelectedIndex == 1 ? "PercentOfLevel" : "Fixed",
+        ExpGain = int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp) ? fixedExp :
+            int.TryParse((txtMeaningful.Text ?? "").ReplaceLineEndings("\n"), out int meaningful) ? meaningful * 2 : 0,
+        PercentOfLevel = double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) ? percent : 0,
+        PercentCutoffLevel = int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out int cutoff) ? cutoff : 100,
+        StopsContributingAtLevel = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int stop) ? stop : null
+    };
+
+    private void FillExpRecommendation(ActivityExpRecommendation recommendation)
+    {
+        pickerRewardType.SelectedIndex = recommendation.RewardType == "PercentOfLevel" ? 1 : 0;
+        if (recommendation.RewardType == "Fixed")
+        {
+            txtFixedExp.Text = ((int)recommendation.Amount).ToString();
+            txtMeaningful.Text = Math.Clamp((int)Math.Ceiling(recommendation.Amount / 2), 1, 1000).ToString();
+        }
+        else txtPercentOfLevel.Text = recommendation.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        txtStopContributing.Text = recommendation.StopLevel?.ToString() ?? "";
+    }
+
     private async void OnSaveClicked(object sender, EventArgs e)
     {
         if (_saving || _closingModal) return;
@@ -1372,6 +1421,14 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             int expGain = 0;
             double percentOfLevel = 1.0;
             int percentCutoff = 100;
+            int? stopLevel = null;
+            if (!string.IsNullOrWhiteSpace(txtStopContributing.Text) &&
+                (!int.TryParse(txtStopContributing.Text.ReplaceLineEndings("\n"), out int parsedStop) || parsedStop is < 1 or > 100))
+            {
+                await DisplayAlert("Validation Error", "Stop level must be 1–100 or empty.", "OK");
+                return;
+            }
+            if (int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int validStop)) stopLevel = validStop;
 
             if (isPercentType)
             {
@@ -1406,6 +1463,14 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 
                 meaningful = absMeaningful;
                 expGain = (isNegativeCategory || isNegativeValue) ? -(meaningful * 2) : (meaningful * 2);
+                if (!string.IsNullOrWhiteSpace(txtFixedExp.Text))
+                {
+                    if (!int.TryParse(txtFixedExp.Text.ReplaceLineEndings("\n"), out expGain))
+                    {
+                        await DisplayAlert("Validation Error", "Enter a whole number for fixed EXP.", "OK");
+                        return;
+                    }
+                }
             }
 
             if (expGain > 0 && !selectedAutoCategory && !chkNoHabitTarget.IsChecked && !chkHasHabitTarget.IsChecked && !chkStreakTracked.IsChecked)
@@ -1481,6 +1546,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 IsZeroCount = isZeroCount && !isStreakContainer,
                 MeaningfulUntilLevel = meaningful,
                 ExpGain = expGain,
+                StopsContributingAtLevel = stopLevel,
                 RewardType = isPercentType ? "PercentOfLevel" : "Fixed",
                 PercentOfLevel = percentOfLevel,
                 PercentCutoffLevel = percentCutoff,

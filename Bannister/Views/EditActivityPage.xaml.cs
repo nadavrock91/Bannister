@@ -65,6 +65,8 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         // Populate fields with existing data
         txtActivityName.Text = _activity.Name;
         txtMeaningfulLevel.Text = _activity.MeaningfulUntilLevel.ToString();
+        txtFixedExp.Text = _activity.RewardType == "Fixed" ? _activity.ExpGain.ToString() : "";
+        txtStopContributing.Text = _activity.StopsContributingAtLevel?.ToString() ?? "";
 
         // Set reward type
         bool isPercentType = _activity.RewardType == "PercentOfLevel";
@@ -716,6 +718,38 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         }
     }
 
+    private async void OnRecommendExp(object sender, EventArgs e)
+    {
+        var draft = new Activity
+        {
+            Id = _activity.Id, Username = _auth.CurrentUsername, Game = _gameId,
+            Name = (txtActivityName.Text ?? "").ReplaceLineEndings("\n"),
+            Notes = _activity.Notes, Category = _activity.Category,
+            DisplayDaysOfWeek = _activity.DisplayDaysOfWeek,
+            DisplayDayOfMonth = _activity.DisplayDayOfMonth,
+            RewardType = pickerRewardType.SelectedIndex == 1 ? "PercentOfLevel" : "Fixed",
+            ExpGain = int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp) ? fixedExp : _activity.ExpGain,
+            PercentOfLevel = double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) ? percent : _activity.PercentOfLevel,
+            PercentCutoffLevel = int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out int cutoff) ? cutoff : _activity.PercentCutoffLevel,
+            Multiplier = _activity.Multiplier,
+            StopsContributingAtLevel = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int stop) ? stop : null
+        };
+        await ActivityExpRecommendationFlow.CopyAsync(this, _gameId, draft);
+    }
+
+    private async void OnPasteExpRecommendation(object sender, EventArgs e) =>
+        await ActivityExpRecommendationFlow.PasteAsync(this, _gameId, _auth.CurrentUsername, row =>
+        {
+            pickerRewardType.SelectedIndex = row.RewardType == "PercentOfLevel" ? 1 : 0;
+            if (row.RewardType == "Fixed")
+            {
+                txtFixedExp.Text = ((int)row.Amount).ToString();
+                txtMeaningfulLevel.Text = Math.Clamp((int)Math.Ceiling(row.Amount / 2), 1, 100).ToString();
+            }
+            else txtPercentOfLevel.Text = row.Amount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            txtStopContributing.Text = row.StopLevel?.ToString() ?? "";
+        });
+
     private async void OnAddActivity(object sender, EventArgs e)
     {
         string activityName = txtActivityName.Text?.Trim() ?? "";
@@ -735,6 +769,18 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         }
 
         bool isPercentType = pickerRewardType.SelectedIndex == 1;
+        int? stopLevel = null;
+        string stopText = (txtStopContributing.Text ?? "").ReplaceLineEndings("\n").Trim();
+        if (stopText.Length > 0)
+        {
+            if (!int.TryParse(stopText, out int parsedStop) || parsedStop is < 1 or > 100)
+            {
+                await DisplayAlert("Invalid stop level", "Enter a level from 1 to 100 or leave it empty.", "OK");
+                return;
+            }
+            stopLevel = parsedStop;
+        }
+        _activity.StopsContributingAtLevel = stopLevel;
 
         if (isPercentType)
         {
@@ -771,6 +817,15 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             _activity.RewardType = "Fixed";
             _activity.MeaningfulUntilLevel = meaningfulLevel;
             _activity.ExpGain = meaningfulLevel * 2;
+            if (!string.IsNullOrWhiteSpace(txtFixedExp.Text))
+            {
+                if (!int.TryParse(txtFixedExp.Text.ReplaceLineEndings("\n"), out int fixedExp))
+                {
+                    await DisplayAlert("Invalid EXP", "Enter a whole number for fixed EXP.", "OK");
+                    return;
+                }
+                _activity.ExpGain = fixedExp;
+            }
         }
 
         // Combine date and time into single DateTime values

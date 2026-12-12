@@ -106,6 +106,8 @@ public sealed partial class ExpAwarder(
 
     public static int GetBaseExp(Activity activity, int level, ExpAwardMode mode = ExpAwardMode.Normal)
     {
+        if (activity.StopsContributingAtLevel is int stopLevel && level >= stopLevel)
+            return 0;
         if (activity.RewardType != "PercentOfLevel")
             return activity.ExpGain;
 
@@ -151,7 +153,10 @@ public sealed partial class ExpAwarder(
             levelBefore = ExpEngine.GetProgress(totalExpBefore).level;
             capturedBefore = true;
             int level = displayedLevel ?? (await exp.GetProgressAsync(username, gameId)).level;
-            int baseExp = GetBaseExp(activity, level, mode);
+            bool outgrown = activity.StopsContributingAtLevel is int stopLevel && levelBefore >= stopLevel;
+            int baseExp = outgrown ? 0 : GetBaseExp(activity, level, mode);
+            if (outgrown)
+                capReason = $"No EXP: {activity.Name} stopped contributing at Lv {activity.StopsContributingAtLevel}";
             bool backdatedMode = mode is ExpAwardMode.AutoAward or ExpAwardMode.CatchUp;
             int multiplier = effectiveMultiplier ?? (backdatedMode ? Math.Max(1, activity.Multiplier) : activity.Multiplier);
             firstZeroCount = mode != ExpAwardMode.CatchUp && activity.IsZeroCount && activity.TimesCompleted == 0;
@@ -201,7 +206,7 @@ public sealed partial class ExpAwarder(
             else
                 await RecordDailyNewHabitProgressAsync(username, activity.Id);
 
-            if (activity.ExpGain > 0)
+            if (!outgrown && activity.ExpGain > 0)
             {
                 int bonus = ActivityService.CalculateStreakBonus(activity.DisplayDayStreak);
                 if (bonus > 0)

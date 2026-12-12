@@ -18,6 +18,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     private readonly GameService _games;
     private readonly PrivacyModeService _privacyMode;
     private readonly VerticalStackLayout _content = new() { Padding = 16, Spacing = 10 };
+    private readonly ScrollView _pageScroll;
     private Companion? _selected;
     private CompanionInterview? _selectedInterview;
     private bool _showArchived;
@@ -25,6 +26,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     private string? _pointCategoryFilter;
     private bool _pointGameFilterIsNoGame;
     private bool _pointCategoryFilterIsNoCategory;
+    private int _pointPage = 1;
+    private int _pointPageSize = 50;
+    private string _pointSearch = "";
+    private CancellationTokenSource? _pointSearchDelay;
     private ExpBarView? _contextExpBar;
     private bool _modeSubscribed;
 
@@ -33,7 +38,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         _auth = auth; _service = service; _games = games; _privacyMode = privacyMode;
         Title = "The Context Game";
 
-        Content = new ScrollView { Content = _content };
+        _pageScroll = new ScrollView { Content = _content };
+        Content = _pageScroll;
     }
 
     protected override async void OnAppearing()
@@ -83,6 +89,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         if (string.Equals(args.Username, _auth.CurrentUsername, StringComparison.OrdinalIgnoreCase))
             Dispatcher.Dispatch(async () =>
             {
+                _pointPage = 1;
                 try { await RefreshAsync(); }
                 catch (InvalidOperationException ex) when (_service.IsReadOnly &&
                     ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
@@ -94,8 +101,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 
     private async Task RefreshAsync()
     {
+        double scrollY = _pageScroll.ScrollY;
         _content.Children.Clear();
         if (_selected != null) await BuildDetailAsync();
+        await _pageScroll.ScrollToAsync(0, scrollY, false);
     }
 
     private async Task SuggestAnchorAsync(Companion companion)
@@ -360,14 +369,16 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap
         };
         var addPoint = Button("+ Add Data Point", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
-        var allPoints = await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, _showArchived);
-        var allCategories = await _service.GetPointCategoriesAsync(_auth.CurrentUsername);
+        var allCategories = await _service.GetVisiblePointCategoriesAsync(
+            _auth.CurrentUsername, companion.Id, _showArchived, displayMode);
         addPoint.Clicked += async (_, _) => await AddPointAsync(companion, scopeLabel, games, allCategories);
         var archived = Button(_showArchived ? "Hide Archived" : "Show Archived", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
-        archived.Clicked += async (_, _) => { _showArchived = !_showArchived; await RefreshAsync(); };
+        archived.Clicked += async (_, _) => { _showArchived = !_showArchived; _pointPage = 1; await RefreshAsync(); };
         var rephrase = Button("Rephrase with LLM", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         rephrase.Clicked += async (_, _) => await ChooseRephraseScopeAsync(
-            companion, scopeLabel, allPoints, gamesById, displayMode);
+            companion, scopeLabel,
+            await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, _showArchived),
+            gamesById, displayMode);
         var checkVisibility = Button("Check visibility", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
         checkVisibility.Clicked += async (_, _) => await ShowVisibilityReportAsync(companion);
         var visibilityAudit = Button("Visibility audit", ThemeKey.WarningBackground, ThemeKey.WarningText);
@@ -386,15 +397,6 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             pointActions.Children.Add(action);
         }
         _content.Children.Add(pointActions);
-        var modeVisiblePoints = allPoints.Where(x => CompanionService.IsVisibleInDisplayMode(x, gamesById, displayMode)).ToList();
-        if (modeVisiblePoints.Count != allPoints.Count)
-            _content.Children.Add((new Label
-            {
-                Text = $"{modeVisiblePoints.Count} / {allPoints.Count} shown",
-                FontSize = 13,
-                FontAttributes = FontAttributes.Bold
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText1));
-
         var gameOptions = new List<CompanionPointFilterOption>
         {
             new("All games", null, false),
@@ -417,12 +419,11 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         gameFilter.SelectedIndexChanged += async (_, _) =>
         {
             if (gameFilter.SelectedItem is not CompanionPointFilterOption option) return;
-            _pointGameFilter = option.Value; _pointGameFilterIsNoGame = option.IsNone;
+            _pointGameFilter = option.Value; _pointGameFilterIsNoGame = option.IsNone; _pointPage = 1;
             await RefreshAsync();
         };
 
-        var visibleCategories = modeVisiblePoints.Select(x => x.Category).Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x!).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var visibleCategories = allCategories;
         var categoryOptions = new List<CompanionPointFilterOption>
         {
             new("All categories", null, false),
@@ -445,7 +446,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         categoryFilter.SelectedIndexChanged += async (_, _) =>
         {
             if (categoryFilter.SelectedItem is not CompanionPointFilterOption option) return;
-            _pointCategoryFilter = option.Value; _pointCategoryFilterIsNoCategory = option.IsNone;
+            _pointCategoryFilter = option.Value; _pointCategoryFilterIsNoCategory = option.IsNone; _pointPage = 1;
             await RefreshAsync();
         };
         var gameFilterStack = new VerticalStackLayout
@@ -474,7 +475,56 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         });
         Grid.SetColumn(categoryFilterStack, 1);
 
-        var points = FilterCurrentlyDisplayedPoints(modeVisiblePoints);
+        var search = (new Entry { Text = _pointSearch, Placeholder = "Search data points" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.PageText3);
+        search.TextChanged += (_, _) =>
+        {
+            _pointSearchDelay?.Cancel();
+            var delay = _pointSearchDelay = new CancellationTokenSource();
+            string value = (search.Text ?? "").ReplaceLineEndings("\n");
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(300, delay.Token);
+                    Dispatcher.Dispatch(async () =>
+                    {
+                        if (delay.IsCancellationRequested) return;
+                        _pointSearch = value; _pointPage = 1; await RefreshAsync();
+                    });
+                }
+                catch (TaskCanceledException) { }
+            });
+        };
+        _content.Children.Add(search);
+        var (points, pointTotal) = await _service.GetPointPageAsync(
+            _auth.CurrentUsername, companion.Id, _showArchived, displayMode,
+            _pointGameFilter, _pointGameFilterIsNoGame, _pointCategoryFilter,
+            _pointCategoryFilterIsNoCategory, _pointSearch, _pointPage, _pointPageSize);
+        int pages = Math.Max(1, (pointTotal + _pointPageSize - 1) / _pointPageSize);
+        _pointPage = Math.Min(_pointPage, pages);
+        var previous = Button("← Prev", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        previous.IsEnabled = _pointPage > 1;
+        previous.Clicked += async (_, _) => { _pointPage--; await RefreshAsync(); };
+        var next = Button("Next →", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        next.IsEnabled = _pointPage < pages;
+        next.Clicked += async (_, _) => { _pointPage++; await RefreshAsync(); };
+        var pageSize = new Picker { ItemsSource = new[] { "25", "50", "100" }, WidthRequest = 85 };
+        pageSize.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        pageSize.SelectedItem = _pointPageSize.ToString();
+        pageSize.SelectedIndexChanged += async (_, _) =>
+        {
+            if (!int.TryParse(pageSize.SelectedItem?.ToString(), out int size) || size == _pointPageSize) return;
+            _pointPageSize = size; _pointPage = 1; await RefreshAsync();
+        };
+        _content.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+            Children = { previous,
+                (new Label { Text = $"Page {_pointPage} of {pages} · {pointTotal} total", Margin = new Thickness(8, 0) })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
+                next, pageSize } });
         if (points.Count == 0) _content.Children.Add((new Label { Text = "No data points yet." }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText1));
         foreach (var point in points)
         {

@@ -23,6 +23,7 @@ public sealed partial class ExpAwarder
         public string Name { get; set; } = "";
         public string RewardType { get; set; } = "Fixed";
         public int ExpGain { get; set; }
+        public int? StopsContributingAtLevel { get; set; }
         public int MeaningfulUntilLevel { get; set; }
         public double PercentOfLevel { get; set; }
         public int PercentCutoffLevel { get; set; }
@@ -157,6 +158,7 @@ public sealed partial class ExpAwarder
                         throw new InvalidOperationException($"Activity {setting.Id} no longer exists; this snapshot cannot be restored exactly.");
                     activity.RewardType = setting.RewardType;
                     activity.ExpGain = setting.ExpGain;
+                    activity.StopsContributingAtLevel = setting.StopsContributingAtLevel;
                     activity.MeaningfulUntilLevel = setting.MeaningfulUntilLevel;
                     activity.PercentOfLevel = setting.PercentOfLevel;
                     activity.PercentCutoffLevel = setting.PercentCutoffLevel;
@@ -186,6 +188,7 @@ public sealed partial class ExpAwarder
             {
                 Id = item.Id, Name = item.Name, RewardType = item.RewardType,
                 ExpGain = item.ExpGain, PercentOfLevel = item.PercentOfLevel,
+                StopsContributingAtLevel = item.StopsContributingAtLevel,
                 MeaningfulUntilLevel = item.MeaningfulUntilLevel,
                 PercentCutoffLevel = item.PercentCutoffLevel, Multiplier = item.Multiplier,
                 IsZeroCount = item.IsZeroCount
@@ -228,6 +231,7 @@ public sealed partial class ExpAwarder
                     var newActivity = new Activity
                     {
                         RewardType = proposal.RewardType, ExpGain = proposal.ExpGain,
+                        StopsContributingAtLevel = byId[original.ActivityId].StopsContributingAtLevel,
                         PercentOfLevel = proposal.PercentOfLevel,
                         PercentCutoffLevel = proposal.PercentCutoffLevel
                     };
@@ -299,6 +303,7 @@ public sealed partial class ExpAwarder
         var oldActivity = new Activity
         {
             RewardType = activity.RewardType, ExpGain = activity.ExpGain,
+            StopsContributingAtLevel = activity.StopsContributingAtLevel,
             PercentOfLevel = activity.PercentOfLevel,
             PercentCutoffLevel = activity.PercentCutoffLevel
         };

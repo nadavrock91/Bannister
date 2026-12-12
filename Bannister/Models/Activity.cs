@@ -16,6 +16,9 @@ public class Activity
 
     public int ExpGain { get; set; } = 10;
 
+    /// <summary>At this game level and above, completion still counts but awards no EXP.</summary>
+    public int? StopsContributingAtLevel { get; set; }
+
     public int MeaningfulUntilLevel { get; set; } = 100;
 
     public string ImagePath { get; set; } = "";

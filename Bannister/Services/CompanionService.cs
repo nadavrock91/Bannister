@@ -216,22 +216,26 @@ public partial class CompanionService
     public async Task<CompanionStats> GetStatsAsync(string username, int companionId)
     {
         var conn = await ConnectionAsync();
-        var points = await conn.Table<CompanionDataPoint>()
-            .Where(x => x.Username == username && x.CompanionId == companionId)
-            .ToListAsync();
-        var interviews = await conn.Table<CompanionInterview>()
-            .Where(x => x.Username == username && x.CompanionId == companionId)
-            .ToListAsync();
-        var activePoints = points.Where(x => x.Status == "active").ToList();
+        int activeCount = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM companion_data_points WHERE Username = ? AND CompanionId = ? AND Status = 'active'",
+            username, companionId);
+        int archivedCount = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM companion_data_points WHERE Username = ? AND CompanionId = ? AND Status = 'archived'",
+            username, companionId);
+        int completedInterviews = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM companion_interviews WHERE Username = ? AND CompanionId = ? AND Notes <> ''",
+            username, companionId);
+        var coveredRows = await conn.QueryAsync<CompanionDataPoint>(
+            "SELECT GameId, COUNT(*) AS Priority FROM companion_data_points " +
+            "WHERE Username = ? AND CompanionId = ? AND Status = 'active' AND GameId IS NOT NULL AND GameId <> '' " +
+            "GROUP BY GameId", username, companionId);
         var gamesById = (await _games.GetGamesAsync(username))
             .ToDictionary(x => x.GameId, StringComparer.OrdinalIgnoreCase);
-        var gamesCovered = activePoints
-            .Where(x => !string.IsNullOrWhiteSpace(x.GameId))
-            .GroupBy(x => x.GameId!, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new CompanionGamePointCount(
-                group.Key,
-                gamesById.TryGetValue(group.Key, out var game) ? game.DisplayName : group.Key,
-                group.Count()))
+        var gamesCovered = coveredRows
+            .Select(row => new CompanionGamePointCount(
+                row.GameId!,
+                gamesById.TryGetValue(row.GameId!, out var game) ? game.DisplayName : row.GameId!,
+                row.Priority))
             .OrderByDescending(x => x.PointCount)
             .ThenBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -241,9 +245,9 @@ public partial class CompanionService
             : await _db.GetExpEarnedTodayAsync(username, contextGame.GameId);
 
         return new CompanionStats(
-            activePoints.Count,
-            points.Count(x => x.Status == "archived"),
-            interviews.Count(x => !string.IsNullOrWhiteSpace(x.Notes)),
+            activeCount,
+            archivedCount,
+            completedInterviews,
             gamesCovered,
             expToday);
     }
@@ -385,6 +389,61 @@ public partial class CompanionService
             .Where(x => x.Username == username && x.CompanionId == companionId).ToListAsync();
         return items.Where(x => includeArchived || x.Status == "active")
             .OrderByDescending(x => x.Priority).ThenByDescending(x => x.CreatedAt).ToList();
+    }
+
+    public async Task<(List<CompanionDataPoint> Points, int Total)> GetPointPageAsync(
+        string username, int companionId, bool includeArchived, ActivityDisplayMode mode,
+        string? gameId, bool noGame, string? category, bool noCategory,
+        string? search, int page, int pageSize)
+    {
+        var conn = await ConnectionAsync();
+        var conditions = new List<string> { "p.Username = ?", "p.CompanionId = ?" };
+        var args = new List<object> { username, companionId };
+        if (!includeArchived) conditions.Add("p.Status = 'active'");
+        if (mode != ActivityDisplayMode.All)
+        {
+            var allowed = Enumerable.Range(0, 3).Where(value => GameDisplayRules.AllowsVisibility(value, mode)).ToArray();
+            conditions.Add("COALESCE(p.VisibilityOverride, g.GameVisibility, 2) IN (?, ?)");
+            args.Add(allowed[0]); args.Add(allowed[1]);
+        }
+        if (noGame) conditions.Add("(p.GameId IS NULL OR p.GameId = '')");
+        else if (gameId != null) { conditions.Add("p.GameId = ? COLLATE NOCASE"); args.Add(gameId); }
+        if (noCategory) conditions.Add("(p.Category IS NULL OR p.Category = '')");
+        else if (category != null) { conditions.Add("p.Category = ? COLLATE NOCASE"); args.Add(category); }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            conditions.Add("p.Text LIKE ? ESCAPE '\\'");
+            args.Add("%" + search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
+        }
+        string from = " FROM companion_data_points p LEFT JOIN games g ON g.GameId = p.GameId AND g.Username = p.Username WHERE " +
+            string.Join(" AND ", conditions);
+        int total = await conn.ExecuteScalarAsync<int>("SELECT COUNT(*)" + from, args.ToArray());
+        int last = Math.Max(1, (total + pageSize - 1) / pageSize);
+        int boundedPage = Math.Clamp(page, 1, last);
+        var pageArgs = args.Concat(new object[] { pageSize, (boundedPage - 1) * pageSize }).ToArray();
+        var points = await conn.QueryAsync<CompanionDataPoint>("SELECT p.*" + from +
+            " ORDER BY p.Priority DESC, p.CreatedAt DESC, p.Id DESC LIMIT ? OFFSET ?", pageArgs);
+        return (points, total);
+    }
+
+    public async Task<List<string>> GetVisiblePointCategoriesAsync(string username, int companionId,
+        bool includeArchived, ActivityDisplayMode mode)
+    {
+        var conn = await ConnectionAsync();
+        var args = new List<object> { username, companionId };
+        string where = "p.Username = ? AND p.CompanionId = ? AND p.Category IS NOT NULL AND p.Category <> ''";
+        if (!includeArchived) where += " AND p.Status = 'active'";
+        if (mode != ActivityDisplayMode.All)
+        {
+            var allowed = Enumerable.Range(0, 3).Where(value => GameDisplayRules.AllowsVisibility(value, mode)).ToArray();
+            where += " AND COALESCE(p.VisibilityOverride, g.GameVisibility, 2) IN (?, ?)";
+            args.Add(allowed[0]); args.Add(allowed[1]);
+        }
+        var rows = await conn.QueryAsync<CompanionDataPoint>(
+            "SELECT DISTINCT p.Category FROM companion_data_points p LEFT JOIN games g " +
+            "ON g.GameId = p.GameId AND g.Username = p.Username WHERE " + where +
+            " ORDER BY p.Category COLLATE NOCASE", args.ToArray());
+        return rows.Select(row => row.Category!).ToList();
     }
 
     public async Task<List<string>> GetPointCategoriesAsync(string username)
