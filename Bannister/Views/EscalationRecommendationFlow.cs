@@ -17,8 +17,9 @@ internal static class EscalationRecommendationFlow
         if (game == null) return null;
         var points = await Resolve<LevelMeaningService>().GetGamePointsAsync(game);
         if (points.Count == 0) return null;
+        var mode = Resolve<PrivacyModeService>().GetDisplayMode(cap.Username);
         var activities = (await Resolve<ActivityService>().GetActivitiesIncludingInactiveAsync(cap.Username))
-            .Where(item => item.Game == cap.GameId).ToList();
+            .Where(item => item.Game == cap.GameId && ActivityDisplayRules.IsVisible(item, mode)).ToList();
         var exp = Resolve<ExpService>();
         int level = (await exp.GetProgressAsync(cap.Username, cap.GameId)).level;
         int totalExp = await exp.GetTotalExpAsync(cap.Username, cap.GameId);
@@ -33,7 +34,8 @@ internal static class EscalationRecommendationFlow
         foreach (var activity in activities.Where(item => item.IsActive))
             sb.AppendLine($"- {activity.Name} | recent {recent.GetValueOrDefault(activity.Id)} | total {activity.TimesCompleted} | streak {activity.DisplayDayStreak}");
         sb.AppendLine("Existing and past level caps:");
-        foreach (var old in await Resolve<EscalationCapService>().GetProgressAsync(cap.Username, cap.GameId, level, game.UseEscalationCaps))
+        foreach (var old in (await Resolve<EscalationCapService>().GetProgressAsync(cap.Username, cap.GameId, level, game.UseEscalationCaps))
+            .Where(old => old.TargetActivity == null || ActivityDisplayRules.IsVisible(old.TargetActivity, mode)))
             sb.AppendLine($"- Lv {old.Cap.Level} | {old.Cap.RequirementType} | {old.RequirementText} | {old.ProgressText} | {(old.Cap.LiftedAt.HasValue ? "Lifted" : old.Evaluation.State.ToString())}");
         foreach (var old in activities.Where(item => item.HasLevelCap))
             sb.AppendLine($"- Lv {old.LevelCapAt} | Streak | {old.Name} | streak {old.DisplayDayStreak}/{old.LevelCapStreakRequired} | {ExpService.EvaluateLevelCap(old, level).State}");

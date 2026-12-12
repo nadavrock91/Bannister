@@ -76,18 +76,31 @@ public static class EscalationCapSetupPopup
                 .FirstOrDefault(item => item.GameId == cap.GameId);
             var points = game == null ? new List<CompanionDataPoint>()
                 : await Resolve<LevelMeaningService>().GetGamePointsAsync(game);
+            int totalPoints = game == null ? 0 :
+                (await Resolve<LevelMeaningService>().GetGamePointsAsync(game, includeAllVisibilities: true)).Count;
             bool hasPoints = points.Count > 0;
-            interviewPanel.IsVisible = !hasPoints;
+            interviewPanel.IsVisible = totalPoints == 0;
             pasteRecommendation.IsVisible = hasPoints;
             consult.IsVisible = hasPoints;
             guidance.Text = hasPoints
                 ? $"{points.Count} game data point{(points.Count == 1 ? "" : "s")} available for recommendations."
+                : totalPoints > 0
+                    ? "This game's data points are hidden in the current mode. Switch to Both mode to use them for recommendations."
                 : "There are no data points for this game yet. A quick interview will collect context first.";
             quickInterview.Text = ContextGameQuickInterview.HasPending(cap) ? "Continue interview" : "Quick interview";
         }
 
         consult.Clicked += async (_, _) =>
         {
+            var game = (await Resolve<GameService>().GetGamesAsync(cap.Username))
+                .FirstOrDefault(item => item.GameId == cap.GameId);
+            if (game == null) return;
+            var capTargets = (await Resolve<EscalationCapService>()
+                .GetCapsAsync(cap.Username, cap.GameId))
+                .Select(item => item.TargetActivityId).ToHashSet();
+            if (!await LlmExportVisibilityPrompt.ConfirmAsync(page, game,
+                Resolve<LevelMeaningService>(), activities, Resolve<PrivacyModeService>(),
+                activity => activity.IsActive || activity.HasLevelCap || capTargets.Contains(activity.Id))) return;
             var prompt = await EscalationRecommendationFlow.BuildPromptAsync(cap);
             if (prompt == null) { await RefreshConsultAsync(); return; }
             if (await ClipboardFeedback.CopyAsync(page, prompt, "Recommendation prompt copied to clipboard."))

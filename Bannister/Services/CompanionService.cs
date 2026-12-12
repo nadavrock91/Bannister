@@ -429,12 +429,7 @@ public partial class CompanionService
         ActivityDisplayMode displayMode)
     {
         int visibility = GetEffectiveVisibility(point, gamesById);
-        return displayMode switch
-        {
-            ActivityDisplayMode.PublicOnly => visibility is 1 or 2,
-            ActivityDisplayMode.PrivateOnly => visibility is 0 or 2,
-            _ => true
-        };
+        return GameDisplayRules.AllowsVisibility(visibility, displayMode);
     }
 
     public async Task<(int IdeaLoggingFailures, ExpAwardResult Award)> SaveManualPointAsync(

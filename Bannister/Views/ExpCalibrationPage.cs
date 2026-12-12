@@ -79,6 +79,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 await Navigation.PushAsync(new LevelMeaningPage(_game, _meanings, _exp, _db, true));
                 return;
             }
+            if (!await LlmExportVisibilityPrompt.ConfirmAsync(this, _game, _meanings,
+                Resolve<ActivityService>(), Resolve<PrivacyModeService>(), _ => true)) return;
             var prompt = await _calibration.BuildPromptAsync(_game);
             if (await ClipboardFeedback.CopyAsync(this, prompt, "Calibration prompt copied to clipboard."))
                 _status.Text = "Prompt copied. Paste it into your LLM, then click Paste recommendations.";

@@ -289,16 +289,8 @@ public partial class ActivityGamePage
 
         var displayMode = _privacyMode.GetDisplayMode(
             _auth.CurrentUsername);
-        activities = displayMode switch
-        {
-            ActivityDisplayMode.PublicOnly => activities
-                .Where(a => a.ActivityVisibility == 1 ||
-                            a.ActivityVisibility == 2).ToList(),
-            ActivityDisplayMode.PrivateOnly => activities
-                .Where(a => a.ActivityVisibility == 0 ||
-                            a.ActivityVisibility == 2).ToList(),
-            _ => activities
-        };
+        activities = activities.Where(activity => ActivityDisplayRules.IsVisible(activity, displayMode))
+            .ToList();
 
 
         return activities;

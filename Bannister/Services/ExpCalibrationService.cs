@@ -8,7 +8,8 @@ namespace Bannister.Services;
 // Collects game context for calibration. EXP replay and every EXP write remain in ExpAwarder.
 public sealed class ExpCalibrationService(
     DatabaseService db, ExpService exp, ActivityService activities,
-    EscalationCapService escalationCaps, LevelMeaningService meanings, ExpAwarder awarder)
+    EscalationCapService escalationCaps, LevelMeaningService meanings, ExpAwarder awarder,
+    PrivacyModeService privacy)
 {
     public async Task<List<ExpCalibrationIteration>> GetHistoryAsync(string username, string gameId)
     {
@@ -34,17 +35,34 @@ public sealed class ExpCalibrationService(
             throw new InvalidOperationException("Complete all ten level meaning tiers before calibrating EXP.");
         var reflections = await meanings.GetReflectionsAsync(game.Username, game.GameId);
         var points = await meanings.GetGamePointsAsync(game);
-        var activityRows = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
+        var mode = privacy.GetDisplayMode(game.Username);
+        var allActivityRows = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
             .Where(item => item.Game == game.GameId).OrderBy(item => item.Id).ToList();
+        var activityRows = allActivityRows.Where(item => ActivityDisplayRules.IsVisible(item, mode)).ToList();
+        var hiddenActivityIds = allActivityRows.Where(item => !ActivityDisplayRules.IsVisible(item, mode))
+            .Select(item => item.Id).ToHashSet();
         var conn = await db.GetConnectionAsync();
         var logs = await conn.Table<ExpLog>()
             .Where(item => item.Username == game.Username && item.Game == game.GameId).ToListAsync();
-        var periods = await ReadCapPeriodsAsync(conn, game.Username, game.GameId, db.IsReadOnly);
+        logs = logs.Where(item => !hiddenActivityIds.Contains(item.ActivityId)).ToList();
         int total = await exp.GetTotalExpAsync(game.Username, game.GameId);
         int level = ExpEngine.GetProgress(total).level;
+        var allCapProgress = await escalationCaps.GetProgressAsync(game.Username, game.GameId,
+            level, game.UseEscalationCaps);
+        var capProgress = allCapProgress
+            .Where(cap => cap.TargetActivity == null || ActivityDisplayRules.IsVisible(cap.TargetActivity, mode))
+            .ToList();
+        var hiddenCapIds = allCapProgress.Where(cap => cap.TargetActivity != null &&
+                !ActivityDisplayRules.IsVisible(cap.TargetActivity, mode))
+            .Select(cap => cap.Cap.Id).ToHashSet();
+        var periods = (await ReadCapPeriodsAsync(conn, game.Username, game.GameId, db.IsReadOnly))
+            .Where(period => period.IsEscalation ? !hiddenCapIds.Contains(period.CapId) :
+                !hiddenActivityIds.Contains(period.CapId)).ToList();
         var sb = new StringBuilder();
         sb.AppendLine("Assess whether my game level matches my real-world behaviour. Be honest, not flattering. Recommend activity EXP settings that make the level meaning ladder reflect what I actually do. Do not invent activities.");
         sb.AppendLine($"Game: {game.DisplayName} (key {game.GameId}); current Lv {level}; total EXP {total}.");
+        if (mode != ActivityDisplayMode.All)
+            sb.AppendLine("Activity details, activity history and monthly totals below follow the current visibility mode. Current level and total EXP remain the full game totals.");
         sb.AppendLine("Full level meaning ladder:");
         foreach (var tier in tiers)
             sb.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | In real life: {tier.InRealLife} | How it feels: {tier.HowItFeels} | Example: {tier.Example} | Next difference: {tier.NextDifference}");
@@ -74,7 +92,7 @@ public sealed class ExpCalibrationService(
         sb.AppendLine("Level caps and recorded blocking periods:");
         foreach (var activity in activityRows.Where(item => item.HasLevelCap))
             sb.AppendLine($"- Activity cap Lv {activity.LevelCapAt}: {activity.Name}, streak {activity.DisplayDayStreak}/{activity.LevelCapStreakRequired}");
-        foreach (var cap in await escalationCaps.GetProgressAsync(game.Username, game.GameId, level, game.UseEscalationCaps))
+        foreach (var cap in capProgress)
             sb.AppendLine($"- Escalation Lv {cap.Cap.Level}: {cap.RequirementText}; {cap.ProgressText}; {cap.Evaluation.State}");
         foreach (var period in periods.OrderBy(item => item.CappedSinceUtc))
             sb.AppendLine($"- {(period.IsEscalation ? "Escalation" : "Activity")} cap #{period.CapId} Lv {period.Level}: {period.CappedSinceUtc:u} to {(period.EndedAtUtc?.ToString("u") ?? "now")}{(period.IsEstimated ? " (estimated start)" : "")}");

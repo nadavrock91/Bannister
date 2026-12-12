@@ -88,9 +88,22 @@ public sealed class LevelMeaningPage : ModeThemedPage
         try
         {
             var points = await _meanings.GetGamePointsAsync(_game);
-            _interview.IsVisible = points.Count == 0 && !_db.IsReadOnly;
+            int allPointCount = (await _meanings.GetGamePointsAsync(_game,
+                includeAllVisibilities: true)).Count;
+            _interview.IsVisible = allPointCount == 0 && !_db.IsReadOnly;
             if (points.Count == 0)
-                _nextStep.Text = "No Context Game data points yet. Quick interview can give the LLM a better basis for this ladder.";
+                _nextStep.Text = allPointCount > 0
+                    ? "This game's data points are hidden in the current mode. Switch to Both mode to include them."
+                    : "No Context Game data points yet. Quick interview can give the LLM a better basis for this ladder.";
+            var services = Application.Current?.Handler?.MauiContext?.Services
+                ?? throw new InvalidOperationException("App services are unavailable.");
+            var capTargets = (await services.GetRequiredService<EscalationCapService>()
+                .GetCapsAsync(_game.Username, _game.GameId))
+                .Select(cap => cap.TargetActivityId).ToHashSet();
+            if (!await LlmExportVisibilityPrompt.ConfirmAsync(this, _game, _meanings,
+                services.GetRequiredService<ActivityService>(),
+                services.GetRequiredService<PrivacyModeService>(),
+                activity => activity.IsActive || capTargets.Contains(activity.Id))) return;
             var prompt = await _meanings.BuildPromptAsync(_game);
             if (await ClipboardFeedback.CopyAsync(this, prompt, "Level meaning prompt copied to clipboard."))
             {

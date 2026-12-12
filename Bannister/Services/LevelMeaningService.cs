@@ -97,8 +97,10 @@ public sealed class LevelMeaningService(
     {
         int level = (await exp.GetProgressAsync(game.Username, game.GameId)).level;
         int total = await exp.GetTotalExpAsync(game.Username, game.GameId);
+        var mode = privacy.GetDisplayMode(game.Username);
         var activityRows = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
-            .Where(item => item.Game == game.GameId && item.IsActive).ToList();
+            .Where(item => item.Game == game.GameId && item.IsActive &&
+                ActivityDisplayRules.IsVisible(item, mode)).ToList();
         var points = await GetGamePointsAsync(game);
         var current = await GetTiersAsync(game.Username, game.GameId);
         var reflections = await GetReflectionsAsync(game.Username, game.GameId);
@@ -112,7 +114,8 @@ public sealed class LevelMeaningService(
         foreach (var point in points)
             sb.AppendLine($"- Priority {point.Priority}: {point.Text}");
         sb.AppendLine("Escalation caps:");
-        foreach (var cap in await caps.GetProgressAsync(game.Username, game.GameId, level, game.UseEscalationCaps))
+        foreach (var cap in (await caps.GetProgressAsync(game.Username, game.GameId, level, game.UseEscalationCaps))
+            .Where(cap => cap.TargetActivity == null || ActivityDisplayRules.IsVisible(cap.TargetActivity, mode)))
             sb.AppendLine($"- Lv {cap.Cap.Level}: {cap.RequirementText}; {cap.ProgressText}; {cap.Evaluation.State}");
         sb.AppendLine("Existing tier meanings:");
         foreach (var tier in current)
