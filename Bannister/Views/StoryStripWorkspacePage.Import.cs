@@ -23,15 +23,14 @@ public sealed partial class StoryStripWorkspacePage
         var last = _project.LastGridConfiguration ?? preset;
         var body = new VerticalStackLayout { Spacing = 7 };
         body.Children.Add(StoryStripDialogs.Label($"{files.Count} grid image(s) · previewing {files[0].FileName}", ThemeKey.CardText2));
-        var presets = new Picker { Title = "Grid preset", ItemsSource = _project.Presets.Select(p => p.Name).ToList(),
-            SelectedIndex = _project.Presets.FindIndex(p => p.Id == preset.Id) };
-        presets.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        var presets = StoryStripDialogs.StylePicker(new Picker { Title = "Grid preset",
+            ItemsSource = _project.Presets.Select(p => p.Name).ToList(),
+            SelectedIndex = _project.Presets.FindIndex(p => p.Id == preset.Id) });
         body.Children.Add(presets);
         Entry Number(string label, int value)
         {
             body.Children.Add(StoryStripDialogs.Label(label, ThemeKey.CardText2, 12));
-            var entry = new Entry { Text = value.ToString(), Keyboard = Keyboard.Numeric };
-            entry.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+            var entry = StoryStripDialogs.StyleEntry(new Entry { Text = value.ToString(), Keyboard = Keyboard.Numeric });
             body.Children.Add(entry); return entry;
         }
         var rows = Number("Rows / strips per image", last.Rows);
@@ -43,8 +42,7 @@ public sealed partial class StoryStripWorkspacePage
             Children = { rowMode, StoryStripDialogs.Label("Each row is a ready-made story strip", ThemeKey.CardText1) } };
         body.Children.Add(modeRow);
         body.Children.Add(StoryStripDialogs.Label("Generated with (model/tool and method)", ThemeKey.CardText2, 12));
-        var generatedWith = new Entry { Placeholder = "e.g. batch alternative strips" };
-        generatedWith.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        var generatedWith = StoryStripDialogs.StyleEntry(new Entry { Placeholder = "e.g. batch alternative strips" });
         body.Children.Add(generatedWith);
         var preview = new Image { Aspect = Aspect.AspectFit, HeightRequest = 300 };
         body.Children.Add(preview);
@@ -60,7 +58,7 @@ public sealed partial class StoryStripWorkspacePage
                 r is < 1 or > 30 || c is < 1 or > 30 || m < 0 || g < 0)
                 return null;
             return new StoryGridPreset { Rows = r, Columns = c, Margin = m, Gutter = g,
-                RowsAreStrips = rowMode.IsToggled, Name = preset.Name };
+                RowsAreStrips = rowMode.IsToggled, Name = preset.Name, AspectRatio = preset.AspectRatio };
         }
 
         void RefreshPreview()

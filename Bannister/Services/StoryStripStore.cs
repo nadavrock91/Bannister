@@ -21,8 +21,12 @@ public sealed class StoryStripProject
     public int SelectedSlot { get; set; } = -1;
     public string LastPresetId { get; set; } = "";
     public StoryGridPreset? LastGridConfiguration { get; set; }
-    public string NextPrompt { get; set; } = "Create a grid of possible next events after the numbered story frames. Keep characters, setting and visual continuity consistent. Explore distinct plausible developments.";
-    public string AlternativePrompt { get; set; } = "Create a grid of alternatives for the missing position between the numbered preceding and following frames. Preserve continuity while exploring different visual beats.";
+    public string GridConcept { get; set; } = "";
+    public string MainCharacterDescription { get; set; } = "";
+    public string GridAspectRatio { get; set; } = "9:16";
+    public string MakeGridPrompt { get; set; } = StoryStripPromptTemplates.MakeGrid;
+    public string NextPrompt { get; set; } = StoryStripPromptTemplates.NextEvents;
+    public string AlternativePrompt { get; set; } = StoryStripPromptTemplates.Alternatives;
     public string FinalPrompt { get; set; } = "Generate the video in chronological order using these numbered frames as the visual story reference. Preserve character, location and style continuity.";
     public string ReferencePattern { get; set; } = "Beat{00}";
     public List<StoryGridPreset> Presets { get; set; } = [];
@@ -41,6 +45,36 @@ public sealed class StoryGridPreset
     public int Margin { get; set; }
     public int Gutter { get; set; }
     public bool RowsAreStrips { get; set; }
+    public string AspectRatio { get; set; } = "9:16";
+}
+
+public static class StoryStripPromptTemplates
+{
+    public const string LegacyNextEvents = "Create a grid of possible next events after the numbered story frames. Keep characters, setting and visual continuity consistent. Explore distinct plausible developments.";
+    public const string LegacyAlternatives = "Create a grid of alternatives for the missing position between the numbered preceding and following frames. Preserve continuity while exploring different visual beats.";
+    public const string MakeGrid = "{concept}. Create a single {aspect} image containing {panelCount} separate panels in an exact {columns}-column by {rows}-row grid, equal-size panels, thin uniform white borders. {panelDirection} Keep the same main character design in every panel: {character}. Cinematic realistic, high detail. No text, no numbers, no captions.";
+    public const string NextEvents = "The attached image shows the story so far, frames in order. Create a single {aspect} image containing {panelCount} separate panels in an exact {columns}-column by {rows}-row grid, equal-size panels, thin uniform white borders. Each panel shows a different possible NEXT moment that directly follows the last frame — something surprising that escalates the story. Prioritize variety of ideas over small changes. Keep the exact same main character design, setting and lighting in every panel. Cinematic realistic, high detail. No text, no numbers.";
+    public const string Alternatives = "The attached image shows the story frames before and after a marked missing position, in order. Create a single {aspect} image containing {panelCount} separate panels in an exact {columns}-column by {rows}-row grid, equal-size panels, thin uniform white borders. Each panel shows a different possibility for the missing marked position that fits between the frames before and after it — something surprising that escalates the story. Prioritize variety of ideas over small changes. Keep the exact same main character design, setting and lighting in every panel. Cinematic realistic, high detail. No text, no numbers.";
+
+    public static string Current(string? value, bool alternative) => value switch
+    {
+        null or "" => alternative ? Alternatives : NextEvents,
+        LegacyNextEvents => NextEvents,
+        LegacyAlternatives => Alternatives,
+        _ => value
+    };
+
+    public static string Fill(string template, StoryGridPreset preset, string? concept = null, string? character = null) =>
+        template.Replace("{concept}", (concept ?? "").Trim(), StringComparison.OrdinalIgnoreCase)
+            .Replace("{aspect}", preset.AspectRatio, StringComparison.OrdinalIgnoreCase)
+            .Replace("{panelCount}", (preset.Rows * preset.Columns).ToString(), StringComparison.OrdinalIgnoreCase)
+            .Replace("{columns}", preset.Columns.ToString(), StringComparison.OrdinalIgnoreCase)
+            .Replace("{rows}", preset.Rows.ToString(), StringComparison.OrdinalIgnoreCase)
+            .Replace("{panelDirection}", preset.RowsAreStrips
+                ? $"Each row is a different story told left to right in {preset.Columns} chronological moments, ending on a surprising reveal."
+                : "Each panel shows a completely different idea, composition, story moment, camera angle, environment, mood and visual hook; prioritize variety of ideas over small changes.",
+                StringComparison.OrdinalIgnoreCase)
+            .Replace("{character}", (character ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class StoryRound
@@ -331,6 +365,13 @@ public sealed class StoryStripStore
         return output;
     }
 
+    public async Task<string> PromptTextFileAsync(StoryStripProject project, string name, string prompt)
+    {
+        string path = Path.Combine(FileSystem.CacheDirectory, $"{SafeName(project.Name)}_{project.Id}_{SafeName(name)}.txt");
+        await File.WriteAllTextAsync(path, prompt.ReplaceLineEndings("\n"), Encoding.UTF8);
+        return path;
+    }
+
     private static async Task WritePngAsync(string path, SKBitmap bitmap)
     {
         using var image = SKImage.FromBitmap(bitmap);
@@ -339,7 +380,7 @@ public sealed class StoryStripStore
     }
     private static StoryGridPreset ClonePreset(StoryGridPreset p) => new()
     { Name = p.Name, Rows = p.Rows, Columns = p.Columns, Margin = p.Margin,
-        Gutter = p.Gutter, RowsAreStrips = p.RowsAreStrips };
+        Gutter = p.Gutter, RowsAreStrips = p.RowsAreStrips, AspectRatio = p.AspectRatio };
     private static string SafeExtension(string name) => Path.GetExtension(name).ToLowerInvariant() is var ext &&
         ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".bmp" ? ext : ".png";
     private static string SafeName(string name) => string.Concat(name.Select(c =>

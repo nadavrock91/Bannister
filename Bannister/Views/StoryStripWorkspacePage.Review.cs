@@ -107,8 +107,7 @@ public sealed partial class StoryStripWorkspacePage
         var tap = new TapGestureRecognizer(); tap.Tapped += async (_, _) => await Mark("Winner");
         image.GestureRecognizers.Add(tap);
 #if WINDOWS
-        var keyboard = new Entry { Placeholder = "Keyboard shortcuts here", WidthRequest = 190 };
-        keyboard.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        var keyboard = StoryStripDialogs.StyleEntry(new Entry { Placeholder = "Keyboard shortcuts here", WidthRequest = 190 });
         body.Children.Add(keyboard);
         keyboard.HandlerChanged += (_, _) =>
         {
@@ -150,7 +149,7 @@ public sealed partial class StoryStripWorkspacePage
         var rounds = _project.Rounds.Where(r => r.Id != ActiveRound.Id && other.Any(f => f.RoundId == r.Id)).ToList();
         picker.ItemsSource = new[] { "All rounds" }.Concat(rounds.Select(r => r.Name)).ToList();
         picker.SelectedIndex = 0;
-        picker.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        StoryStripDialogs.StylePicker(picker);
         body.Children.Add(picker);
         var items = new ObservableCollection<StoryTile>();
         var list = new CollectionView { ItemsSource = items, HeightRequest = 490,

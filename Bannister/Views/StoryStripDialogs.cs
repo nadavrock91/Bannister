@@ -11,16 +11,30 @@ internal static class StoryStripDialogs
     public static Button Button(string text, ThemeKey background = ThemeKey.SecondaryButtonBackground) =>
         (new Button { Text = text, MinimumHeightRequest = 42 })
         .ThemeColor(VisualElement.BackgroundColorProperty, background)
-        .ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        .ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty,
+            background == ThemeKey.NeutralButtonBackground ? ThemeKey.NeutralButtonText : ThemeKey.ButtonPrimaryText);
+
+    public static Picker StylePicker(Picker picker) => picker
+        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+        .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+        .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
+
+    public static Entry StyleEntry(Entry entry) => entry
+        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+        .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
+        .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
+
+    public static Editor StyleEditor(Editor editor) => editor
+        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+        .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+        .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
 
     public static async Task<string?> TextAsync(ModeThemedPage page, string title, string value,
         bool multiline = false)
     {
         var done = new TaskCompletionSource<string?>();
-        var editor = (new Editor { Text = value, AutoSize = EditorAutoSizeOption.TextChanges,
-            MinimumHeightRequest = multiline ? 120 : 46 })
-            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var editor = StyleEditor(new Editor { Text = value, AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = multiline ? 120 : 46 });
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
         var save = Button("Save", ThemeKey.SuccessButtonBackground);

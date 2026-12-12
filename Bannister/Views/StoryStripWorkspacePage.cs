@@ -68,7 +68,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         stack.Children.Add(StoryStripDialogs.Label(_project.Name, ThemeKey.PageText1, 19));
         var selectors = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
         _roundPicker.Title = "Round"; _roundPicker.WidthRequest = 180;
-        _roundPicker.ThemeColor(Picker.TextColorProperty, ThemeKey.PageText1);
+        StoryStripDialogs.StylePicker(_roundPicker);
         _roundPicker.SelectedIndexChanged += async (_, _) =>
         {
             if (_updatingPickers || _roundPicker.SelectedIndex < 0) return;
@@ -89,7 +89,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         };
         selectors.Children.Add(renameRound);
         _stripPicker.Title = "Active strip"; _stripPicker.WidthRequest = 180;
-        _stripPicker.ThemeColor(Picker.TextColorProperty, ThemeKey.PageText1);
+        StoryStripDialogs.StylePicker(_stripPicker);
         _stripPicker.SelectedIndexChanged += async (_, _) =>
         {
             if (_updatingPickers || _stripPicker.SelectedIndex < 0) return;
@@ -120,6 +120,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             stack.Children.Add(button);
         }
         Add("Import grids", ImportAsync, ThemeKey.SuccessButtonBackground);
+        Add("Make grid", MakeGridAsync, ThemeKey.InfoButtonBackground);
         Add("Export next", () => ExportContextAsync(false));
         Add("Export alternatives", () => ExportContextAsync(true));
         Add("Final composite", () => ExportFinalAsync(false));
@@ -138,7 +139,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         header.Children.Add(_counts);
         _filterPicker.ItemsSource = new[] { "Unreviewed", "Candidates", "Winners", "Rejected", "All" };
         _filterPicker.WidthRequest = 145;
-        _filterPicker.ThemeColor(Picker.TextColorProperty, ThemeKey.PageText1);
+        StoryStripDialogs.StylePicker(_filterPicker);
         _filterPicker.SelectedIndexChanged += async (_, _) =>
         {
             if (_updatingPickers || _filterPicker.SelectedItem is not string filter) return;

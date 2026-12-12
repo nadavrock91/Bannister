@@ -21,21 +21,20 @@ public sealed partial class StoryStripWorkspacePage
         if (count == 0) throw new InvalidOperationException("Place at least one frame in the active strip.");
         var frames = strip.Slots.Take(count).Select(FrameAt).ToList();
         var preset = _project.Presets.FirstOrDefault(p => p.Id == _project.LastPresetId) ?? _project.Presets[0];
-        string template = alternative ? _project.AlternativePrompt : _project.NextPrompt;
+        string template = StoryStripPromptTemplates.Current(
+            alternative ? _project.AlternativePrompt : _project.NextPrompt, alternative);
         var body = new VerticalStackLayout { Spacing = 6 };
         body.Children.Add(StoryStripDialogs.Label(alternative
             ? $"Alternatives for {strip.Name}, position {position + 1}"
             : $"Next events after {strip.Name}, frames 1–{count}", ThemeKey.CardText1, 15));
         body.Children.Add(StoryStripDialogs.Label("Grid preset", ThemeKey.CardText2, 12));
-        var presets = new Picker { ItemsSource = _project.Presets.Select(p => p.Name).ToList(),
-            SelectedIndex = _project.Presets.FindIndex(p => p.Id == preset.Id) };
-        presets.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        var presets = StoryStripDialogs.StylePicker(new Picker { Title = "Grid preset",
+            ItemsSource = _project.Presets.Select(p => p.Name).ToList(),
+            SelectedIndex = _project.Presets.FindIndex(p => p.Id == preset.Id) });
         body.Children.Add(presets);
         body.Children.Add(StoryStripDialogs.Label("Editable prompt template", ThemeKey.CardText2, 12));
-        var editor = new Editor { Text = template, AutoSize = EditorAutoSizeOption.TextChanges,
-            MinimumHeightRequest = 170 };
-        editor.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var editor = StoryStripDialogs.StyleEditor(new Editor { Text = template,
+            AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = 170 });
         body.Children.Add(editor);
         var copy = StoryStripDialogs.Button("Copy prompt");
         body.Children.Add(copy);
@@ -45,9 +44,8 @@ public sealed partial class StoryStripWorkspacePage
             return $"Story: {_project.Name}\nStrip: {strip.Name}\n" +
                 (alternative ? $"Missing position: {position + 1}. Use the preceding and following numbered frames as context.\n"
                     : $"Continue after frame {count}.\n") +
-                $"Generate a {selected.Rows} row × {selected.Columns} column grid; outer margin {selected.Margin}px, gutter {selected.Gutter}px; " +
-                (selected.RowsAreStrips ? "each row is a complete alternative strip.\n" : "each cell is an independent frame.\n") +
-                (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                $"Grid configuration: {selected.Rows} rows × {selected.Columns} columns; aspect {selected.AspectRatio}; outer margin {selected.Margin}px, gutter {selected.Gutter}px.\n" +
+                StoryStripPromptTemplates.Fill((editor.Text ?? "").ReplaceLineEndings("\n").Trim(), selected);
         }
         copy.Clicked += async (_, _) =>
         {
@@ -102,25 +100,21 @@ public sealed partial class StoryStripWorkspacePage
         var row = new HorizontalStackLayout { Spacing = 8,
             Children = { singleRow, StoryStripDialogs.Label("Single row (off = wrapped rows)") } };
         if (!namedReferences) body.Children.Add(row);
-        var width = new Entry { Text = "520", Keyboard = Keyboard.Numeric, Placeholder = "Panel width" };
-        width.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        var width = StoryStripDialogs.StyleEntry(new Entry { Text = "520", Keyboard = Keyboard.Numeric, Placeholder = "Panel width" });
         if (!namedReferences)
         {
             body.Children.Add(StoryStripDialogs.Label("Panel width (160–1200 px)", ThemeKey.CardText2, 12));
             body.Children.Add(width);
         }
-        var pattern = new Entry { Text = _project.ReferencePattern, Placeholder = "Beat{00}" };
-        pattern.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        var pattern = StoryStripDialogs.StyleEntry(new Entry { Text = _project.ReferencePattern, Placeholder = "Beat{00}" });
         if (namedReferences)
         {
             body.Children.Add(StoryStripDialogs.Label("Middle-frame naming pattern ({00} = two-digit number)", ThemeKey.CardText2, 12));
             body.Children.Add(pattern);
         }
         body.Children.Add(StoryStripDialogs.Label("Editable video-generation prompt", ThemeKey.CardText2, 12));
-        var editor = new Editor { Text = _project.FinalPrompt, MinimumHeightRequest = 150,
-            AutoSize = EditorAutoSizeOption.TextChanges };
-        editor.ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        var editor = StoryStripDialogs.StyleEditor(new Editor { Text = _project.FinalPrompt,
+            MinimumHeightRequest = 150, AutoSize = EditorAutoSizeOption.TextChanges });
         body.Children.Add(editor);
         var copyPrompt = StoryStripDialogs.Button("Copy prompt"); body.Children.Add(copyPrompt);
         string NameAt(int index)
