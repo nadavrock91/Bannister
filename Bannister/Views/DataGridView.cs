@@ -50,6 +50,18 @@ public enum DataGridSortType
 /// </summary>
 public class DataGridView : ContentView
 {
+    public readonly record struct ViewState(int PageOffset, int SortColumn, bool SortAscending);
+
+    public ViewState CaptureViewState() => new(_pageOffset, _sortColumnIndex, _sortAscending);
+
+    public void RestoreViewState(ViewState state)
+    {
+        _pageOffset = state.PageOffset;
+        _sortColumnIndex = state.SortColumn < _columnCount ? state.SortColumn : -1;
+        _sortAscending = state.SortAscending;
+        if (_sortColumnIndex >= 0) ApplySort();
+        else { ClampPageOffset(); RebuildPage(); }
+    }
     // Styling
     private readonly Dictionary<string, Color> _customColors = new();
     public Color HeaderBackgroundColor { get => GridColor(nameof(HeaderBackgroundColor)); set => _customColors[nameof(HeaderBackgroundColor)] = value; }
@@ -184,25 +196,25 @@ public class DataGridView : ContentView
 
     // ===================== PUBLIC API =====================
 
-    public void SetData(List<string> headers, List<List<string>> rows)
+    public void SetData(List<string> headers, List<List<string>> rows, bool resetView = false)
     {
         _headers = headers ?? new(); _allRows = rows ?? new(); _allFullRows = new();
         _originalRows = _allRows.Select(r => new List<string>(r)).ToList();
         _originalFullRows = null;
         _allOriginalRowIndices = Enumerable.Range(0, _allRows.Count).ToList();
-        _pageOffset = 0; FullRender();
+        FinishDataChange(resetView);
     }
 
-    public void SetData(List<string> headers, List<List<string>> displayRows, List<List<string>> fullRows)
+    public void SetData(List<string> headers, List<List<string>> displayRows, List<List<string>> fullRows, bool resetView = false)
     {
         _headers = headers ?? new(); _allRows = displayRows ?? new(); _allFullRows = fullRows ?? new();
         _originalRows = _allRows.Select(r => new List<string>(r)).ToList();
         _originalFullRows = _allFullRows.Select(r => new List<string>(r)).ToList();
         _allOriginalRowIndices = Enumerable.Range(0, _allRows.Count).ToList();
-        _pageOffset = 0; FullRender();
+        FinishDataChange(resetView);
     }
 
-    public void SetData(List<List<string>> rows)
+    public void SetData(List<List<string>> rows, bool resetView = false)
     {
         _allRows = rows ?? new(); _allFullRows = new();
         _originalRows = _allRows.Select(r => new List<string>(r)).ToList();
@@ -210,7 +222,25 @@ public class DataGridView : ContentView
         _allOriginalRowIndices = Enumerable.Range(0, _allRows.Count).ToList();
         int c = _allRows.Count > 0 ? _allRows.Max(r => r.Count) : 0;
         _headers = Enumerable.Range(1, c).Select(i => $"Col {i}").ToList();
-        _pageOffset = 0; FullRender();
+        FinishDataChange(resetView);
+    }
+
+    private void FinishDataChange(bool resetView)
+    {
+        if (resetView) _pageOffset = 0;
+        if (Content == null) { FullRender(); return; }
+        _columnCount = _headers.Count;
+        _selectedRow = -1; _selectedCol = -1; _isEditing = false;
+        if (_sortColumnIndex >= _columnCount) _sortColumnIndex = -1;
+        if (_sortColumnIndex >= 0) ApplySort();
+        else { ClampPageOffset(); RebuildPage(); }
+    }
+
+    private void ClampPageOffset()
+    {
+        if (PageSize <= 0) { _pageOffset = 0; return; }
+        int lastPage = Math.Max(0, (_allRows.Count - 1) / PageSize) * PageSize;
+        _pageOffset = Math.Min(_pageOffset, lastPage);
     }
 
     public void UpdateCellDisplay(int absRow, int col, string value)
@@ -736,7 +766,7 @@ public class DataGridView : ContentView
             : new List<List<string>>();
         _allOriginalRowIndices = paired.Select(pair => pair.originalIndex).ToList();
 
-        _pageOffset = 0;
+        ClampPageOffset();
         RebuildPage();
     }
 

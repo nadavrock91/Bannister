@@ -75,6 +75,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
     private string _sortColumn = "CreatedAt";
     private bool _sortAscending = false;
     private DataGridView? _mainDataGrid;
+    private DataGridView.ViewState? _savedGridViewState;
     private List<TaskPriorityMetric> _availableMetrics = new();
     private TaskPriorityMetric? _activeMetric;
     private Dictionary<int, TaskMetricEstimate> _metricEstimates = new();
@@ -907,6 +908,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
 
     private void BuildDataGrid(List<TaskItem> tasks)
     {
+        _savedGridViewState = _mainDataGrid?.CaptureViewState();
         _gridToolbarContainer.Children.Clear();
         _gridContainer.Children.Clear();
 
@@ -960,6 +962,7 @@ public class TasksPage : Bannister.Views.ModeThemedPage
             .WithUpdateCallback(UpdateTaskGridCellAsync)
             .Build();
 
+        if (_savedGridViewState.HasValue) dataGrid.RestoreViewState(_savedGridViewState.Value);
         _mainDataGrid = dataGrid;
 
         _gridToolbarContainer.Children.Add(dataGrid.ToolbarView);

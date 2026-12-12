@@ -28,6 +28,8 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
     private readonly Picker _filter;
     private readonly VerticalStackLayout _gridHost = new() { Spacing = 8 };
     private List<Row> _rows = [];
+    private List<Row> _shownRows = [];
+    private DataGridView? _grid;
     private bool _loading;
     private bool _subscribed;
     private int _request;
@@ -44,7 +46,7 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
         _filter.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText)
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
-        _filter.SelectedIndexChanged += (_, _) => Render();
+        _filter.SelectedIndexChanged += (_, _) => Render(resetView: true);
         var content = new VerticalStackLayout { Padding = 20, Spacing = 12 };
         content.Children.Add(Text("Escalation caps by game", ThemeKey.PageText1, 24));
         content.Children.Add(_defaultLabel);
@@ -122,25 +124,31 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
         _ => _rows
     };
 
-    private void Render()
+    private void Render(bool resetView = false)
     {
         if (_loading) return;
-        var shown = Shown();
+        _shownRows = Shown();
         var headers = new List<string> { "Game", "Opted in", "Current level", "Next milestone", "Next cap status", "Action" };
-        var rows = shown.Select(row => new List<string> { row.Game.DisplayName,
+        var rows = _shownRows.Select(row => new List<string> { row.Game.DisplayName,
             row.Game.UseEscalationCaps ? "On" : "Off", row.Level.ToString(),
             $"Lv {row.Milestone}", row.Status, row.NeedsSetup ? "Set up" : "" }).ToList();
+        if (_grid != null)
+        {
+            _grid.SetData(headers, rows, resetView);
+            return;
+        }
         var grid = DataGridView.Create(headers, rows)
             .WithSorting()
-            .WithSortableTextColumn("Game", index => shown[index].Game.DisplayName)
-            .WithSortableNumberColumn("Opted in", index => shown[index].Game.UseEscalationCaps ? 1 : 0)
-            .WithSortableNumberColumn("Current level", index => shown[index].Level)
-            .WithSortableNumberColumn("Next milestone", index => shown[index].Milestone)
-            .WithSortableTextColumn("Next cap status", index => shown[index].Status)
+            .WithSortableTextColumn("Game", index => _shownRows[index].Game.DisplayName)
+            .WithSortableNumberColumn("Opted in", index => _shownRows[index].Game.UseEscalationCaps ? 1 : 0)
+            .WithSortableNumberColumn("Current level", index => _shownRows[index].Level)
+            .WithSortableNumberColumn("Next milestone", index => _shownRows[index].Milestone)
+            .WithSortableTextColumn("Next cap status", index => _shownRows[index].Status)
             .WithWrappedColumn("Next cap status", 400)
             .WithFillColumn("Next cap status")
-            .WithCellView((index, column) => Cell(shown[index], column))
+            .WithCellView((index, column) => Cell(_shownRows[index], column))
             .Build();
+        _grid = grid;
         void SizeGrid() => grid.WidthRequest = Math.Max(680, Width - 40);
         SizeGrid();
         EventHandler sizeHandler = (_, _) => SizeGrid();

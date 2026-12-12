@@ -22,6 +22,10 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
     private Label _summaryLabel = null!;
     private Button _addCommitmentBtn = null!;
     private bool _topCandidatesExpanded;
+    private DataGridView? _commitmentGrid;
+    private DataGridView? _candidateGrid;
+    private DataGridView.ViewState? _commitmentState;
+    private DataGridView.ViewState? _candidateState;
     private TaskPriorityMetric? _activeMetric;
     private Dictionary<int, TaskMetricEstimate> _metricEstimates = new();
     private IReadOnlyDictionary<int, int> _metricRatings = new Dictionary<int, int>();
@@ -245,6 +249,8 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
         {
             _progressLabel.Text = "No active challenge. Start one from the Tasks page.";
             _summaryLabel.Text = "";
+            _commitmentState = _commitmentGrid?.CaptureViewState();
+            _candidateState = _candidateGrid?.CaptureViewState();
             _commitmentsList.Children.Clear();
             _topCandidatesList.Children.Clear();
             _addCommitmentBtn.IsVisible = false;
@@ -269,6 +275,7 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
             .ToDictionary(g => g.Key, g => g.First());
         await RefreshMetricContextAsync();
 
+        _commitmentState = _commitmentGrid?.CaptureViewState();
         _commitmentsList.Children.Clear();
         if (relevant.Count > 0)
         {
@@ -333,6 +340,8 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                 .WithUpdateCallback((_, _, _) => Task.FromResult(false))
                 .Build();
 
+            if (_commitmentState.HasValue) commitmentGrid.RestoreViewState(_commitmentState.Value);
+            _commitmentGrid = commitmentGrid;
             commitmentGrid.ToolbarView.HorizontalOptions = LayoutOptions.Fill;
             commitmentGrid.GridView.HorizontalOptions = LayoutOptions.Fill;
             _commitmentsList.Children.Add(commitmentGrid.ToolbarView);
@@ -394,6 +403,7 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
 
     private async Task RefreshTopCandidatesAsync(WeeklyChallenge challenge, HashSet<int> committedIds)
     {
+        _candidateState = _candidateGrid?.CaptureViewState();
         _topCandidatesList.Children.Clear();
         var candidates = (await _tasks.GetActiveTasksAsync(_auth.CurrentUsername))
             .Where(t => t.IsTopCandidate && !t.IsCompleted && !committedIds.Contains(t.Id) &&
@@ -522,6 +532,8 @@ public class ChallengeTasksPage : Bannister.Views.ModeThemedPage
                     return true;
                 })
                 .Build();
+        if (_candidateState.HasValue) candidatesGrid.RestoreViewState(_candidateState.Value);
+        _candidateGrid = candidatesGrid;
         candidatesGrid.ToolbarView.HorizontalOptions = LayoutOptions.Fill;
         candidatesGrid.GridView.HorizontalOptions = LayoutOptions.Fill;
         _topCandidatesList.Children.Add(candidatesGrid.ToolbarView);

@@ -15,6 +15,8 @@ public class AssetsPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout _gridContainer;
     private List<AssetItem> _currentAssets = new();
     private AssetItem? _selectedAsset;
+    private DataGridView? _dataGrid;
+    private DataGridView.ViewState? _savedGridViewState;
 
     public AssetsPage(AuthService auth, MoneyManagementService money)
     {
@@ -118,6 +120,7 @@ public class AssetsPage : Bannister.Views.ModeThemedPage
 
     private async Task LoadAssetsAsync()
     {
+        _savedGridViewState = _dataGrid?.CaptureViewState();
         _toolbarContainer.Children.Clear();
         _gridContainer.Children.Clear();
         _gridContainer.Children.Add((new ActivityIndicator { IsRunning = true }).ThemeColor(ActivityIndicator.ColorProperty, ThemeKey.SuccessText));
@@ -192,6 +195,8 @@ public class AssetsPage : Bannister.Views.ModeThemedPage
             .WithUpdateCallback(UpdateAssetGridCellAsync)
             .Build();
 
+        if (_savedGridViewState.HasValue) dataGrid.RestoreViewState(_savedGridViewState.Value);
+        _dataGrid = dataGrid;
         _toolbarContainer.Children.Add(dataGrid.ToolbarView);
         _gridContainer.Children.Add(dataGrid.GridView);
     }

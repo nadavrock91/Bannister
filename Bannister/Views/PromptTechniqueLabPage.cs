@@ -20,6 +20,8 @@ public class PromptTechniqueLabPage : Bannister.Views.ModeThemedPage
     private List<PromptTechnique> _techniques = new();
     private int _selectedRating = 5;
     private int? _expandedTechniqueId;
+    private DataGridView? _statsGrid;
+    private DataGridView.ViewState? _statsState;
 
     public PromptTechniqueLabPage(
         AuthService auth,
@@ -99,6 +101,7 @@ public class PromptTechniqueLabPage : Bannister.Views.ModeThemedPage
     private async Task RefreshAsync()
     {
         _techniques = await _promptTechniques.GetTechniquesAsync(_auth.CurrentUsername);
+        _statsState = _statsGrid?.CaptureViewState();
         _body.Children.Clear();
 
         switch (_activeTab)
@@ -464,6 +467,8 @@ public class PromptTechniqueLabPage : Bannister.Views.ModeThemedPage
             .WithFontSize(12, 12)
             .WithPageSize(100)
             .Build();
+        if (_statsState.HasValue) dataGrid.RestoreViewState(_statsState.Value);
+        _statsGrid = dataGrid;
 
         var export = CreateActionButton("LLM Export", ThemeKey.SuccessButtonBackground);
         export.Clicked += async (_, _) => await CopyExportPromptAsync();

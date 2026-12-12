@@ -19,6 +19,8 @@ public class PromptComparisonsPage : ModeThemedPage
     private int _renderRequest;
     private int _compareTargetId;
     private int _libraryTargetId;
+    private DataGridView? _comparisonGrid;
+    private DataGridView? _byModelGrid;
 
     public PromptComparisonsPage(AuthService auth, PromptComparisonService service)
     {
@@ -62,13 +64,23 @@ public class PromptComparisonsPage : ModeThemedPage
         try
         {
             if (request != Volatile.Read(ref _renderRequest)) return;
+            var comparisonState = _comparisonGrid?.CaptureViewState();
+            var byModelState = _byModelGrid?.CaptureViewState();
+            double scrollX = _scroll.ScrollX, scrollY = _scroll.ScrollY;
             var nextContent = CreatePageContent();
             await MainThread.InvokeOnMainThreadAsync(async () =>
             {
                 _content = nextContent;
                 await RenderCoreAsync();
                 if (request == Volatile.Read(ref _renderRequest))
+                {
                     _scroll.Content = nextContent;
+                    if (_comparisonGrid != null && comparisonState.HasValue)
+                        _comparisonGrid.RestoreViewState(comparisonState.Value);
+                    if (_byModelGrid != null && byModelState.HasValue)
+                        _byModelGrid.RestoreViewState(byModelState.Value);
+                    await _scroll.ScrollToAsync(scrollX, scrollY, false);
+                }
             });
         }
         finally { _renderGate.Release(); }
@@ -403,7 +415,8 @@ public class PromptComparisonsPage : ModeThemedPage
             var name = criterion.Name;
             builder.WithSortableNumberColumn(name, index => stats[index].CriterionAverages.GetValueOrDefault(name));
         }
-        return builder.Build();
+        _comparisonGrid = builder.Build();
+        return _comparisonGrid;
     }
 
     private async Task<DataGridView> BuildByModelGridAsync(List<PromptComparisonTarget> targets)
@@ -428,7 +441,8 @@ public class PromptComparisonsPage : ModeThemedPage
             var captured = target;
             builder.WithSortableNumberColumn(TargetName(target), index => statsByTarget[captured.Id].GetValueOrDefault(templates[index].Id)?.OverallAverage);
         }
-        return builder.Build();
+        _byModelGrid = builder.Build();
+        return _byModelGrid;
     }
 
     private async Task<bool> ShowGroupEditorAsync(PromptComparisonGroup item)

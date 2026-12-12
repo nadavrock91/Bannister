@@ -61,6 +61,7 @@ public class IdeasPage : Bannister.Views.ModeThemedPage
     private string _sortColumn = "Date";
     private bool _sortDescending = true;
     private DataGridView? _currentDataGrid;
+    private DataGridView.ViewState? _savedGridViewState;
     private bool _isPhoneLayout;
     private CollectionView? _phoneIdeasView;
     private Label? _phoneEmptyLabel;
@@ -836,6 +837,7 @@ public class IdeasPage : Bannister.Views.ModeThemedPage
 
     private void BuildDataGrid(List<IdeaItem> ideas)
     {
+        _savedGridViewState = _currentDataGrid?.CaptureViewState();
         _toolbarContainer.Children.Clear();
         _gridContainer.Children.Clear();
 
@@ -878,6 +880,7 @@ public class IdeasPage : Bannister.Views.ModeThemedPage
             .OnCellTapped(OnGridCellTapped)
             .Build();
 
+        if (_savedGridViewState.HasValue) dataGrid.RestoreViewState(_savedGridViewState.Value);
         _currentDataGrid = dataGrid;
         _toolbarContainer.Children.Add(dataGrid.ToolbarView);
         _gridContainer.Children.Add(dataGrid.GridView);

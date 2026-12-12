@@ -43,6 +43,7 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly Switch _escalationEnabled = new();
     private readonly Grid _escalationToggleRow = new() { IsVisible = false };
     private readonly VerticalStackLayout _gridHost = new() { Spacing = 8 };
+    private DataGridView? _grid;
     private readonly VerticalStackLayout _noCapsContent = new() { Spacing = 4, IsVisible = false };
     private readonly Label _summary;
     private readonly Label _readOnlyNotice;
@@ -389,7 +390,6 @@ public sealed class LevelCapsPage : ModeThemedPage
         _gamesWithCaps = gamesWithCaps;
 
         _selectedRow = null;
-        _gridHost.Children.Clear();
         _summary.Text = _visibleRows.Count == 0 && !string.IsNullOrWhiteSpace(gameId)
             ? "No level caps in this game yet"
             : _visibleRows.Count == 1 ? "1 cap" : $"{_visibleRows.Count} caps";
@@ -409,6 +409,14 @@ public sealed class LevelCapsPage : ModeThemedPage
             StatusText(row),
             row.IsEscalation ? "Escalation" : "Legacy"
         }).ToList();
+
+        if (_grid != null)
+        {
+            _grid.SetData(headers, rows);
+            BuildNoCapsList(relevantGames);
+            UpdateActionState();
+            return;
+        }
 
         var grid = DataGridView.Create(headers, rows)
             .WithSorting()
@@ -432,6 +440,7 @@ public sealed class LevelCapsPage : ModeThemedPage
                 UpdateActionState();
             })
             .Build();
+        _grid = grid;
         void SizeGrid() => grid.WidthRequest = Math.Max(720, Width - 40);
         SizeGrid();
         EventHandler sizeHandler = (_, _) => SizeGrid();
