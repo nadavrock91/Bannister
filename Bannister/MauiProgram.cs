@@ -270,6 +270,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<OpeningClipPromptGenerationService>();
         builder.Services.AddSingleton<AgentBatchService>();
         builder.Services.AddSingleton<LocalAgentBatchStore>();
+        builder.Services.AddSingleton<StoryStripStore>();
         builder.Services.AddSingleton<AgentBatchStoreSelector>();
 #if ANDROID
         builder.Services.AddSingleton<IAgentBatchFilePlatform, Bannister.Platforms.Android.AndroidAgentBatchFilePlatform>();

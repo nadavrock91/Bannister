@@ -6,12 +6,18 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
 {
     private readonly AuthService _auth;
     private readonly PromptTechniqueService _promptTechniqueService;
+    private readonly StoryStripStore _storyStrips;
+    private readonly IAgentBatchFilePlatform _files;
     public VideoProductionHubPage(
         AuthService auth,
-        PromptTechniqueService promptTechniqueService)
+        PromptTechniqueService promptTechniqueService,
+        StoryStripStore storyStrips,
+        IAgentBatchFilePlatform files)
     {
         _auth = auth;
         _promptTechniqueService = promptTechniqueService;
+        _storyStrips = storyStrips;
+        _files = files;
         Title = "Video Production";
 
         BuildUI();
@@ -33,6 +39,11 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
             Margin = new Thickness(0, 0, 0, 4)
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
 
+        stack.Children.Add(BuildHubCard(
+            "Story strips",
+            "Import concept grids, review frames, build alternative strips and export video references.",
+            ThemeKey.HighlightPinkText,
+            async () => await Navigation.PushAsync(new StoryStripsPage(_storyStrips, _files, _auth))));
         stack.Children.Add(BuildHubCard(
             "Slideshow",
             "Turn a folder of images into an MP4 video with configurable slide duration and playback order.",

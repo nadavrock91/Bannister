@@ -3034,9 +3034,9 @@ public class HomePage : Bannister.Views.ModeThemedPage
 
     private async void OnVideoProductionClicked(object? sender, EventArgs e)
     {
-        await Navigation.PushAsync(new VideoProductionHubPage(
-            _auth,
-            _promptTechniqueService));
+        var page = Application.Current?.Handler?.MauiContext?.Services.GetService<VideoProductionHubPage>()
+            ?? throw new InvalidOperationException("Video Production is unavailable.");
+        await Navigation.PushAsync(page);
     }
 
     private async void OnDevWorkflowClicked(object? sender, EventArgs e)
