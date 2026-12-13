@@ -1,0 +1,52 @@
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public sealed partial class StoryBuilderProjectPage
+{
+    private async Task ShowFrameAsync(StoryFrame selected)
+    {
+        // The viewer uses exactly the page of thumbnails that was visible when opened.
+        var page = _pageFrames.ToList();
+        if (page.Count == 0) return;
+        int index = Math.Max(0, page.FindIndex(frame => frame.Id == selected.Id));
+        var info = MediaDialogs.Label("", ThemeKey.CardText2, 13);
+        ImageViewerNavigation navigation = null!;
+        navigation = new ImageViewerNavigation(
+            () => { index = Math.Max(0, index - 1); Display(); return Task.CompletedTask; },
+            () => { index = Math.Min(page.Count - 1, index + 1); Display(); return Task.CompletedTask; },
+            () => { index = Math.Min(page.Count - 1, index + 1); Display(); return Task.CompletedTask; },
+            () => { index = Math.Max(0, index - 1); Display(); return Task.CompletedTask; });
+        var body = new VerticalStackLayout { Spacing = 8, Children = { navigation.Image, info } };
+#if WINDOWS
+        body.Children.Add(navigation.KeyboardInput);
+#endif
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+        footer.Children.Add(close);
+        footer.Children.Add(navigation.PreviousButton);
+        footer.Children.Add(navigation.NextButton);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        void Display()
+        {
+            var frame = page[index];
+            navigation.Image.Source = ImageSource.FromFile(_store.ImagePath(_project, frame.ImageFile));
+            var round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId);
+            info.Text = $"{index + 1} of {page.Count} · {round?.Name ?? "Frame"} · row {frame.Row + 1}, column {frame.Column + 1}";
+            navigation.SetBounds(index, page.Count);
+        }
+        close.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult();
+        };
+        Display();
+        popup = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Frame", ThemeKey.CardText1, 18), 10000, 10000);
+#if WINDOWS
+        navigation.KeyboardInput.Focus();
+#endif
+        await done.Task;
+    }
+}

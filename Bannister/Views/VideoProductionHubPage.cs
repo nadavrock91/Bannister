@@ -12,8 +12,6 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
     private readonly IPanelSaver _panelSaver;
     private readonly HookPrefixService _prefixes;
     private readonly DatabaseService _database;
-    private readonly TemplatePromptStore _promptTemplates;
-    private readonly DoNotService _doNots;
     private readonly QuickAccessActionService _quickAccessActions;
     public VideoProductionHubPage(
         AuthService auth,
@@ -22,7 +20,6 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
         GridCutPresetStore gridCutPresets,
         IAgentBatchFilePlatform files, IPanelSaver panelSaver,
         HookPrefixService prefixes, DatabaseService database,
-        TemplatePromptStore promptTemplates, DoNotService doNots,
         QuickAccessActionService quickAccessActions)
     {
         _auth = auth;
@@ -33,8 +30,6 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
         _panelSaver = panelSaver;
         _prefixes = prefixes;
         _database = database;
-        _promptTemplates = promptTemplates;
-        _doNots = doNots;
         _quickAccessActions = quickAccessActions;
         Title = "Video Production";
 
@@ -58,11 +53,11 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
 
         stack.Children.Add(BuildHubCard(
-            "Story strips",
-            "Import concept grids, review frames, build alternative strips and export video references.",
+            "Story Builder",
+            "Import grids, place frames in a strip, and export a numbered story image.",
             ThemeKey.HighlightPinkText,
-            async () => await Navigation.PushAsync(new StoryStripsPage(_storyStrips, _gridCutPresets,
-                _files, _auth, _panelSaver, _prefixes, _database, _promptTemplates, _doNots,
+            async () => await Navigation.PushAsync(new StoryBuilderProjectsPage(_storyStrips, _gridCutPresets,
+                _files, _auth, _panelSaver, _prefixes, _database,
                 _quickAccessActions))));
         stack.Children.Add(BuildHubCard(
             "Slideshow",

@@ -2,7 +2,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public sealed partial class StoryStripWorkspacePage
+public sealed partial class StoryBuilderProjectPage
 {
     private async Task ImportAsync()
     {
@@ -15,7 +15,7 @@ public sealed partial class StoryStripWorkspacePage
             AspectRatio = p.AspectRatio, MigrationKey = $"story:{_project.Id}:{p.Id}"
         }).ToList();
         var selectedProjectPreset = _project.Presets.FirstOrDefault(p => p.Id == _project.LastPresetId)
-            ?? _project.Presets[0];
+            ?? _project.Presets.FirstOrDefault() ?? new StoryGridPreset();
         var last = _project.LastGridConfiguration ?? selectedProjectPreset;
         var initial = new GridCutPreset
         {
@@ -27,7 +27,7 @@ public sealed partial class StoryStripWorkspacePage
         var alsoSave = new Switch { IsToggled = _project.AlsoSaveCroppedPanels };
         var prefix = new GridCropPrefixExtension(_project.Username, _prefixes, _database.IsReadOnly);
         var prefixSection = new VerticalStackLayout { Spacing = 4, IsVisible = alsoSave.IsToggled };
-        prefixSection.Children.Add(StoryStripDialogs.Label("Prefix tracking", ThemeKey.CardText2, 12));
+        prefixSection.Children.Add(MediaDialogs.Label("Prefix tracking", ThemeKey.CardText2, 12));
         prefixSection.Children.Add(prefix.View);
         alsoSave.Toggled += async (_, _) =>
         {
@@ -37,10 +37,10 @@ public sealed partial class StoryStripWorkspacePage
             if (alsoSave.IsToggled)
             {
                 try { await prefix.InitializeAsync(); }
-                catch (Exception ex) { await StoryStripDialogs.NoticeAsync(this, "Prefix tracking", ex.Message); }
+                catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Prefix tracking", ex.Message); }
             }
         };
-        var generatedWith = StoryStripDialogs.StyleEntry(new Entry
+        var generatedWith = MediaDialogs.StyleEntry(new Entry
         {
             Placeholder = "e.g. batch alternative strips"
         });
@@ -51,10 +51,10 @@ public sealed partial class StoryStripWorkspacePage
             Children =
             {
                 rowMode,
-                StoryStripDialogs.Label("Each row is a ready-made story strip", ThemeKey.CardText1)
+                MediaDialogs.Label("Each row is a ready-made story strip", ThemeKey.CardText1)
             }
         });
-        extra.Children.Add(StoryStripDialogs.Label(
+        extra.Children.Add(MediaDialogs.Label(
             "Generated with (model/tool and method)", ThemeKey.CardText2, 12));
         extra.Children.Add(generatedWith);
         extra.Children.Add(new HorizontalStackLayout
@@ -63,7 +63,7 @@ public sealed partial class StoryStripWorkspacePage
             Children =
             {
                 alsoSave,
-                StoryStripDialogs.Label("Also save to cropped panels folder", ThemeKey.CardText1)
+                MediaDialogs.Label("Also save to cropped panels folder", ThemeKey.CardText1)
             }
         });
         extra.Children.Add(prefixSection);
@@ -125,7 +125,7 @@ public sealed partial class StoryStripWorkspacePage
                     RowsAreStrips = rowMode.IsToggled,
                     AspectRatio = selected.AspectRatio
                 };
-                var pool = await EnsurePoolAsync(ActiveStrip.Id, NextEmptyPosition(ActiveStrip), true);
+                var pool = await GetImportRoundAsync();
                 await _store.ImportCutAsync(_project, pool, output, configuration,
                     (generatedWith.Text ?? "").ReplaceLineEndings("\n"));
                 _project.LastGridConfiguration = configuration;
@@ -144,20 +144,18 @@ public sealed partial class StoryStripWorkspacePage
                 if (alsoSave.IsToggled && panelSave is { } saved)
                 {
                     if (saved.Failures.Count > 0)
-                        await page.DisplayAlert("Some cropped panels were not saved",
-                            "The Story strips import completed. These files were not saved to cropped panels:\n" +
-                            string.Join("\n", saved.Failures.Select(f => $"{f.FileName}: {f.Error}")),
-                            "OK");
+                        await MediaDialogs.NoticeAsync(page, "Some cropped panels were not saved",
+                            "The Story Builder import completed. These files were not saved to cropped panels:\n" +
+                            string.Join("\n", saved.Failures.Select(f => $"{f.FileName}: {f.Error}")));
                     try { await prefix.RecordCropAsync(page, saved.Saved); }
                     catch (Exception ex)
                     {
-                        await page.DisplayAlert("Prefix tracking",
-                            "The Story strips import completed, but prefix tracking failed: " + ex.Message,
-                            "OK");
+                        await MediaDialogs.NoticeAsync(page, "Prefix tracking",
+                            "The Story Builder import completed, but prefix tracking failed: " + ex.Message);
                     }
                 }
             }
         };
-        await Navigation.PushAsync(new GridCuttingPage(options, _gridCutPresets));
+        await Navigation.PushAsync(new GridCuttingPage(options, _presets));
     }
 }

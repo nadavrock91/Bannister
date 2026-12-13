@@ -2,7 +2,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public sealed partial class StoryStripWorkspacePage
+public sealed partial class StoryBuilderProjectPage
 {
     private async Task ShowStripViewerAsync(int initialSlot)
     {
@@ -11,17 +11,18 @@ public sealed partial class StoryStripWorkspacePage
         int index = Math.Clamp(initialSlot, 0, strip.Slots.Count - 1);
         var done = new TaskCompletionSource();
         ViewportPopupHandle? popup = null;
-        var title = StoryStripDialogs.Label("", ThemeKey.CardText1, 18);
-        var source = StoryStripDialogs.Label("", ThemeKey.CardText2, 13);
-        var blank = StoryStripDialogs.Label("Blank slot", ThemeKey.CardText2, 20);
+        var title = MediaDialogs.Label("", ThemeKey.CardText1, 18);
+        var source = MediaDialogs.Label("", ThemeKey.CardText2, 13);
+        var blank = MediaDialogs.Label("Blank slot", ThemeKey.CardText2, 20);
         blank.HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 520 : 680;
         blank.HorizontalTextAlignment = TextAlignment.Center;
         blank.VerticalTextAlignment = TextAlignment.Center;
 
-        var moveEarlier = StoryStripDialogs.Button("Move earlier");
-        var moveLater = StoryStripDialogs.Button("Move later");
-        var remove = StoryStripDialogs.Button("Remove from strip", ThemeKey.ErrorButtonBackground);
-        var changeStart = StoryStripDialogs.Button("Change start frame");
+        var moveEarlier = MediaDialogs.Button("Move earlier");
+        var moveLater = MediaDialogs.Button("Move later");
+        var remove = MediaDialogs.Button("Remove from strip", ThemeKey.ErrorButtonBackground);
+        var changeStart = MediaDialogs.Button("Change start frame");
+        var viewFullSize = MediaDialogs.Button("View full size");
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
             () => NavigateAsync(-1), () => NavigateAsync(1),
@@ -32,10 +33,10 @@ public sealed partial class StoryStripWorkspacePage
 #if WINDOWS
         body.Children.Add(navigation.KeyboardInput);
 #endif
-        var close = StoryStripDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+        var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Children = { close, navigation.PreviousButton, navigation.NextButton,
-                moveEarlier, moveLater, remove, changeStart } };
+                moveEarlier, moveLater, remove, changeStart, viewFullSize } };
 
         void Display()
         {
@@ -65,6 +66,7 @@ public sealed partial class StoryStripWorkspacePage
             moveEarlier.IsEnabled = index > 0;
             moveLater.IsEnabled = index < strip.Slots.Count - 1;
             changeStart.IsVisible = index == 0;
+            viewFullSize.IsVisible = index == 0 && hasImage;
             RefreshStrip();
 #if WINDOWS
             navigation.KeyboardInput.Focus();
@@ -81,7 +83,7 @@ public sealed partial class StoryStripWorkspacePage
 
         async Task CloseAsync()
         {
-            popup?.Close();
+            if (popup != null) await popup.CloseAsync();
             _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : Math.Clamp(index, 0, strip.Slots.Count - 1);
             try
             {
@@ -95,7 +97,7 @@ public sealed partial class StoryStripWorkspacePage
         {
             int target = index + direction;
             if (target < 0 || target >= strip.Slots.Count) return;
-            if ((index == 0 || target == 0) && !await StoryStripDialogs.ConfirmAsync(this,
+            if ((index == 0 || target == 0) && !await MediaDialogs.ConfirmAsync(this,
                 "Move start frame", "This changes which frame starts the strip. Continue?", "Move")) return;
             (strip.Slots[index], strip.Slots[target]) = (strip.Slots[target], strip.Slots[index]);
             index = target;
@@ -109,7 +111,7 @@ public sealed partial class StoryStripWorkspacePage
             string message = index == 0
                 ? "Remove the start frame? The next slot becomes the start. The frame remains in its pool."
                 : $"Remove slot {index + 1} from this strip? The frame remains in its pool.";
-            if (!await StoryStripDialogs.ConfirmAsync(this,
+            if (!await MediaDialogs.ConfirmAsync(this,
                 index == 0 ? "Remove start frame" : "Remove slot", message, "Remove")) return;
             strip.Slots.RemoveAt(index);
             if (strip.Slots.Count > 0) index = Math.Min(index, strip.Slots.Count - 1);
@@ -119,6 +121,15 @@ public sealed partial class StoryStripWorkspacePage
             else Display();
         }
 
+        viewFullSize.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            var start = FrameAt(strip.Slots[0]);
+            if (start == null) return;
+            string relative = start.FullResolutionFile.Length > 0 ? start.FullResolutionFile : start.ImageFile;
+            string path = _store.ImagePath(_project, relative);
+            if (File.Exists(path))
+                await Launcher.OpenAsync(new OpenFileRequest("Start frame", new ReadOnlyFile(path)));
+        });
         close.Clicked += async (_, _) => await RunAsync(CloseAsync);
         moveEarlier.Clicked += async (_, _) => await RunAsync(() => SwapAsync(-1));
         moveLater.Clicked += async (_, _) => await RunAsync(() => SwapAsync(1));
@@ -141,9 +152,9 @@ public sealed partial class StoryStripWorkspacePage
 
     private async Task ScrollToViewedSlotAsync()
     {
-        if (_stripScroll == null || _project.SelectedSlot < 0) return;
+        if (_slotScroll == null || _project.SelectedSlot < 0) return;
         await Task.Yield();
         double center = _project.SelectedSlot * 114 + 54;
-        await _stripScroll.ScrollToAsync(Math.Max(0, center - _stripScroll.Width / 2), 0, true);
+        await _slotScroll.ScrollToAsync(Math.Max(0, center - _slotScroll.Width / 2), 0, true);
     }
 }

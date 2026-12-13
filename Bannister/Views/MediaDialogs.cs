@@ -2,7 +2,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-internal static class StoryStripDialogs
+internal static class MediaDialogs
 {
     public static Label Label(string text, ThemeKey key = ThemeKey.CardText1, double size = 14) =>
         (new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap })
@@ -28,6 +28,34 @@ internal static class StoryStripDialogs
         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
         .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
         .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
+
+    public static async Task<string?> ChooseAsync(ModeThemedPage page, string title,
+        string message, params string[] choices)
+    {
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add(Label(message));
+        ViewportPopupHandle? popup = null;
+        foreach (string choice in choices)
+        {
+            var option = Button(choice);
+            option.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(choice);
+            };
+            body.Children.Add(option);
+        }
+        var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        popup = ViewportPopup.Show(page, body, cancel,
+            Label(title, ThemeKey.CardText1, 18), 620, 540);
+        return await done.Task;
+    }
 
     public static async Task<string?> TextAsync(ModeThemedPage page, string title, string value,
         bool multiline = false)
