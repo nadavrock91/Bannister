@@ -38,7 +38,6 @@ public sealed class StoryStripsPage : ModeThemedPage
                 name.Length == 0 ? "Untitled story" : name);
             await Navigation.PushAsync(new StoryStripWorkspacePage(project, _store, _gridCutPresets,
                 _files, _panelSaver, _prefixes, _database, _promptTemplates, _doNots, _quickAccessActions));
-            await RefreshAsync();
         };
         root.Children.Add(create);
         root.Children.Add(_projects);

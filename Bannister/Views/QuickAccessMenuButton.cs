@@ -37,12 +37,16 @@ internal static class QuickAccessMenuButton
     {
         var actions = await service.GetAllAsync(username);
         var list = new VerticalStackLayout { Spacing = 6 };
-        var done = new TaskCompletionSource<Func<Task>?>();
+        var done = new TaskCompletionSource<Func<Task>?>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
         void Add(string name, Func<Task> run)
         {
             var button = Button(name);
-            button.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(run); };
+            button.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(run);
+            };
             list.Children.Add(button);
         }
         Add("➕ Add new quick access action", () => AddAsync(page, service, username));
@@ -54,7 +58,11 @@ internal static class QuickAccessMenuButton
             Add(current.Title, () => ExecuteAsync(page, service, current));
         }
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
-        cancel.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(null); };
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
         popup = ViewportPopup.Show(page, list, cancel, Label("Quick Access"), 560, 700);
         var selected = await done.Task;
         if (selected != null) await selected();
@@ -62,24 +70,32 @@ internal static class QuickAccessMenuButton
 
     private static async Task<string?> ChooseAsync(ModeThemedPage page, string title, params string[] choices)
     {
-        var done = new TaskCompletionSource<string?>();
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var body = new VerticalStackLayout { Spacing = 6 };
         ViewportPopupHandle? popup = null;
         foreach (var choice in choices)
         {
             var button = Button(choice);
-            button.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(choice); };
+            button.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(choice);
+            };
             body.Children.Add(button);
         }
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
-        cancel.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(null); };
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
         popup = ViewportPopup.Show(page, body, cancel, Label(title), 560, 600);
         return await done.Task;
     }
 
     private static async Task<string?> InputAsync(ModeThemedPage page, string title, string hint, bool multiline)
     {
-        var done = new TaskCompletionSource<string?>();
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var body = new VerticalStackLayout { Spacing = 8 };
         body.Children.Add(Label(hint));
         InputView input;
@@ -95,8 +111,17 @@ internal static class QuickAccessMenuButton
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
         var save = Button("Save", ThemeKey.SuccessButtonBackground);
         ViewportPopupHandle? popup = null;
-        cancel.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(null); };
-        save.Clicked += (_, _) => { popup?.Close(); done.TrySetResult((input.Text ?? "").ReplaceLineEndings("\n").Trim()); };
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        save.Clicked += async (_, _) =>
+        {
+            string value = (input.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(value);
+        };
         footer.Children.Add(cancel); footer.Children.Add(save);
         popup = ViewportPopup.Show(page, body, footer, Label(title), 600, multiline ? 580 : 300);
         return await done.Task;

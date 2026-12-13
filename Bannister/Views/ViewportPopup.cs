@@ -14,6 +14,19 @@ public sealed class ViewportPopupHandle
     }
 
     public void Close() => _host.Children.Remove(_overlay);
+
+    // Use when closing a popup is followed by navigation or another large layout change.
+    // The next operation must not run inside the button click that removes the overlay.
+    public Task CloseAsync()
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.Dispatcher.Dispatch(() =>
+        {
+            Close();
+            _host.Dispatcher.Dispatch(() => done.TrySetResult());
+        });
+        return done.Task;
+    }
 }
 
 public static class ViewportPopup

@@ -32,7 +32,7 @@ internal static class StoryStripDialogs
     public static async Task<string?> TextAsync(ModeThemedPage page, string title, string value,
         bool multiline = false)
     {
-        var done = new TaskCompletionSource<string?>();
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var editor = StyleEditor(new Editor { Text = value, AutoSize = EditorAutoSizeOption.TextChanges,
             MinimumHeightRequest = multiline ? 120 : 46 });
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
@@ -40,8 +40,17 @@ internal static class StoryStripDialogs
         var save = Button("Save", ThemeKey.SuccessButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(save);
         ViewportPopupHandle? popup = null;
-        cancel.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(null); };
-        save.Clicked += (_, _) => { popup?.Close(); done.TrySetResult((editor.Text ?? "").ReplaceLineEndings("\n").Trim()); };
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        save.Clicked += async (_, _) =>
+        {
+            string text = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(text);
+        };
         popup = ViewportPopup.Show(page, editor, footer, Label(title, ThemeKey.CardText1, 18), 650, 400);
         return await done.Task;
     }
@@ -49,14 +58,14 @@ internal static class StoryStripDialogs
     public static async Task<bool> ConfirmAsync(ModeThemedPage page, string title, string message,
         string action = "Continue")
     {
-        var done = new TaskCompletionSource<bool>();
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
         var proceed = Button(action, ThemeKey.WarningButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(proceed);
         ViewportPopupHandle? popup = null;
-        cancel.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(false); };
-        proceed.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(true); };
+        cancel.Clicked += async (_, _) => { if (popup != null) await popup.CloseAsync(); done.TrySetResult(false); };
+        proceed.Clicked += async (_, _) => { if (popup != null) await popup.CloseAsync(); done.TrySetResult(true); };
         popup = ViewportPopup.Show(page, Label(message), footer,
             Label(title, ThemeKey.CardText1, 18), 600, 400);
         return await done.Task;
@@ -64,10 +73,10 @@ internal static class StoryStripDialogs
 
     public static async Task NoticeAsync(ModeThemedPage page, string title, string message)
     {
-        var done = new TaskCompletionSource();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var close = Button("OK", ThemeKey.InfoButtonBackground);
         ViewportPopupHandle? popup = null;
-        close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
+        close.Clicked += async (_, _) => { if (popup != null) await popup.CloseAsync(); done.TrySetResult(); };
         popup = ViewportPopup.Show(page, Label(message), close,
             Label(title, ThemeKey.CardText1, 18), 600, 400);
         await done.Task;
