@@ -9,6 +9,7 @@ public class TargetedHooksPage : Bannister.Views.ModeThemedPage
     private readonly CropPresetService _cropPresets;
     private readonly IPanelSaver _panelSaver;
     private readonly HookPrefixService _hookPrefixes;
+    private readonly IAgentBatchFilePlatform _files;
     private readonly AppSettingsService _appSettings;
     private Label _outputLabel = null!;
     private Button _copyOutputButton = null!;
@@ -30,12 +31,14 @@ public class TargetedHooksPage : Bannister.Views.ModeThemedPage
         CropPresetService cropPresets,
         IPanelSaver panelSaver,
         HookPrefixService hookPrefixes,
-        AppSettingsService appSettings)
+        AppSettingsService appSettings,
+        IAgentBatchFilePlatform files)
     {
         _auth = auth;
         _cropPresets = cropPresets;
         _panelSaver = panelSaver;
         _hookPrefixes = hookPrefixes;
+        _files = files;
         _appSettings = appSettings;
         Title = "Targeted Hooks";
 
@@ -67,7 +70,7 @@ public class TargetedHooksPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonText).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         cropperBtn.Clicked += async (_, _) =>
             await Navigation.PushAsync(
-                new GridCropperPage(_auth, _cropPresets, _panelSaver, _hookPrefixes));
+                new GridCropperPage(_auth, _cropPresets, _panelSaver, _hookPrefixes, _files));
         stack.Children.Add(cropperBtn);
 
         Content = new ScrollView { Content = stack };

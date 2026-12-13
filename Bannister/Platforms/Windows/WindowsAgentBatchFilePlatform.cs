@@ -30,6 +30,17 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
         return files?.Select(ToInput).ToList() ?? [];
     }
 
+    public async Task<IReadOnlyList<GridCuttingSource>> PickDeletableImagesAsync() =>
+        (await PickImagesAsync()).Select(file => new GridCuttingSource(
+            file.FileName, file.OpenReadAsync, file.OriginalPath)).ToList();
+
+    public Task<IReadOnlyList<GridSourceDeleteResult>> DeletePickedImagesAsync(
+        IReadOnlyList<GridCuttingSource> sources) =>
+        Task.FromResult<IReadOnlyList<GridSourceDeleteResult>>(
+            sources.Select(source => new GridSourceDeleteResult(source,
+                GridSourceDeleteStatus.NotPossible,
+                "Windows sources are deleted immediately by the cutter after saving.")).ToList());
+
     public async Task<IReadOnlyList<AgentBatchInputFile>> PickImageFolderAsync()
     {
         var result = await FolderPicker.Default.PickAsync(CancellationToken.None);

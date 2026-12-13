@@ -116,6 +116,8 @@ public class ImageProductionHubPage : Bannister.Views.ModeThemedPage
         var appSettings = services.GetService<AppSettingsService>()
             ?? throw new InvalidOperationException(
                 "AppSettingsService not available.");
+        var files = services.GetService<IAgentBatchFilePlatform>()
+            ?? throw new InvalidOperationException("Image picker service not available.");
         await Navigation.PushAsync(
             new HooksHubPage(
                 _auth,
@@ -125,6 +127,7 @@ public class ImageProductionHubPage : Bannister.Views.ModeThemedPage
                 panelSaver,
                 doNotService,
                 hookPrefixes,
-                appSettings));
+                appSettings,
+                files));
     }
 }

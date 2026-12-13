@@ -26,6 +26,9 @@ public sealed class GridCuttingOptions
     public GridCutPreset? InitialPreset { get; init; }
     public Func<Task<IReadOnlyList<GridCuttingSource>>> PickSourcesAsync { get; init; } =
         () => Task.FromResult<IReadOnlyList<GridCuttingSource>>([]);
+    public Func<Task<IReadOnlyList<GridCuttingSource>>>? PickDeletableSourcesAsync { get; init; }
+    public Func<IReadOnlyList<GridCuttingSource>, Task<IReadOnlyList<GridSourceDeleteResult>>>?
+        DeleteSourcesAsync { get; init; }
     public Func<Task>? InitializeAsync { get; init; }
     public Func<Task<string?>>? BeforeCropAsync { get; init; }
     public Action<GridCutPreset>? OnPresetSelected { get; init; }
@@ -63,6 +66,8 @@ public class GridCuttingPage : ModeThemedPage
     private int _panelsSaved;
     private int _sourcesDeleted;
     private readonly List<string> _failures = [];
+    private readonly List<GridCuttingSource> _pendingSourceDeletes = [];
+    private readonly List<GridSourceDeleteResult> _sourceDeleteResults = [];
     private Entry _widthEntry = null!;
     private Entry _heightEntry = null!;
     private Entry _stepEntry = null!;
@@ -331,10 +336,16 @@ public class GridCuttingPage : ModeThemedPage
         _imageInfoLabel = (new Label { Text = "No image selected.", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         v.Children.Add(_imageInfoLabel);
         _deleteSourceSwitch = new Switch { IsToggled = _deleteSources };
-        _deleteSourceSwitch.Toggled += (_, _) =>
+        _deleteSourceSwitch.Toggled += async (_, _) =>
         {
             _deleteSources = _deleteSourceSwitch.IsToggled;
             Preferences.Default.Set("grid_cut_delete_sources", _deleteSources);
+            if (_deleteSources && _options.PickDeletableSourcesAsync != null &&
+                _source != null && _source.ContentUri == null && _gridsCropped == 0)
+            {
+                _imageInfoLabel.Text = "Choose the grids again so Android can request deletion after cropping.";
+                await PickImageAsync();
+            }
         };
         v.Children.Add(new HorizontalStackLayout { Spacing = 8, Children =
         {
@@ -899,13 +910,24 @@ public class GridCuttingPage : ModeThemedPage
     private async Task PickImageAsync()
     {
         if (_busy || _viewerOpening) return;
+        if (_pendingSourceDeletes.Count > 0)
+        {
+            await DisplayAlert("Finish this queue",
+                "Finish or cancel the current queue before loading new grids, so saved sources can be deleted together.",
+                "OK");
+            return;
+        }
         _busy = true;
         try
         {
-            var sources = await _options.PickSourcesAsync();
+            var sources = _deleteSources && _options.PickDeletableSourcesAsync != null
+                ? await _options.PickDeletableSourcesAsync()
+                : await _options.PickSourcesAsync();
             if (sources.Count == 0) return;
             _gridsCropped = _panelsSaved = _sourcesDeleted = 0;
             _failures.Clear();
+            _pendingSourceDeletes.Clear();
+            _sourceDeleteResults.Clear();
             _sources = sources;
             await LoadSourceAsync(0);
         }
@@ -1263,9 +1285,18 @@ public class GridCuttingPage : ModeThemedPage
             _gridsCropped++;
             _panelsSaved += panels.Count;
             if (_deleteSources && (_options.AllOutputsSaved?.Invoke(output) ?? true))
-                TryDeleteSource(_source);
+            {
+                if (_options.DeleteSourcesAsync != null)
+                {
+                    if (_source.ContentUri != null) _pendingSourceDeletes.Add(_source);
+                    else _sourceDeleteResults.Add(new GridSourceDeleteResult(_source,
+                        GridSourceDeleteStatus.NotPossible, "the selected image has no deletable content URI"));
+                }
+                else TryDeleteSource(_source);
+            }
             else if (_deleteSources)
-                _failures.Add($"Couldn't delete {_source.Name}: some panels were not saved.");
+                _sourceDeleteResults.Add(new GridSourceDeleteResult(_source,
+                    GridSourceDeleteStatus.NotPossible, "some panels were not saved"));
             if (_sourceIndex + 1 < _sources.Count)
             {
                 await LoadSourceAsync(_sourceIndex + 1);
@@ -1277,6 +1308,9 @@ public class GridCuttingPage : ModeThemedPage
         catch (Exception ex)
         {
             _failures.Add($"{_source?.Name ?? "Grid"}: {ex.Message}");
+            if (_deleteSources && _source != null)
+                _sourceDeleteResults.Add(new GridSourceDeleteResult(_source,
+                    GridSourceDeleteStatus.NotPossible, "crop or save failed"));
             _statusLabel.Text = $"Error: {ex.Message}";
             _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
             _statusLabel.IsVisible = true;
@@ -1304,8 +1338,13 @@ public class GridCuttingPage : ModeThemedPage
                 throw new IOException("the picker did not provide a deletable file path");
             File.Delete(source.OriginalPath);
             _sourcesDeleted++;
+            _sourceDeleteResults.Add(new GridSourceDeleteResult(source, GridSourceDeleteStatus.Deleted));
         }
-        catch (Exception ex) { _failures.Add($"Couldn't delete {source.Name}: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            _sourceDeleteResults.Add(new GridSourceDeleteResult(source,
+                GridSourceDeleteStatus.NotPossible, ex.Message));
+        }
     }
 
     private async Task SkipGridAsync()
@@ -1315,6 +1354,9 @@ public class GridCuttingPage : ModeThemedPage
         ++_previewVersion;
         try
         {
+            if (_deleteSources)
+                _sourceDeleteResults.Add(new GridSourceDeleteResult(_source,
+                    GridSourceDeleteStatus.NotPossible, "skipped"));
             if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
             else await FinishQueueAsync(false);
         }
@@ -1330,9 +1372,35 @@ public class GridCuttingPage : ModeThemedPage
     {
         if (_busy && cancelled) return;
         if (cancelled) _busy = true;
+        if (cancelled && _deleteSources)
+            for (int index = _sourceIndex; index < _sources.Count; index++)
+                _sourceDeleteResults.Add(new GridSourceDeleteResult(_sources[index],
+                    GridSourceDeleteStatus.NotPossible, "queue cancelled before cropping"));
+        if (_pendingSourceDeletes.Count > 0 && _options.DeleteSourcesAsync != null)
+        {
+            var pending = _pendingSourceDeletes
+                .DistinctBy(source => source.ContentUri, StringComparer.Ordinal).ToList();
+            try
+            {
+                var outcomes = await _options.DeleteSourcesAsync(pending);
+                _sourceDeleteResults.AddRange(outcomes);
+                _sourcesDeleted += outcomes.Count(item => item.Status == GridSourceDeleteStatus.Deleted);
+            }
+            catch (Exception ex)
+            {
+                foreach (var source in pending)
+                    _sourceDeleteResults.Add(new GridSourceDeleteResult(source,
+                        GridSourceDeleteStatus.NotPossible, ex.Message));
+            }
+            _pendingSourceDeletes.Clear();
+        }
         string summary = $"{_gridsCropped} grids cropped · {_panelsSaved} panels saved · " +
             $"{_sourcesDeleted} sources deleted · {_failures.Count} failures";
         if (_failures.Count > 0) summary += "\n" + string.Join("\n", _failures);
+        if (_deleteSources || _sourceDeleteResults.Count > 0)
+            summary += "\n" + string.Join("\n", _sourceDeleteResults.Select(result =>
+                $"{result.Source.Name}: {result.Status.ToString().ToLowerInvariant()}" +
+                (result.Detail.Length == 0 ? "" : $" — {result.Detail}")));
         _statusLabel.Text = summary;
         _statusLabel.IsVisible = true;
         await DisplayAlert(cancelled ? "Queue cancelled" : "Queue complete", summary, "OK");

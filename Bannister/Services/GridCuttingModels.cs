@@ -3,7 +3,12 @@ using SkiaSharp;
 namespace Bannister.Services;
 
 public sealed record GridCuttingSource(string Name, Func<Task<Stream>> OpenReadAsync,
-    string? OriginalPath = null);
+    string? OriginalPath = null, string? ContentUri = null);
+
+public enum GridSourceDeleteStatus { Deleted, Declined, NotPossible }
+
+public sealed record GridSourceDeleteResult(GridCuttingSource Source,
+    GridSourceDeleteStatus Status, string Detail = "");
 
 public sealed record GridCutPanel(int Row, int Column, string FileName, byte[] Bytes, SKRectI Rect);
 

@@ -12,6 +12,7 @@ public class HooksHubPage : Bannister.Views.ModeThemedPage
     private readonly DoNotService _doNotService;
     private readonly HookPrefixService _hookPrefixes;
     private readonly AppSettingsService _appSettings;
+    private readonly IAgentBatchFilePlatform _files;
 
     public HooksHubPage(
         AuthService auth,
@@ -21,7 +22,8 @@ public class HooksHubPage : Bannister.Views.ModeThemedPage
         IPanelSaver panelSaver,
         DoNotService doNotService,
         HookPrefixService hookPrefixes,
-        AppSettingsService appSettings)
+        AppSettingsService appSettings,
+        IAgentBatchFilePlatform files)
     {
         _auth = auth;
         _hookWordService = hookWordService;
@@ -31,6 +33,7 @@ public class HooksHubPage : Bannister.Views.ModeThemedPage
         _doNotService = doNotService;
         _hookPrefixes = hookPrefixes;
         _appSettings = appSettings;
+        _files = files;
 
         Title = "Hooks Creation";
 
@@ -133,7 +136,8 @@ public class HooksHubPage : Bannister.Views.ModeThemedPage
                 _cropPresets,
                 _panelSaver,
                 _hookPrefixes,
-                _appSettings));
+                _appSettings,
+                _files));
     }
 
     private async void OnOpeningClipPromptsTapped(
