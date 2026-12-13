@@ -86,9 +86,19 @@ public class SyncSettingsPage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
-        await LoadSettingsAsync();
-        await RefreshSyncCounterLabelAsync();
-        RefreshRevertButtonState();
+        try
+        {
+            await LoadSettingsAsync();
+            await RefreshSyncCounterLabelAsync();
+            RefreshRevertButtonState();
+        }
+        catch (Exception ex)
+        {
+            _lblStatus.Text = _db.IsReadOnly && DatabaseService.IsMissingSnapshotSchema(ex)
+                ? "This device needs a fresh sync for some newer features. Download a new snapshot below."
+                : ex.Message;
+            _db.MarkNeedsFreshSync();
+        }
     }
 
     private void BuildUI()

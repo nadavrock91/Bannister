@@ -22,9 +22,12 @@ namespace Bannister.Services
         public async Task<List<Game>> GetGamesAsync(string username)
         {
             var conn = await _db.GetConnectionAsync();
-            var games = await conn.Table<Game>()
-                .Where(x => x.Username == username && x.IsActive)
-                .ToListAsync();
+            var games = _db.IsReadOnly
+                ? await _db.ReadExistingColumnsAsync<Game>(
+                    "WHERE [Username] = ? AND [IsActive] = 1", username)
+                : await conn.Table<Game>()
+                    .Where(x => x.Username == username && x.IsActive)
+                    .ToListAsync();
             
             // Sort alphabetically (case-insensitive) in memory
             return games.OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
@@ -33,15 +36,22 @@ namespace Bannister.Services
         public async Task<List<Game>> GetInactiveGamesAsync(string username)
         {
             var conn = await _db.GetConnectionAsync();
-            var games = await conn.Table<Game>()
-                .Where(x => x.Username == username && !x.IsActive)
-                .ToListAsync();
+            var games = _db.IsReadOnly
+                ? await _db.ReadExistingColumnsAsync<Game>(
+                    "WHERE [Username] = ? AND [IsActive] = 0", username)
+                : await conn.Table<Game>()
+                    .Where(x => x.Username == username && !x.IsActive)
+                    .ToListAsync();
             
             return games.OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         public async Task<Game?> GetGameAsync(string username, string gameId)
         {
+            if (_db.IsReadOnly)
+                return (await _db.ReadExistingColumnsAsync<Game>(
+                    "WHERE [Username] = ? AND [GameId] = ? LIMIT 1", username, gameId))
+                    .FirstOrDefault();
             var conn = await _db.GetConnectionAsync();
             return await conn.Table<Game>()
                 .Where(x => x.Username == username && x.GameId == gameId)

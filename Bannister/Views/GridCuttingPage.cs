@@ -33,6 +33,7 @@ public sealed class GridCuttingOptions
     public Func<GridCuttingResult, Task<string>> OutputAsync { get; init; } =
         _ => Task.FromResult("");
     public Func<GridCuttingPage, GridCuttingResult, Task>? AfterCropAsync { get; init; }
+    public Func<GridCuttingResult, bool>? AllOutputsSaved { get; init; }
 }
 
 public class GridCuttingPage : ModeThemedPage
@@ -50,6 +51,24 @@ public class GridCuttingPage : ModeThemedPage
     private byte[]? _cleanImageBytes;
     private int _cellW = 100;
     private int _cellH = 100;
+    private int _step = 5;
+    private bool _hasSavedCellDefault;
+    private bool _deleteSources;
+    private bool _busy;
+    private bool _viewerOpening;
+    private bool _pageVisible;
+    private bool _settingSize;
+    private int _previewVersion;
+    private int _gridsCropped;
+    private int _panelsSaved;
+    private int _sourcesDeleted;
+    private readonly List<string> _failures = [];
+    private Entry _widthEntry = null!;
+    private Entry _heightEntry = null!;
+    private Entry _stepEntry = null!;
+    private Switch _deleteSourceSwitch = null!;
+    private Button _skipButton = null!;
+    private Button _cancelQueueButton = null!;
     private int _margin;
     private int _gutter;
     private int _rows;
@@ -101,6 +120,15 @@ public class GridCuttingPage : ModeThemedPage
         _presetService = presetService;
         _rows = options.InitialRows;
         _cols = options.InitialColumns;
+        _hasSavedCellDefault = Preferences.Default.ContainsKey("grid_cut_default_width") &&
+            Preferences.Default.ContainsKey("grid_cut_default_height");
+        if (_hasSavedCellDefault)
+        {
+            _cellW = Math.Clamp(Preferences.Default.Get("grid_cut_default_width", 100), 10, 10000);
+            _cellH = Math.Clamp(Preferences.Default.Get("grid_cut_default_height", 100), 10, 10000);
+        }
+        _step = Math.Clamp(Preferences.Default.Get("grid_cut_step", 5), 1, 1000);
+        _deleteSources = Preferences.Default.Get("grid_cut_delete_sources", false);
         Title = options.Title;
 
         BuildUI();
@@ -135,6 +163,8 @@ public class GridCuttingPage : ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        _pageVisible = true;
+        _viewerOpening = false;
         try
         {
             if (!_presetsLoaded)
@@ -236,7 +266,7 @@ public class GridCuttingPage : ModeThemedPage
             if (!int.TryParse(s, out int v)) return;
             _cols = v;
             RebuildSelectionGrid();
-            if (_sourceBitmap != null) UpdatePreview();
+            if (_sourceBitmap != null) RequestPreview();
             _descLabel.Text = $"Pick a {_cols}×{_rows} grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.";
         };
         _rowsPicker.SelectedIndexChanged += (_, _) =>
@@ -246,7 +276,7 @@ public class GridCuttingPage : ModeThemedPage
             if (!int.TryParse(s, out int v)) return;
             _rows = v;
             RebuildSelectionGrid();
-            if (_sourceBitmap != null) UpdatePreview();
+            if (_sourceBitmap != null) RequestPreview();
             _descLabel.Text = $"Pick a {_cols}×{_rows} grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.";
         };
 
@@ -281,7 +311,7 @@ public class GridCuttingPage : ModeThemedPage
                     value is < 0 or > 10000) return;
                 update(value);
                 ResetEdges();
-                if (_sourceBitmap != null) UpdatePreview();
+                if (_sourceBitmap != null) RequestPreview();
             };
             group.Children.Add(field);
             row.Children.Add(group);
@@ -295,11 +325,32 @@ public class GridCuttingPage : ModeThemedPage
     private View BuildStep1Content()
     {
         var v = new VerticalStackLayout { Spacing = 8 };
-        _pickButton = (new Button { Text = " Choose Image File", CornerRadius = 8, FontSize = 14, HeightRequest = 44 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _pickButton = (new Button { Text = "Load grids", CornerRadius = 8, FontSize = 14, HeightRequest = 44 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         _pickButton.Clicked += async (_, _) => await PickImageAsync();
         v.Children.Add(_pickButton);
         _imageInfoLabel = (new Label { Text = "No image selected.", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         v.Children.Add(_imageInfoLabel);
+        _deleteSourceSwitch = new Switch { IsToggled = _deleteSources };
+        _deleteSourceSwitch.Toggled += (_, _) =>
+        {
+            _deleteSources = _deleteSourceSwitch.IsToggled;
+            Preferences.Default.Set("grid_cut_delete_sources", _deleteSources);
+        };
+        v.Children.Add(new HorizontalStackLayout { Spacing = 8, Children =
+        {
+            _deleteSourceSwitch,
+            (new Label { Text = "Delete each source image after its panels are saved", VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+        }});
+        _skipButton = (new Button { Text = "Skip grid" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        _skipButton.Clicked += async (_, _) => await SkipGridAsync();
+        _cancelQueueButton = (new Button { Text = "Cancel queue" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        _cancelQueueButton.Clicked += async (_, _) => await FinishQueueAsync(true);
+        v.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { _skipButton, _cancelQueueButton } });
         return v;
     }
 
@@ -333,7 +384,7 @@ public class GridCuttingPage : ModeThemedPage
         {
             _widthSlider.Value = Math.Max(
                 _widthSlider.Minimum,
-                _widthSlider.Value - 5);
+                _widthSlider.Value - ReadStep());
         };
         wRow.Add(widthMinusBtn, 1, 0);
         _widthSlider = new Slider { Minimum = 10, Maximum = 1000, Value = 100, IsEnabled = false };
@@ -353,10 +404,10 @@ public class GridCuttingPage : ModeThemedPage
         {
             _widthSlider.Value = Math.Min(
                 _widthSlider.Maximum,
-                _widthSlider.Value + 5);
+                _widthSlider.Value + ReadStep());
         };
         wRow.Add(widthPlusBtn, 3, 0);
-        _widthValueLabel = (new Label { Text = "100 px", FontSize = 12, VerticalOptions = LayoutOptions.Center, HorizontalTextAlignment = TextAlignment.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
+        _widthValueLabel = (new Label { Text = $"{_cellW} px", FontSize = 12, VerticalOptions = LayoutOptions.Center, HorizontalTextAlignment = TextAlignment.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
         wRow.Add(_widthValueLabel, 4, 0);
         v.Children.Add(wRow);
         var hRow = new Grid
@@ -386,7 +437,7 @@ public class GridCuttingPage : ModeThemedPage
         {
             _heightSlider.Value = Math.Max(
                 _heightSlider.Minimum,
-                _heightSlider.Value - 5);
+                _heightSlider.Value - ReadStep());
         };
         hRow.Add(heightMinusBtn, 1, 0);
         _heightSlider = new Slider { Minimum = 10, Maximum = 1000, Value = 100, IsEnabled = false };
@@ -406,12 +457,60 @@ public class GridCuttingPage : ModeThemedPage
         {
             _heightSlider.Value = Math.Min(
                 _heightSlider.Maximum,
-                _heightSlider.Value + 5);
+                _heightSlider.Value + ReadStep());
         };
         hRow.Add(heightPlusBtn, 3, 0);
-        _heightValueLabel = (new Label { Text = "100 px", FontSize = 12, VerticalOptions = LayoutOptions.Center, HorizontalTextAlignment = TextAlignment.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
+        _heightValueLabel = (new Label { Text = $"{_cellH} px", FontSize = 12, VerticalOptions = LayoutOptions.Center, HorizontalTextAlignment = TextAlignment.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
         hRow.Add(_heightValueLabel, 4, 0);
         v.Children.Add(hRow);
+
+        Entry SizeEntry(string text, Action<int> apply)
+        {
+            var entry = (new Entry { Text = text, Keyboard = Keyboard.Numeric, WidthRequest = 84 })
+                .ThemeColor(Entry.TextColorProperty, ThemeKey.CardText1)
+                .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3)
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+            entry.Completed += (_, _) =>
+            {
+                if (int.TryParse((entry.Text ?? "").ReplaceLineEndings("\n"), out int value) &&
+                    value is >= 1 and <= 10000) apply(value);
+                else entry.Text = text;
+            };
+            return entry;
+        }
+        _widthEntry = SizeEntry(_cellW.ToString(), value => SetCellSize(value, _cellH));
+        _heightEntry = SizeEntry(_cellH.ToString(), value => SetCellSize(_cellW, value));
+        _stepEntry = SizeEntry(_step.ToString(), value =>
+        {
+            _step = value;
+            Preferences.Default.Set("grid_cut_step", value);
+        });
+        var sizeFields = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
+        sizeFields.Children.Add((new Label { Text = "Width px" }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        sizeFields.Children.Add(_widthEntry);
+        sizeFields.Children.Add((new Label { Text = "Height px" }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        sizeFields.Children.Add(_heightEntry);
+        sizeFields.Children.Add((new Label { Text = "Step px" }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        sizeFields.Children.Add(_stepEntry);
+        var saveDefault = (new Button { Text = "Save as default" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        saveDefault.Clicked += (_, _) =>
+        {
+            if (!int.TryParse((_widthEntry.Text ?? "").ReplaceLineEndings("\n"), out int width) ||
+                !int.TryParse((_heightEntry.Text ?? "").ReplaceLineEndings("\n"), out int height) ||
+                width is < 1 or > 10000 || height is < 1 or > 10000) return;
+            SetCellSize(width, height);
+            ReadStep();
+            Preferences.Default.Set("grid_cut_default_width", _cellW);
+            Preferences.Default.Set("grid_cut_default_height", _cellH);
+            _hasSavedCellDefault = true;
+            _statusLabel.Text = $"Default cell size saved: {_cellW} × {_cellH} px.";
+            _statusLabel.IsVisible = true;
+        };
+        sizeFields.Children.Add(saveDefault);
+        v.Children.Add(sizeFields);
 
         // Preset row
         var presetRow = new HorizontalStackLayout { Spacing = 8 };
@@ -436,8 +535,7 @@ public class GridCuttingPage : ModeThemedPage
                 Math.Max(1, (_sourceBitmap.Width - 2 * p.Margin - (Math.Max(1, p.Columns) - 1) * p.Gutter) / Math.Max(1, p.Columns));
             int height = p.H > 0 ? p.H : _sourceBitmap == null ? _cellH :
                 Math.Max(1, (_sourceBitmap.Height - 2 * p.Margin - (Math.Max(1, p.Rows) - 1) * p.Gutter) / Math.Max(1, p.Rows));
-            _widthSlider.Value = Math.Min(width, _widthSlider.Maximum);
-            _heightSlider.Value = Math.Min(height, _heightSlider.Maximum);
+            SetCellSize(width, height);
             // If image not yet picked, just store the values for later
             _cellW = width;
             _cellH = height;
@@ -448,7 +546,7 @@ public class GridCuttingPage : ModeThemedPage
             _widthValueLabel.Text = $"{_cellW} px";
             _heightValueLabel.Text = $"{_cellH} px";
             _options.OnPresetSelected?.Invoke(p);
-            UpdatePreview();
+            RequestPreview();
         };
         presetRow.Children.Add(_presetPicker);
 
@@ -545,8 +643,10 @@ public class GridCuttingPage : ModeThemedPage
         var cropTap = new TapGestureRecognizer();
         cropTap.Tapped += async (_, _) =>
         {
-            if (_previewImage.Source == null || !_previewImage.IsVisible) return;
-            await Navigation.PushAsync(new FullScreenImagePage(_previewImage.Source));
+            if (_busy || _viewerOpening || _previewImage.Source == null || !_previewImage.IsVisible) return;
+            _viewerOpening = true;
+            try { await Navigation.PushAsync(new FullScreenImagePage(_previewImage.Source)); }
+            catch (Exception ex) { _viewerOpening = false; await DisplayAlert("Cannot open preview", ex.Message, "OK"); }
         };
         _previewImage.GestureRecognizers.Add(cropTap);
         cellCol.Children.Add(_previewImage);
@@ -589,8 +689,10 @@ public class GridCuttingPage : ModeThemedPage
         var gridTap = new TapGestureRecognizer();
         gridTap.Tapped += async (_, _) =>
         {
-            if (_gridPreviewImage.Source == null || !_gridPreviewImage.IsVisible) return;
-            await Navigation.PushAsync(new FullScreenImagePage(
+            if (_busy || _viewerOpening || _gridPreviewImage.Source == null || !_gridPreviewImage.IsVisible) return;
+            _viewerOpening = true;
+            int sourceIndex = _sourceIndex;
+            try { await Navigation.PushAsync(new FullScreenImagePage(
                 _cleanImageBytes ?? _gridImageBytes ?? Array.Empty<byte>(),
                 _selected,
                 _imagePixelW,
@@ -598,6 +700,8 @@ public class GridCuttingPage : ModeThemedPage
                 BuildGeometry(),
                 updatedSelection =>
                 {
+                    if (sourceIndex != _sourceIndex || updatedSelection.GetLength(0) != _selected.GetLength(0) ||
+                        updatedSelection.GetLength(1) != _selected.GetLength(1)) return;
                     for (int r = 0; r < _selected.GetLength(0); r++)
                         for (int c = 0; c < _selected.GetLength(1); c++)
                             _selected[r, c] = updatedSelection[r, c];
@@ -612,12 +716,14 @@ public class GridCuttingPage : ModeThemedPage
                 },
                 geo =>
                 {
+                    if (sourceIndex != _sourceIndex) return;
                     _colEdges = geo.ColEdges;
                     _rowEdges = geo.RowEdges;
                     _bottomTop = geo.SeparateBottom ? geo.BottomTop : null;
                     _bottomColEdges = geo.SeparateBottom ? geo.BottomColEdges : null;
-                    MainThread.BeginInvokeOnMainThread(UpdatePreview);
-                }));
+                    MainThread.BeginInvokeOnMainThread(RequestPreview);
+                })); }
+            catch (Exception ex) { _viewerOpening = false; await DisplayAlert("Cannot open preview", ex.Message, "OK"); }
         };
         _gridPreviewImage.GestureRecognizers.Add(gridTap);
         v.Children.Add(_gridPreviewImage);
@@ -670,7 +776,7 @@ public class GridCuttingPage : ModeThemedPage
 
         var deselectAllBtn = (new Button
         {
-            Text = "Deselect All",
+            Text = "Clear",
             CornerRadius = 8,
             FontSize = 12,
             HeightRequest = 36,
@@ -749,7 +855,7 @@ public class GridCuttingPage : ModeThemedPage
                     Padding = 0,
                     HorizontalOptions = LayoutOptions.Fill
                 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
-                _selected[r, c] = _options.SelectAllInitially;
+                _selected[r, c] = false;
                 ApplyButtonStyle(btn, _selected[r, c]);
                 btn.Clicked += (_, _) =>
                 {
@@ -792,14 +898,19 @@ public class GridCuttingPage : ModeThemedPage
 
     private async Task PickImageAsync()
     {
+        if (_busy || _viewerOpening) return;
+        _busy = true;
         try
         {
             var sources = await _options.PickSourcesAsync();
             if (sources.Count == 0) return;
+            _gridsCropped = _panelsSaved = _sourcesDeleted = 0;
+            _failures.Clear();
             _sources = sources;
             await LoadSourceAsync(0);
         }
         catch (Exception ex) { await DisplayAlert("Error", $"Failed to open image: {ex.Message}", "OK"); }
+        finally { _busy = false; RequestPreview(); }
     }
 
     private async Task LoadSourceAsync(int index)
@@ -810,38 +921,96 @@ public class GridCuttingPage : ModeThemedPage
         using var memory = new MemoryStream();
         await stream.CopyToAsync(memory);
         _sourceBytes = memory.ToArray();
-        _sourceBitmap?.Dispose();
-        _sourceBitmap = SKBitmap.Decode(_sourceBytes) ??
+        var decoded = SKBitmap.Decode(_sourceBytes) ??
             throw new InvalidOperationException($"Could not decode {_source.Name}.");
+        var oldBitmap = _sourceBitmap;
+        _sourceBitmap = decoded;
+        oldBitmap?.Dispose();
         ResetEdges();
+        RebuildSelectionGrid();
+        RebuildSelectionGrid();
         using (var cleanImage = SKImage.FromBitmap(_sourceBitmap))
         using (var cleanData = cleanImage.Encode(SKEncodedImageFormat.Png, 100))
             _cleanImageBytes = cleanData.ToArray();
         int imgW = _sourceBitmap.Width;
         int imgH = _sourceBitmap.Height;
-        if (index == 0 && _options.InitialPreset is { W: <= 0 } initial && initial.Columns >= 1)
+        if (!_hasSavedCellDefault && index == 0 && _options.InitialPreset is { W: <= 0 } initial && initial.Columns >= 1)
             _cellW = Math.Max(1, (imgW - 2 * initial.Margin - (initial.Columns - 1) * initial.Gutter) / initial.Columns);
-        if (index == 0 && _options.InitialPreset is { H: <= 0 } initialRows && initialRows.Rows >= 1)
+        if (!_hasSavedCellDefault && index == 0 && _options.InitialPreset is { H: <= 0 } initialRows && initialRows.Rows >= 1)
             _cellH = Math.Max(1, (imgH - 2 * initialRows.Margin - (initialRows.Rows - 1) * initialRows.Gutter) / initialRows.Rows);
         _imageInfoLabel.Text = $"{_source.Name} — {imgW} × {imgH} px" +
             (_sources.Count > 1 ? $" — image {index + 1} of {_sources.Count}" : "");
+        _imageInfoLabel.Text += $" · Grid {index + 1} of {_sources.Count}";
         _widthSlider.Maximum = imgW;
-        _widthSlider.Value = Math.Min(_cellW, imgW);
         _heightSlider.Maximum = imgH;
-        _heightSlider.Value = Math.Min(_cellH, imgH);
+        SetCellSize(Math.Min(_cellW, imgW), Math.Min(_cellH, imgH));
         _widthSlider.IsEnabled = true;
         _heightSlider.IsEnabled = true;
-        UpdatePreview();
+        _skipButton.IsEnabled = true;
+        _cancelQueueButton.IsEnabled = true;
+        RequestPreview();
     }
 
     private void OnSliderChanged(object? sender, ValueChangedEventArgs e)
     {
+        if (_settingSize) return;
         ResetEdges();
         _cellW = (int)Math.Round(_widthSlider.Value);
         _cellH = (int)Math.Round(_heightSlider.Value);
         _widthValueLabel.Text = $"{_cellW} px";
         _heightValueLabel.Text = $"{_cellH} px";
-        UpdatePreview();
+        _widthEntry.Text = _cellW.ToString();
+        _heightEntry.Text = _cellH.ToString();
+        RequestPreview();
+    }
+
+    private void SetCellSize(int width, int height)
+    {
+        _settingSize = true;
+        try
+        {
+            _cellW = Math.Clamp(width, 1, 10000);
+            _cellH = Math.Clamp(height, 1, 10000);
+            if (_sourceBitmap != null)
+            {
+                _widthSlider.Value = Math.Clamp(_cellW, _widthSlider.Minimum, _widthSlider.Maximum);
+                _heightSlider.Value = Math.Clamp(_cellH, _heightSlider.Minimum, _heightSlider.Maximum);
+            }
+            _widthEntry.Text = _cellW.ToString();
+            _heightEntry.Text = _cellH.ToString();
+            _widthValueLabel.Text = $"{_cellW} px";
+            _heightValueLabel.Text = $"{_cellH} px";
+            ResetEdges();
+        }
+        finally { _settingSize = false; }
+        RequestPreview();
+    }
+
+    private int ReadStep()
+    {
+        if (int.TryParse((_stepEntry.Text ?? "").ReplaceLineEndings("\n"), out int value) &&
+            value is >= 1 and <= 1000 && value != _step)
+        {
+            _step = value;
+            Preferences.Default.Set("grid_cut_step", value);
+        }
+        return _step;
+    }
+
+    private void RequestPreview()
+    {
+        int version = ++_previewVersion;
+        Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(70), () =>
+        {
+            if (version != _previewVersion || !_pageVisible || _busy ||
+                _viewerOpening || _sourceBitmap == null) return;
+            try { UpdatePreview(); }
+            catch (Exception ex)
+            {
+                _statusLabel.Text = "Could not redraw grid: " + ex.Message;
+                _statusLabel.IsVisible = true;
+            }
+        });
     }
 
     private void UpdatePreview()
@@ -975,7 +1144,9 @@ public class GridCuttingPage : ModeThemedPage
 
     private async Task CropAndSaveAsync()
     {
-        if (_sourceBitmap == null || _source == null || _sourceBytes == null) return;
+        if (_busy || _viewerOpening || _sourceBitmap == null || _source == null || _sourceBytes == null) return;
+        _busy = true;
+        ++_previewVersion;
 
         var g = BuildGeometry();
         int mainRows = g.MainRows;
@@ -988,6 +1159,7 @@ public class GridCuttingPage : ModeThemedPage
         {
             await DisplayAlert("Nothing to crop",
                 "Select at least one panel first.", "OK");
+            _busy = false;
             return;
         }
 
@@ -1001,14 +1173,19 @@ public class GridCuttingPage : ModeThemedPage
         if (validationError != null)
         {
             await DisplayAlert("Cannot crop", validationError, "OK");
+            _busy = false;
             return;
         }
 
         _cropButton.IsEnabled = false;
+        _skipButton.IsEnabled = false;
+        _pickButton.IsEnabled = false;
         _cropButton.Text = "Cropping…";
         var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
         try
         {
+            using var cropSource = _sourceBitmap.Copy();
+            var selection = (bool[,])_selected.Clone();
             var panels = await Task.Run(() =>
             {
                 var result = new List<GridCutPanel>();
@@ -1016,10 +1193,10 @@ public class GridCuttingPage : ModeThemedPage
                 {
                     for (int col = 0; col < g.Cols; col++)
                     {
-                        if (!_selected[row, col]) continue;
+                        if (!selection[row, col]) continue;
 
                         int panelNumber = row * g.Cols + col + 1;
-                        var srcRect = g.MainCellRect(row, col, _sourceBitmap.Width, _sourceBitmap.Height);
+                        var srcRect = g.MainCellRect(row, col, cropSource.Width, cropSource.Height);
                         int x = srcRect.Left;
                         int y = srcRect.Top;
                         int right = srcRect.Right;
@@ -1030,7 +1207,7 @@ public class GridCuttingPage : ModeThemedPage
 
                         using var cropped = new SKBitmap(actualW, actualH);
                         using var cropCanvas = new SKCanvas(cropped);
-                        cropCanvas.DrawBitmap(_sourceBitmap, srcRect,
+                        cropCanvas.DrawBitmap(cropSource, srcRect,
                             new SKRect(0, 0, actualW, actualH));
 
                         using var image = SKImage.FromBitmap(cropped);
@@ -1045,18 +1222,18 @@ public class GridCuttingPage : ModeThemedPage
                     int stripOffset = mainRows * g.Cols;
                     for (int col = 0; col < g.BottomCols; col++)
                     {
-                        if (!_selected[mainRows, col]) continue;
+                        if (!selection[mainRows, col]) continue;
                         int panelNumber = stripOffset + col + 1;
-                        int x = Math.Clamp(g.BottomColEdges[col], 0, _sourceBitmap.Width);
-                        int y = Math.Clamp(g.BottomTop, 0, _sourceBitmap.Height);
-                        int right = Math.Clamp(g.BottomColEdges[col + 1], 0, _sourceBitmap.Width);
+                        int x = Math.Clamp(g.BottomColEdges[col], 0, cropSource.Width);
+                        int y = Math.Clamp(g.BottomTop, 0, cropSource.Height);
+                        int right = Math.Clamp(g.BottomColEdges[col + 1], 0, cropSource.Width);
                         int actualW = right - x;
-                        int actualH = _sourceBitmap.Height - y;
+                        int actualH = cropSource.Height - y;
                         if (actualW <= 0 || actualH <= 0) continue;
-                        var srcRect = new SKRectI(x, y, right, _sourceBitmap.Height);
+                        var srcRect = new SKRectI(x, y, right, cropSource.Height);
                         using var cropped = new SKBitmap(actualW, actualH);
                         using var cropCanvas = new SKCanvas(cropped);
-                        cropCanvas.DrawBitmap(_sourceBitmap, srcRect, new SKRect(0, 0, actualW, actualH));
+                        cropCanvas.DrawBitmap(cropSource, srcRect, new SKRect(0, 0, actualW, actualH));
                         using var image = SKImage.FromBitmap(cropped);
                         using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
                         result.Add(new GridCutPanel(mainRows, col,
@@ -1080,30 +1257,97 @@ public class GridCuttingPage : ModeThemedPage
             _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1, classifyPageText: true);
             _statusLabel.IsVisible = true;
 
-            if (_options.ShowSuccessAlert)
+            if (_options.ShowSuccessAlert && _sources.Count == 1)
                 await DisplayAlert("Done", $"{panels.Count} panels saved to:\n{savedLocation}", "OK");
             if (_options.AfterCropAsync != null) await _options.AfterCropAsync(this, output);
+            _gridsCropped++;
+            _panelsSaved += panels.Count;
+            if (_deleteSources && (_options.AllOutputsSaved?.Invoke(output) ?? true))
+                TryDeleteSource(_source);
+            else if (_deleteSources)
+                _failures.Add($"Couldn't delete {_source.Name}: some panels were not saved.");
             if (_sourceIndex + 1 < _sources.Count)
             {
                 await LoadSourceAsync(_sourceIndex + 1);
-                _statusLabel.Text = $"Image {_sourceIndex + 1} of {_sources.Count}: adjust cut lines, then crop.";
+                _statusLabel.Text = $"Grid {_sourceIndex + 1} of {_sources.Count}: adjust cut lines, then crop.";
                 _statusLabel.IsVisible = true;
             }
-            else if (_options.CloseAfterLastSource)
-                await Navigation.PopAsync();
+            else await FinishQueueAsync(false);
         }
         catch (Exception ex)
         {
+            _failures.Add($"{_source?.Name ?? "Grid"}: {ex.Message}");
             _statusLabel.Text = $"Error: {ex.Message}";
             _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
             _statusLabel.IsVisible = true;
             await DisplayAlert("Error", ex.Message, "OK");
+            if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
+            else await FinishQueueAsync(false);
         }
         finally
         {
             _cropButton.IsEnabled = true;
             _cropButton.Text = _options.CropButtonText;
+            _skipButton.IsEnabled = true;
+            _pickButton.IsEnabled = true;
+            _busy = false;
+            RequestPreview();
         }
+    }
+
+    private void TryDeleteSource(GridCuttingSource source)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(source.OriginalPath) ||
+                !File.Exists(source.OriginalPath))
+                throw new IOException("the picker did not provide a deletable file path");
+            File.Delete(source.OriginalPath);
+            _sourcesDeleted++;
+        }
+        catch (Exception ex) { _failures.Add($"Couldn't delete {source.Name}: {ex.Message}"); }
+    }
+
+    private async Task SkipGridAsync()
+    {
+        if (_busy || _viewerOpening || _source == null) return;
+        _busy = true;
+        ++_previewVersion;
+        try
+        {
+            if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
+            else await FinishQueueAsync(false);
+        }
+        catch (Exception ex)
+        {
+            _failures.Add($"{_source?.Name ?? "Grid"}: {ex.Message}");
+            await DisplayAlert("Cannot load next grid", ex.Message, "OK");
+        }
+        finally { _busy = false; RequestPreview(); }
+    }
+
+    private async Task FinishQueueAsync(bool cancelled)
+    {
+        if (_busy && cancelled) return;
+        if (cancelled) _busy = true;
+        string summary = $"{_gridsCropped} grids cropped · {_panelsSaved} panels saved · " +
+            $"{_sourcesDeleted} sources deleted · {_failures.Count} failures";
+        if (_failures.Count > 0) summary += "\n" + string.Join("\n", _failures);
+        _statusLabel.Text = summary;
+        _statusLabel.IsVisible = true;
+        await DisplayAlert(cancelled ? "Queue cancelled" : "Queue complete", summary, "OK");
+        if (cancelled || _options.CloseAfterLastSource) await Navigation.PopAsync();
+        else
+        {
+            _source = null;
+            _sources = [];
+            _sourceBitmap?.Dispose();
+            _sourceBitmap = null;
+            _cropButton.IsVisible = false;
+            _skipButton.IsEnabled = false;
+            _cancelQueueButton.IsEnabled = false;
+        }
+        if (cancelled) _busy = false;
     }
 
     private static void ApplyButtonStyle(Button btn, bool selected)
@@ -1147,6 +1391,8 @@ public class GridCuttingPage : ModeThemedPage
 
     protected override void OnDisappearing()
     {
+        _pageVisible = false;
+        ++_previewVersion;
         base.OnDisappearing();
         // Do not dispose here — navigation to sub-pages (e.g. fullscreen)
         // triggers OnDisappearing and would destroy the bitmap.

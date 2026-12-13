@@ -162,6 +162,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
     private HashSet<string> _enabledButtonsCache =
         new(StringComparer.OrdinalIgnoreCase);
     private Grid _loadingOverlay;
+    private Frame _schemaBanner = null!;
     private Label _loadingOverlayLabel;
     private Label _ownerModeStatusLabel;
     private Button _lockOwnerModeButton;
@@ -278,7 +279,6 @@ public class HomePage : Bannister.Views.ModeThemedPage
 
 
         BuildUI();
-        _ = RefreshOwnerModeUiAsync();
     }
 
     private void BuildUI()
@@ -370,6 +370,28 @@ public class HomePage : Bannister.Views.ModeThemedPage
         headerGrid.Children.Add(btnHomeMenu);
 
         mainStack.Children.Add(headerGrid);
+
+        var schemaRow = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
+        schemaRow.Children.Add((new Label
+        {
+            Text = "This device needs a fresh sync for some newer features",
+            FontSize = 14, FontAttributes = FontAttributes.Bold,
+            VerticalOptions = LayoutOptions.Center
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.WarningText));
+        var syncButton = (new Button { Text = "Sync now" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        syncButton.Clicked += async (_, _) =>
+        {
+            try { await Shell.Current.GoToAsync("syncsettings"); }
+            catch (Exception ex) { await DisplayAlert("Sync unavailable", ex.Message, "OK"); }
+        };
+        schemaRow.Children.Add(syncButton);
+        _schemaBanner = (new Frame { Padding = 10, IsVisible = false, Content = schemaRow })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningBackground)
+            .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
+        mainStack.Children.Add(_schemaBanner);
 
         _lblWelcome = (new Label
         {
@@ -1025,6 +1047,21 @@ public class HomePage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        try { await ShowHomeAsync(); }
+        catch (Exception ex)
+        {
+            _loadingOverlay.IsVisible = false;
+            if (_db.IsReadOnly && DatabaseService.IsMissingSnapshotSchema(ex))
+                _db.MarkNeedsFreshSync();
+            _schemaBanner.IsVisible = _db.IsReadOnly && _db.NeedsFreshSync;
+            if (!_schemaBanner.IsVisible)
+                await DisplayAlert("Home could not finish loading", ex.Message, "OK");
+        }
+    }
+
+    private async Task ShowHomeAsync()
+    {
+        _schemaBanner.IsVisible = _db.IsReadOnly && _db.NeedsFreshSync;
         System.Diagnostics.Debug.WriteLine($"[HomePage] OnAppearing fired, sequence-running={_homePromptSequenceRunning}, run-id-before={_homePromptRunId}, is-visible-before={_isHomeVisible}");
         if (!_isHomeVisible) _ownerMode.StateChanged += OnOwnerModeStateChanged;
         _isHomeVisible = true;
@@ -1131,7 +1168,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
             // Check if unencrypted legacy database file still exists
             await CheckLegacyUnencryptedDbAsync();
 
-            _ = CheckQueuedOperationsPromptAsync();
+            _ = CheckQueuedOperationsPromptSafelyAsync();
         }
         finally
         {
@@ -1292,6 +1329,20 @@ public class HomePage : Bannister.Views.ModeThemedPage
                     break;
             }
         });
+    }
+
+    private async Task CheckQueuedOperationsPromptSafelyAsync()
+    {
+        try { await CheckQueuedOperationsPromptAsync(); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Queued-operation prompt failed: {ex.Message}");
+            if (_db.IsReadOnly && DatabaseService.IsMissingSnapshotSchema(ex))
+            {
+                _db.MarkNeedsFreshSync();
+                _schemaBanner.IsVisible = true;
+            }
+        }
     }
 
     private static bool IsQueuePromptSnoozed()
@@ -2599,7 +2650,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
     {
         var games = await _games.GetGamesAsync(_auth.CurrentUsername);
 
-        if (games.Count == 0)
+        if (games.Count == 0 && !_db.IsReadOnly)
         {
             // Create default games
             await _games.CreateGameAsync(_auth.CurrentUsername, "Diet");

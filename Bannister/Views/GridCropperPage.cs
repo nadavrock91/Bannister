@@ -25,12 +25,12 @@ public sealed class GridCropperPage : GridCuttingPage
             ExtraFields = prefix.View,
             PickSourcesAsync = async () =>
             {
-                var file = await FilePicker.PickAsync(new PickOptions
+                var files = await FilePicker.PickMultipleAsync(new PickOptions
                 {
-                    PickerTitle = "Select grid image", FileTypes = FilePickerFileType.Images
+                    PickerTitle = "Select grid images", FileTypes = FilePickerFileType.Images
                 });
-                return file == null ? [] :
-                    [new GridCuttingSource(file.FileName, file.OpenReadAsync, file.FullPath)];
+                return files?.Select(file => new GridCuttingSource(file.FileName,
+                    file.OpenReadAsync, OperatingSystem.IsAndroid() ? null : file.FullPath)).ToList() ?? [];
             },
             InitializeAsync = prefix.InitializeAsync,
             BeforeCropAsync = prefix.ValidateAsync,

@@ -19,10 +19,12 @@ namespace Bannister.Services
 
         public async Task<List<Activity>> GetActivitiesAsync(string username, string game)
         {
-            var conn = await _db.GetConnectionAsync();
-            var result = await conn.Table<Activity>()
-                .Where(x => x.Username == username && x.Game == game && x.IsActive)
-                .ToListAsync();
+            var result = _db.IsReadOnly
+                ? await _db.ReadExistingColumnsAsync<Activity>(
+                    "WHERE [Username] = ? AND [Game] = ? AND [IsActive] = 1", username, game)
+                : await (await _db.GetConnectionAsync()).Table<Activity>()
+                    .Where(x => x.Username == username && x.Game == game && x.IsActive)
+                    .ToListAsync();
             
             System.Diagnostics.Debug.WriteLine($"[GET ACTIVITIES] username='{username}', game='{game}' returned {result.Count} activities");
             return result;
@@ -30,6 +32,9 @@ namespace Bannister.Services
 
         public async Task<List<Activity>> GetActivitiesAsync(string username)
         {
+            if (_db.IsReadOnly)
+                return await _db.ReadExistingColumnsAsync<Activity>(
+                    "WHERE [Username] = ? AND [IsActive] = 1", username);
             var conn = await _db.GetConnectionAsync();
             return await conn.Table<Activity>()
                 .Where(x => x.Username == username && x.IsActive)
@@ -38,6 +43,9 @@ namespace Bannister.Services
 
         public async Task<List<Activity>> GetActivitiesIncludingInactiveAsync(string username)
         {
+            if (_db.IsReadOnly)
+                return await _db.ReadExistingColumnsAsync<Activity>(
+                    "WHERE [Username] = ?", username);
             var conn = await _db.GetConnectionAsync();
             return await conn.Table<Activity>()
                 .Where(x => x.Username == username)
@@ -47,9 +55,12 @@ namespace Bannister.Services
         public async Task<List<Activity>> GetToBeTestedActivitiesAsync(string username)
         {
             var conn = await _db.GetConnectionAsync();
-            var activities = await conn.Table<Activity>()
-                .Where(x => x.Username == username && x.IsActive && x.IsToBeTested)
-                .ToListAsync();
+            var activities = _db.IsReadOnly
+                ? await _db.ReadExistingColumnsAsync<Activity>(
+                    "WHERE [Username] = ? AND [IsActive] = 1 AND [IsToBeTested] = 1", username)
+                : await conn.Table<Activity>()
+                    .Where(x => x.Username == username && x.IsActive && x.IsToBeTested)
+                    .ToListAsync();
             var games = await conn.Table<Game>()
                 .Where(x => x.Username == username)
                 .ToListAsync();
@@ -139,6 +150,9 @@ namespace Bannister.Services
 
         public async Task<Activity?> GetActivityAsync(int id)
         {
+            if (_db.IsReadOnly)
+                return (await _db.ReadExistingColumnsAsync<Activity>("WHERE [Id] = ? LIMIT 1", id))
+                    .FirstOrDefault();
             var conn = await _db.GetConnectionAsync();
             return await conn.GetAsync<Activity>(id);
         }

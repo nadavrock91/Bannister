@@ -99,7 +99,6 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             _project.SelectedSlot = -1;
             await SaveRefreshAsync();
         });
-        bar.Children.Add(QuickAccessMenuButton.Create(this, _quickAccess, () => _project.Username));
         Add("← Prev", async () =>
         {
             _project.ReviewPage = Math.Max(1, _project.ReviewPage - 1);
@@ -126,7 +125,12 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             _project.ReviewPage = Math.Max(1, page);
             await SaveFramesAsync();
         });
-        return bar;
+        // Keep Quick Access anchored independently of the wrapping work controls.
+        var header = new Grid { ColumnDefinitions =
+            { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) } };
+        header.Add(bar, 0, 0);
+        header.Add(QuickAccessMenuButton.Create(this, _quickAccess, () => _project.Username), 1, 0);
+        return header;
     }
 
     private View CreateTile()

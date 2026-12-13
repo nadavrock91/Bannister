@@ -40,11 +40,18 @@ namespace Bannister.Views
         protected override async void OnAppearing()
         {
             base.OnAppearing();
-            if (!EnsureDatabaseSelectionState())
-                return;
-
-            if (await _auth.TryRestoreSessionAsync())
-                await Shell.Current.GoToAsync("//home");
+            try
+            {
+                if (!EnsureDatabaseSelectionState()) return;
+                if (await _auth.TryRestoreSessionAsync())
+                    await Shell.Current.GoToAsync("//home");
+            }
+            catch (Exception ex)
+            {
+                ShowError(_deviceMode.IsReadOnly && DatabaseService.IsMissingSnapshotSchema(ex)
+                    ? "This device needs a fresh sync for some newer features. Use Import from Another Device."
+                    : ex.Message);
+            }
         }
 
         private bool EnsureDatabaseSelectionState()
@@ -53,11 +60,18 @@ namespace Bannister.Views
             bool exists = File.Exists(path);
             DatabaseMissingSection.IsVisible = !exists;
             LoginSection.IsVisible = exists;
+            btnCreateNewDatabase.IsVisible = !_deviceMode.IsReadOnly;
+            btnSelectExistingDatabase.IsVisible = !_deviceMode.IsReadOnly;
             return exists;
         }
 
         private async void OnSelectExistingDatabaseClicked(object sender, EventArgs e)
         {
+            if (_deviceMode.IsReadOnly)
+            {
+                ShowError("Secondary devices can only use a downloaded snapshot. Import from Another Device.");
+                return;
+            }
             var result = await FilePicker.PickAsync(new PickOptions
             {
                 PickerTitle = "Select bannister.db",
@@ -94,6 +108,11 @@ namespace Bannister.Views
 
         private void OnCreateNewDatabaseClicked(object sender, EventArgs e)
         {
+            if (_deviceMode.IsReadOnly)
+            {
+                ShowError("Secondary devices can only use a downloaded snapshot. Import from Another Device.");
+                return;
+            }
             string destination = DatabaseService.DefaultDatabasePath;
             DatabaseService.SetDatabasePathOverride(destination);
             Preferences.Default.Set(DatabasePathPreferenceKey, destination);
@@ -303,6 +322,17 @@ namespace Bannister.Views
 
         private async void OnLoginClicked(object sender, EventArgs e)
         {
+            try { await LoginCoreAsync(); }
+            catch (Exception ex)
+            {
+                ShowError(_deviceMode.IsReadOnly && DatabaseService.IsMissingSnapshotSchema(ex)
+                    ? "This device needs a fresh sync for some newer features. Use Import from Another Device."
+                    : ex.Message);
+            }
+        }
+
+        private async Task LoginCoreAsync()
+        {
             string username = txtUsername.Text?.Trim() ?? "";
             string password = txtPassword.Text ?? "";
 
@@ -368,12 +398,14 @@ namespace Bannister.Views
 
         private async void OnImportFromSyncClicked(object sender, EventArgs e)
         {
-            var page = new ImportFromSyncPage(_deviceMode.ServerUrl);
-            await Navigation.PushModalAsync(page);
-            var request = await page.Result;
-            if (request == null) return;
-
-            await ImportFromSyncAsync(request);
+            try
+            {
+                var page = new ImportFromSyncPage(_deviceMode.ServerUrl);
+                await Navigation.PushModalAsync(page);
+                var request = await page.Result;
+                if (request != null) await ImportFromSyncAsync(request);
+            }
+            catch (Exception ex) { ShowError("Could not open sync import: " + ex.Message); }
         }
 
         private async Task ImportFromSyncAsync(ImportFromSyncRequest request)
@@ -397,6 +429,8 @@ namespace Bannister.Views
 
                 _deviceMode.ServerUrl = request.ServerUrl;
                 await _deviceMode.SetSyncCredentialsAsync(request.SyncUsername, request.SyncPassword);
+                _deviceMode.SetMode(DeviceModeService.Mode.Secondary);
+                _db.SetPassword(request.BannisterPassword);
 
                 ShowStatus("Downloading database...");
                 var download = await _sync.DownloadAsync();
@@ -410,24 +444,11 @@ namespace Bannister.Views
                         "Could not open the downloaded database. Make sure the login password matches what you used on the master device.");
                 }
 
-                _db.SetPassword(request.BannisterPassword);
-                if (_deviceMode.CurrentMode != DeviceModeService.Mode.Master)
-                    _deviceMode.SetMode(DeviceModeService.Mode.Master);
-
                 await _db.ReinitializeAsync();
 
                 ShowStatus("Preparing local login...");
-                if (!await _auth.EnsureImportedUserAsync(request.BannisterUsername, request.BannisterPassword))
-                {
-                    throw new InvalidOperationException(
-                        "The downloaded database opened, but the local user could not be verified. Make sure the Bannister username and login password match the master device.");
-                }
-
                 if (!await _auth.LoginAsync(request.BannisterUsername, request.BannisterPassword))
-                    throw new InvalidOperationException("Imported database verified, but local login failed.");
-
-                _deviceMode.SetMode(DeviceModeService.Mode.Secondary);
-                await _db.ReinitializeAsync();
+                    throw new InvalidOperationException("Imported database verified, but the user could not be found or verified in the snapshot.");
 
                 completed = true;
                 ShowStatus("Import complete.");

@@ -84,7 +84,7 @@ public sealed partial class StoryBuilderProjectPage
             MinimumColumns = 1,
             MaximumRows = 30,
             MaximumColumns = 30,
-            SelectAllInitially = true,
+            SelectAllInitially = false,
             ShowSuccessAlert = false,
             CloseAfterLastSource = true,
             ShowSpacingOptions = true,
@@ -139,6 +139,7 @@ public sealed partial class StoryBuilderProjectPage
                 return $"{output.Panels.Count} frames imported from {output.Source.Name}" +
                     (panelSave == null ? "" : $"; {panelSave.Saved} also saved to cropped panels");
             },
+            AllOutputsSaved = _ => panelSave?.Failures.Count is null or 0,
             AfterCropAsync = async (page, output) =>
             {
                 if (alsoSave.IsToggled && panelSave is { } saved)

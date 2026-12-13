@@ -445,7 +445,20 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
                 PositionHandle(handle);
         }
 
+        int redrawVersion = 0;
+        bool viewerClosed = false;
         void Redraw()
+        {
+            int version = ++redrawVersion;
+            Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(55), () =>
+            {
+                if (viewerClosed || version != redrawVersion) return;
+                try { RenderGrid(); }
+                catch { displayImage.Source = null; }
+            });
+        }
+
+        void RenderGrid()
         {
             if (_geometryBitmap == null) return;
             using var overlayBmp = _geometryBitmap.Copy();
@@ -551,14 +564,14 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             using var img = SKImage.FromBitmap(overlayBmp);
             using var data = img.Encode(SKEncodedImageFormat.Png, 90);
             var bytes = data.ToArray();
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                displayImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
-            });
+            displayImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
         }
 
         closeBtn.Clicked += async (_, _) =>
         {
+            if (viewerClosed) return;
+            viewerClosed = true;
+            ++redrawVersion;
             await Navigation.PopAsync();
             onSelectionChanged?.Invoke(localSelected);
             onGeometryChanged?.Invoke(g);

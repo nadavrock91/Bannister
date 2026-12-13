@@ -94,12 +94,11 @@ public partial class CompanionService
 
     public async Task<List<Companion>> GetCompanionsAsync(string username)
     {
-        var conn = await ConnectionAsync();
         if (_db.IsReadOnly)
-        {
-            try { await conn.ExecuteScalarAsync<string>("SELECT AnchorTheme || AnchorPrinciples || AnchorExamples || AnchorStrength FROM companions LIMIT 1"); }
-            catch { throw new InvalidOperationException("Context Game anchors require a fresh sync from the primary device."); }
-        }
+            return (await _db.ReadExistingColumnsAsync<Companion>(
+                    "WHERE [Username] = ?", username))
+                .OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
+        var conn = await ConnectionAsync();
         return await conn.Table<Companion>().Where(x => x.Username == username)
             .OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync();
     }

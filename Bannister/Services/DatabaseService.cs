@@ -21,6 +21,7 @@ namespace Bannister.Services
         private bool _isInitialized = false;
         private string? _dbPassword;
         private readonly DeviceModeService _deviceMode;
+        public bool NeedsFreshSync { get; private set; }
 
         public DatabaseService(DeviceModeService deviceMode)
         {
@@ -141,6 +142,8 @@ namespace Bannister.Services
             // synced yet — surface a clear error so the caller can prompt for a sync.
             if (_deviceMode.IsReadOnly)
             {
+                // Snapshot metadata is inspected read-only. Missing model columns
+                // retain defaults in tolerant reads; optional features show sync UI.
                 if (!File.Exists(DatabasePath))
                 {
                     throw new InvalidOperationException(
@@ -162,23 +165,14 @@ namespace Bannister.Services
                     _db = new SQLiteAsyncConnection(roOptions);
                 }
 
-                try
-                {
-                    // Read-only schema check: a secondary must sync the primary's new activity column.
-                    await _db.ExecuteScalarAsync<int?>(
-                        "SELECT StopsContributingAtLevel FROM game_activities LIMIT 0");
-                }
-                catch (SQLiteException ex) when (ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase) ||
-                    ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("This secondary device needs a fresh sync before activity EXP limits can be shown.", ex);
-                }
+                NeedsFreshSync = await SnapshotSchemaIsOutdatedAsync();
                 _isInitialized = true;
                 System.Diagnostics.Debug.WriteLine("✓ Database opened in READ-ONLY mode (secondary device)");
                 return;
             }
 
             // MASTER MODE: full read/write, with migration + schema creation.
+            NeedsFreshSync = false;
 
             // Check if we need to migrate from an unencrypted database
             await MigrateFromUnencryptedAsync();
@@ -205,6 +199,71 @@ namespace Bannister.Services
             _isInitialized = true;
         }
 
+        public static bool IsMissingSnapshotSchema(Exception ex) =>
+            ex is SQLiteException sqlite &&
+                (sqlite.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase) ||
+                 sqlite.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase)) ||
+            ex is InvalidOperationException invalid &&
+                invalid.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase);
+
+        public void MarkNeedsFreshSync() => NeedsFreshSync = true;
+
+        private async Task<bool> SnapshotSchemaIsOutdatedAsync()
+        {
+            // PRAGMA table_info is read-only, including when the table is absent.
+            Type[] models = [typeof(Activity), typeof(Game), typeof(Companion),
+                typeof(CompanionDataPoint), typeof(CompanionInterview),
+                typeof(CompanionVisibilityAudit), typeof(CompanionVisibilityAuditChange),
+                typeof(EscalationLevelCap), typeof(EscalationCapRetirement),
+                typeof(LevelCapPeriod), typeof(LevelMeaning), typeof(LevelMeaningReflection)];
+            foreach (var model in models)
+            {
+                var mapping = await _db!.GetMappingAsync(model);
+                var existing = await _db.GetTableInfoAsync(mapping.TableName);
+                if (existing.Count == 0) return true;
+                var names = existing.Select(column => column.Name)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (mapping.Columns.Any(column => !names.Contains(column.Name))) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// On a secondary, project only columns present in its downloaded snapshot.
+        /// sqlite-net leaves missing properties at their model initializer defaults.
+        /// Callers supply a fixed SQL suffix with parameterized values. No schema writes.
+        /// Primary reads retain their normal SELECT * path.
+        /// </summary>
+        public async Task<List<T>> ReadExistingColumnsAsync<T>(string sqlSuffix = "",
+            params object[] args) where T : new()
+        {
+            var connection = await GetConnectionAsync();
+            var mapping = await connection.GetMappingAsync<T>();
+            string table = "[" + mapping.TableName.Replace("]", "]]", StringComparison.Ordinal) + "]";
+            if (!IsReadOnly)
+                return await connection.QueryAsync<T>($"SELECT * FROM {table} {sqlSuffix}", args);
+
+            var existing = await connection.GetTableInfoAsync(mapping.TableName);
+            if (existing.Count == 0)
+            {
+                NeedsFreshSync = true;
+                throw new InvalidOperationException("This feature needs a fresh sync from your main device.");
+            }
+            var names = existing.Select(column => column.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var columns = mapping.Columns.Where(column => names.Contains(column.Name))
+                .Select(column => "[" + column.Name.Replace("]", "]]", StringComparison.Ordinal) + "]")
+                .ToArray();
+            if (columns.Length == 0)
+            {
+                NeedsFreshSync = true;
+                throw new InvalidOperationException("This feature needs a fresh sync from your main device.");
+            }
+            if (columns.Length < mapping.Columns.Length) NeedsFreshSync = true;
+            return await connection.QueryAsync<T>(
+                $"SELECT {string.Join(", ", columns)} FROM {table} {sqlSuffix}", args);
+        }
+
         /// <summary>
         /// Try to open the database with the given password.
         /// Returns true if the password works, false if it doesn't.
@@ -215,12 +274,13 @@ namespace Bannister.Services
             System.Diagnostics.Debug.WriteLine($"[Database.TryOpen] START path='{DatabasePath}', exists={File.Exists(DatabasePath)}, currentInitialized={_isInitialized}, currentConnectionType={_db?.GetType().FullName ?? "(null)"}");
             if (!File.Exists(DatabasePath))
             {
+                if (IsReadOnly) return false;
                 System.Diagnostics.Debug.WriteLine("[Database.TryOpen] No database file exists; returning true.");
                 return true; // No DB yet, any password is fine (will create new encrypted DB)
             }
 
             // Check if the file is unencrypted (pre-migration)
-            if (await IsUnencryptedAsync())
+            if (!IsReadOnly && await IsUnencryptedAsync())
             {
                 System.Diagnostics.Debug.WriteLine("[Database.TryOpen] Database is unencrypted; returning true for migration path.");
                 return true; // Will be migrated on first InitAsync
@@ -228,10 +288,12 @@ namespace Bannister.Services
 
             try
             {
-                var options = new SQLiteConnectionString(
-                    DatabasePath,
-                    storeDateTimeAsTicks: false,
-                    key: password);
+                var options = IsReadOnly
+                    ? new SQLiteConnectionString(DatabasePath,
+                        SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex,
+                        storeDateTimeAsTicks: false, key: password)
+                    : new SQLiteConnectionString(DatabasePath,
+                        storeDateTimeAsTicks: false, key: password);
 
                 var testConn = new SQLiteAsyncConnection(options);
                 // This will throw if password is wrong
