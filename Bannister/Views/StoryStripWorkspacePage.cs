@@ -69,18 +69,29 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         overlayHost.Children.Add(root);
         Content = overlayHost;
         RefreshPickers(); RefreshReview(); RefreshStrip();
+        Loaded += OnWorkspaceLoaded;
     }
 
-    protected override async void OnAppearing()
+    protected override void OnAppearing()
     {
         base.OnAppearing();
-        if (!_startPromptShown && ActiveStrip.Slots.Count == 0)
-        {
-            _startPromptShown = true;
-            await RunAsync(ChooseStartFrameAsync);
-        }
         // Older projects may remember the removed review mode; opening the workspace stays in the grid.
         if (_project.ActiveView == "Review") _project.ActiveView = "Grid";
+    }
+
+    private void OnWorkspaceLoaded(object? sender, EventArgs e)
+    {
+        // Shell can call OnAppearing before WinUI has attached and measured the page.
+        // Queue the automatic popup after Loaded so it never changes the content tree
+        // during navigation or the first layout pass.
+        if (_startPromptShown || ActiveStrip.Slots.Count != 0) return;
+        Dispatcher.Dispatch(async () =>
+        {
+            if (_startPromptShown || Handler == null || Window == null || ActiveStrip.Slots.Count != 0)
+                return;
+            _startPromptShown = true;
+            await RunAsync(ChooseStartFrameAsync);
+        });
     }
 
     private View BuildTop()
