@@ -15,11 +15,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private readonly DatabaseService _database;
     private readonly TemplatePromptStore _promptTemplates;
     private readonly DoNotService _doNots;
+    private readonly QuickAccessActionService _quickAccessActions;
     private ObservableCollection<StoryTile> _tiles = [];
-    private readonly Picker _roundPicker = new();
     private readonly Picker _stripPicker = new();
-    private readonly Picker _filterPicker = new();
-    private readonly Label _counts = StoryStripDialogs.Label("", ThemeKey.PageText2, 12);
     private readonly Label _reviewPageLabel = StoryStripDialogs.Label("", ThemeKey.PageText2, 12);
     private readonly Entry _reviewGoPage = StoryStripDialogs.StyleEntry(new Entry { Placeholder = "Page", Keyboard = Keyboard.Numeric, WidthRequest = 65 });
     private readonly Label _stripTitle = StoryStripDialogs.Label("", ThemeKey.CardText1, 14);
@@ -29,11 +27,9 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private readonly CollectionView _reviewGrid;
     private readonly VerticalStackLayout _stripContents = new() { Spacing = 5 };
     private bool _updatingPickers;
-    private bool _reviewOpen;
     private bool _startPromptShown;
     private int _reviewIndex;
     private int _dragSlot = -1;
-    private readonly Stack<(string FrameId, string Previous)> _undo = new();
 
     private StoryRound ActiveRound => _project.Rounds.First(r => r.Id == _project.ActiveRoundId);
     private StoryStrip ActiveStrip => _project.Strips.First(s => s.Id == _project.ActiveStripId);
@@ -42,11 +38,12 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     public StoryStripWorkspacePage(StoryStripProject project, StoryStripStore store,
         GridCutPresetStore gridCutPresets, IAgentBatchFilePlatform files,
         IPanelSaver panelSaver, HookPrefixService prefixes, DatabaseService database,
-        TemplatePromptStore promptTemplates, DoNotService doNots)
+        TemplatePromptStore promptTemplates, DoNotService doNots,
+        QuickAccessActionService quickAccessActions)
     {
         _project = project; _store = store; _gridCutPresets = gridCutPresets; _files = files;
         _panelSaver = panelSaver; _prefixes = prefixes; _database = database;
-        _promptTemplates = promptTemplates; _doNots = doNots;
+        _promptTemplates = promptTemplates; _doNots = doNots; _quickAccessActions = quickAccessActions;
         Title = project.Name;
         if (_project.Rounds.All(r => r.Id != _project.ActiveRoundId))
             _project.ActiveRoundId = _project.Rounds[0].Id;
@@ -62,12 +59,11 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             ItemTemplate = new DataTemplate(CreateTile)
         };
         var root = new Grid { Padding = new Thickness(8), RowSpacing = 6,
-            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto),
+            RowDefinitions = { new RowDefinition(GridLength.Auto),
                 new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
         var top = BuildTop(); Grid.SetRow(top, 0); root.Children.Add(top);
-        var actions = BuildActions(); Grid.SetRow(actions, 1); root.Children.Add(actions);
-        var review = BuildReview(); Grid.SetRow(review, 2); root.Children.Add(review);
-        var strip = BuildStripBar(); Grid.SetRow(strip, 3); root.Children.Add(strip);
+        var review = BuildReview(); Grid.SetRow(review, 1); root.Children.Add(review);
+        var strip = BuildStripBar(); Grid.SetRow(strip, 2); root.Children.Add(strip);
         // The overlay host has one cell; the content grid keeps its own auto/star rows.
         var overlayHost = new Grid();
         overlayHost.Children.Add(root);
@@ -83,7 +79,8 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             _startPromptShown = true;
             await RunAsync(ChooseStartFrameAsync);
         }
-        if (_project.ActiveView == "Review" && !_reviewOpen) await ShowReviewAsync();
+        // Older projects may remember the removed review mode; opening the workspace stays in the grid.
+        if (_project.ActiveView == "Review") _project.ActiveView = "Grid";
     }
 
     private View BuildTop()
@@ -95,33 +92,14 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         _chooseStartButton.FontSize = 12;
         _chooseStartButton.Clicked += async (_, _) => await RunAsync(ChooseStartFrameAsync);
         stack.Children.Add(_chooseStartButton);
-        var selectors = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
-        _roundPicker.Title = "Round"; _roundPicker.WidthRequest = 180;
-        StoryStripDialogs.StylePicker(_roundPicker);
-        _roundPicker.SelectedIndexChanged += async (_, _) =>
-        {
-            if (_updatingPickers || _roundPicker.SelectedIndex < 0) return;
-            _project.ActiveRoundId = _project.Rounds[_roundPicker.SelectedIndex].Id;
-            _project.ReviewFilter = "Unreviewed";
-            _project.ReviewPage = 1;
-            await SaveRefreshAsync();
-        };
-        selectors.Children.Add(_roundPicker);
-        var addRound = StoryStripDialogs.Button("+ Position pool");
-        addRound.Clicked += async (_, _) => await RunAsync(async () =>
-            await EnsurePoolAsync(ActiveStrip.Id, NextEmptyPosition(ActiveStrip), true));
-        selectors.Children.Add(addRound);
-        var assignRound = StoryStripDialogs.Button("Assign round to position");
-        assignRound.Clicked += async (_, _) => await RunAsync(AssignActiveRoundAsync);
-        selectors.Children.Add(assignRound);
-        var renameRound = StoryStripDialogs.Button("Rename round");
-        renameRound.Clicked += async (_, _) =>
-        {
-            string? name = await StoryStripDialogs.TextAsync(this, "Round name", ActiveRound.Name);
-            if (name == null || name.Length == 0) return;
-            ActiveRound.Name = name; await SaveRefreshAsync();
-        };
-        selectors.Children.Add(renameRound);
+        var controls = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
+        var import = StoryStripDialogs.Button("Import grids", ThemeKey.SuccessButtonBackground);
+        import.Clicked += async (_, _) => await RunAsync(ImportAsync);
+        controls.Children.Add(import);
+        controls.Children.Add(QuickAccessMenuButton.Create(this, _quickAccessActions, () => _project.Username));
+        var stripControls = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
         _stripPicker.Title = "Active strip"; _stripPicker.WidthRequest = 180;
         StoryStripDialogs.StylePicker(_stripPicker);
         _stripPicker.SelectedIndexChanged += async (_, _) =>
@@ -131,7 +109,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             _project.SelectedSlot = -1;
             await SaveStripAsync();
         };
-        selectors.Children.Add(_stripPicker);
+        stripControls.Children.Add(_stripPicker);
         var addStrip = StoryStripDialogs.Button("+ Strip");
         addStrip.Clicked += async (_, _) =>
         {
@@ -140,73 +118,28 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             await SaveRefreshAsync();
             await ChooseStartFrameAsync();
         };
-        selectors.Children.Add(addStrip);
-        stack.Children.Add(selectors);
-        return stack;
-    }
-
-    private View BuildActions()
-    {
-        var stack = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        void Add(string label, Func<Task> action, ThemeKey color = ThemeKey.SecondaryButtonBackground)
+        stripControls.Children.Add(addStrip);
+        if (DeviceInfo.Idiom == DeviceIdiom.Phone)
         {
-            var button = StoryStripDialogs.Button(label, color);
-            button.Clicked += async (_, _) => await RunAsync(action);
-            stack.Children.Add(button);
+            stripControls.IsVisible = false;
+            var expand = StoryStripDialogs.Button("Strip controls");
+            expand.Clicked += (_, _) =>
+            {
+                stripControls.IsVisible = !stripControls.IsVisible;
+                expand.Text = stripControls.IsVisible ? "Hide strip controls" : "Strip controls";
+            };
+            controls.Children.Add(expand);
         }
-        Add("Import grids", ImportAsync, ThemeKey.SuccessButtonBackground);
-        Add("Make grid", MakeGridAsync, ThemeKey.InfoButtonBackground);
-        Add("Export next", () => ExportContextAsync(false));
-        Add("Export alternatives", () => ExportContextAsync(true));
-        Add("Final composite", () => ExportFinalAsync(false));
-        Add("Final references", () => ExportFinalAsync(true));
-        Add("Other rounds", ShowOtherRoundsAsync);
-        Add("Compare strips", CompareStripsAsync);
-        Add("Extract", ExtractAsync);
-        if (_files.SupportsImageFolder) Add("Open exports folder", _files.OpenLastSavedFolderAsync);
+        else controls.Children.Add(stripControls);
+        stack.Children.Add(controls);
+        if (DeviceInfo.Idiom == DeviceIdiom.Phone) stack.Children.Add(stripControls);
         return stack;
     }
 
     private View BuildReview()
     {
         var grid = new Grid { RowDefinitions = { new RowDefinition(GridLength.Auto),
-            new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto),
             new RowDefinition(GridLength.Star) }, RowSpacing = 4 };
-        var header = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        header.Children.Add(_counts);
-        _filterPicker.ItemsSource = new[] { "Unreviewed", "Candidates", "Winners", "Rejected", "All" };
-        _filterPicker.WidthRequest = 145;
-        StoryStripDialogs.StylePicker(_filterPicker);
-        _filterPicker.SelectedIndexChanged += async (_, _) =>
-        {
-            if (_updatingPickers || _filterPicker.SelectedItem is not string filter) return;
-            _project.ReviewFilter = filter;
-            _project.ReviewPage = 1;
-            await _store.SaveAsync(_project); RefreshReview();
-        };
-        header.Children.Add(_filterPicker);
-        var reviewOne = StoryStripDialogs.Button("Review one");
-        reviewOne.Clicked += async (_, _) => await ShowReviewAsync();
-        header.Children.Add(reviewOne);
-        Grid.SetRow(header, 0); grid.Children.Add(header);
-        var bulk = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        foreach (var (name, status) in new[] { ("Candidate", "Candidate"), ("Winner", "Winner"),
-                     ("Reject", "Rejected"), ("Unreviewed", "Unreviewed") })
-        {
-            var button = StoryStripDialogs.Button(name);
-            button.Clicked += async (_, _) =>
-            {
-                var frames = _reviewGrid.SelectedItems?.OfType<StoryTile>().Select(t => t.Frame).ToList() ?? [];
-                foreach (var frame in frames) { _undo.Push((frame.Id, frame.Review)); frame.Review = status; }
-                await _store.SaveAsync(_project);
-                foreach (var frame in frames) UpdateReviewTile(frame);
-            };
-            bulk.Children.Add(button);
-        }
-        var undo = StoryStripDialogs.Button("Undo");
-        undo.Clicked += async (_, _) => await UndoReviewAsync();
-        bulk.Children.Add(undo);
-        Grid.SetRow(bulk, 1); grid.Children.Add(bulk);
         var paging = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
         var previousPage = StoryStripDialogs.Button("← Prev");
@@ -230,8 +163,8 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
             _project.ReviewPage = Math.Max(1, page); RefreshReview(); await _store.SaveAsync(_project);
         };
         foreach (var view in new View[] { previousPage, _reviewPageLabel, nextPage, size, _reviewGoPage, go }) paging.Children.Add(view);
-        Grid.SetRow(paging, 2); grid.Children.Add(paging);
-        Grid.SetRow(_reviewGrid, 3); grid.Children.Add(_reviewGrid);
+        Grid.SetRow(paging, 0); grid.Children.Add(paging);
+        Grid.SetRow(_reviewGrid, 1); grid.Children.Add(_reviewGrid);
         return grid;
     }
 
@@ -239,7 +172,6 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     {
         var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 315 : 340,
             RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto),
                 new RowDefinition(GridLength.Auto) }, RowSpacing = 2 };
         var image = new Image { Aspect = Aspect.AspectFit };
         image.SetBinding(Image.SourceProperty, nameof(StoryTile.Path));
@@ -248,7 +180,7 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         {
             if ((sender as Image)?.BindingContext is StoryTile item)
             {
-                _reviewIndex = OrderedFrames(_project.Frames.Where(f => f.RoundId == ActiveRound.Id))
+                _reviewIndex = OrderedFrames(_project.Frames.Where(f => f.Review != "Rejected"))
                     .ToList().FindIndex(f => f.Id == item.Frame.Id);
                 await ShowReviewAsync();
             }
@@ -285,25 +217,6 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         };
         actions.Add(place, 1, 0);
         Grid.SetRow(actions, 2); tile.Children.Add(actions);
-        var nextFrom = StoryStripDialogs.Button("Generate next from this");
-        nextFrom.MinimumHeightRequest = 36;
-        nextFrom.FontSize = 11;
-        nextFrom.Padding = new Thickness(2);
-        nextFrom.Clicked += async (sender, _) =>
-        {
-            if ((sender as Button)?.BindingContext is StoryTile item) await RunAsync(() => GenerateNextFromAsync(item.Frame));
-        };
-        Grid.SetRow(nextFrom, 3); tile.Children.Add(nextFrom);
-        var gridFromFrame = StoryStripDialogs.Button("Grid from this frame");
-        gridFromFrame.MinimumHeightRequest = 36;
-        gridFromFrame.FontSize = 11;
-        gridFromFrame.Padding = new Thickness(2);
-        gridFromFrame.Clicked += async (sender, _) =>
-        {
-            if ((sender as Button)?.BindingContext is StoryTile item)
-                await RunAsync(() => MakeGridAsync(item.Frame));
-        };
-        Grid.SetRow(gridFromFrame, 4); tile.Children.Add(gridFromFrame);
         return tile;
     }
 
@@ -373,22 +286,12 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         return card;
     }
 
-    private async Task NewRoundAsync(string? stripId = null, int position = -1)
-    {
-        stripId ??= ActiveStrip.Id;
-        if (position < 0) position = NextEmptyPosition(ActiveStrip);
-        var round = new StoryRound { Name = $"Frame {position + 1} options",
-            TargetStripId = stripId, TargetPosition = position };
-        _project.Rounds.Add(round); _project.ActiveRoundId = round.Id;
-        _project.ReviewFilter = "Unreviewed";
-        await SaveRefreshAsync();
-    }
-
     private async Task<bool> PlaceAsync(StoryFrame frame, int? suggestedPosition = null)
     {
         var strip = ActiveStrip;
-        int defaultPosition = suggestedPosition ?? (ActiveRound.TargetStripId == strip.Id && ActiveRound.TargetPosition >= 0
-            ? ActiveRound.TargetPosition : _project.SelectedSlot >= 0 ? _project.SelectedSlot : NextEmptyPosition(strip));
+        int defaultPosition = suggestedPosition ?? (_project.Rounds.FirstOrDefault(r => r.Id == frame.RoundId) is { } sourceRound &&
+            sourceRound.TargetStripId == strip.Id && sourceRound.TargetPosition >= 0
+            ? sourceRound.TargetPosition : _project.SelectedSlot >= 0 ? _project.SelectedSlot : NextEmptyPosition(strip));
         int? slot = await ChoosePositionAsync(strip, defaultPosition);
         if (slot == null) return false;
         while (strip.Slots.Count < slot.Value) strip.Slots.Add(null);
@@ -420,25 +323,21 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
     private void RefreshPickers()
     {
         _updatingPickers = true;
-        _roundPicker.ItemsSource = _project.Rounds.Select(r => r.TargetPosition >= 0
-            ? $"{r.Name} · Frame {r.TargetPosition + 1}" : r.Name).ToList();
-        _roundPicker.SelectedIndex = _project.Rounds.FindIndex(r => r.Id == _project.ActiveRoundId);
         _stripPicker.ItemsSource = _project.Strips.Select(s => s.Name).ToList();
         _stripPicker.SelectedIndex = _project.Strips.FindIndex(s => s.Id == _project.ActiveStripId);
-        _filterPicker.SelectedItem = _project.ReviewFilter;
         _updatingPickers = false;
     }
 
     private void RefreshReview()
     {
-        UpdateCounts();
-        var frames = OrderedFrames(_project.Frames.Where(MatchesFilter)).ToList();
+        var frames = OrderedFrames(_project.Frames.Where(f => f.Review != "Rejected")).ToList();
         int size = _project.ReviewPageSize is 12 or 24 or 48 or 96 ? _project.ReviewPageSize : 24;
         int pages = Math.Max(1, (frames.Count + size - 1) / size);
         _project.ReviewPage = Math.Clamp(_project.ReviewPage, 1, pages);
-        _reviewPageLabel.Text = $"Page {_project.ReviewPage} of {pages} · {frames.Count} frames";
+        _reviewPageLabel.Text = $"Page {_project.ReviewPage} of {pages} ? {frames.Count} frames";
         _tiles = new ObservableCollection<StoryTile>(frames.Skip((_project.ReviewPage - 1) * size).Take(size)
-            .Select(frame => new StoryTile(frame, _store.ImagePath(_project, frame.ThumbnailFile))));
+            .Select(frame => new StoryTile(frame, _store.ImagePath(_project, frame.ThumbnailFile),
+                _project.Rounds.FirstOrDefault(round => round.Id == frame.RoundId)?.Name ?? "Start image")));
         _reviewGrid.ItemsSource = _tiles;
     }
 
@@ -450,24 +349,6 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         return source.OrderByDescending(f => f.ImportedUtc != default ? f.ImportedUtc :
                 imported.GetValueOrDefault(f.GridId, DateTime.MinValue))
             .ThenByDescending(f => order.GetValueOrDefault(f.Id));
-    }
-
-    private bool MatchesFilter(StoryFrame frame) => frame.RoundId == ActiveRound.Id &&
-        (_project.ReviewFilter == "All" || frame.Review == (_project.ReviewFilter switch
-        {
-            "Candidates" => "Candidate", "Winners" => "Winner", "Rejected" => "Rejected",
-            _ => "Unreviewed"
-        }));
-
-    private void UpdateCounts()
-    {
-        var frames = _project.Frames.Where(f => f.RoundId == ActiveRound.Id).ToList();
-        _counts.Text = $"{ActiveRound.Name}: {frames.Count} frames · {frames.Count(f => f.Review == "Unreviewed")} to review · {frames.Count(f => f.Review == "Candidate")} candidates · {frames.Count(f => f.Review == "Winner")} winners";
-    }
-
-    private void UpdateReviewTile(StoryFrame frame)
-    {
-        RefreshReview();
     }
 
     private void RefreshStrip()
@@ -520,13 +401,6 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
                 var slotActions = new HorizontalStackLayout { Spacing = 2 };
                 slotActions.Children.Add(StoryStripDialogs.Label(
                     $"{i + 1}{(frame == null ? " · empty" : "")}", ThemeKey.CardText1, 11));
-                if (frame != null)
-                {
-                    var menu = StoryStripDialogs.Button("⋯", ThemeKey.NeutralButtonBackground);
-                    menu.WidthRequest = 44; menu.Padding = new Thickness(1);
-                    menu.Clicked += async (_, _) => await RunAsync(() => OpenStripSlotMenuAsync(index));
-                    slotActions.Children.Add(menu);
-                }
                 contents.Add(slotActions, 0, 1);
             }
             slot.Content = contents;
@@ -581,11 +455,11 @@ public sealed partial class StoryStripWorkspacePage : ModeThemedPage
         catch (Exception ex) { await StoryStripDialogs.NoticeAsync(this, "Story strips", ex.Message); }
     }
 
-    private sealed class StoryTile(StoryFrame frame, string path) : INotifyPropertyChanged
+    private sealed class StoryTile(StoryFrame frame, string path, string source = "") : INotifyPropertyChanged
     {
         public StoryFrame Frame { get; } = frame;
         public string Path { get; } = path;
-        public string Caption => $"R{Frame.Row + 1} C{Frame.Column + 1} · {Frame.Review}";
+        public string Caption => $"{source} · R{Frame.Row + 1} C{Frame.Column + 1}";
         public event PropertyChangedEventHandler? PropertyChanged;
         public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Caption)));
     }

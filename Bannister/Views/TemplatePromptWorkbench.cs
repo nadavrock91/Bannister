@@ -15,6 +15,16 @@ public sealed class TemplatePromptRegistration
     public Func<PromptTemplateDefinition, Task>? MirrorTemplateDeleteAsync { get; init; }
     public Func<Task<IReadOnlyList<PromptGenerationDefinition>>>? LoadGenerationsAsync { get; init; }
     public Func<IReadOnlyList<PromptListItem>, Task<string?>>? MirrorGenerationSaveAsync { get; init; }
+    public IReadOnlyList<PromptTemplateExternalSource> ExternalSources { get; init; } = [];
+}
+
+public sealed class PromptTemplateExternalSource
+{
+    public required string Key { get; init; }
+    public required string DisplayName { get; init; }
+    public required Func<Task<IReadOnlyList<PromptTemplateDefinition>>> ListAsync { get; init; }
+    public required Func<string, Task<PromptTemplateDefinition?>> ResolveAsync { get; init; }
+    public Func<Task>? ManageAsync { get; init; }
 }
 
 // Caller registrations supply defaults, context and any synced legacy adapters.
@@ -51,8 +61,31 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
         var imports = registration.LoadImportsAsync == null ? null : await registration.LoadImportsAsync();
         var saved = await store.GetTemplatesAsync(registration.Username, registration.Kind, imports,
             registration.RefreshImports);
-        return registration.Defaults.Concat(saved).ToList();
+        var result = registration.Defaults.Concat(saved).ToList();
+        foreach (var source in registration.ExternalSources)
+            foreach (var template in await source.ListAsync())
+            {
+                template.ExternalSourceKey = source.Key;
+                result.Add(template);
+            }
+        return result;
     }
+
+    public async Task<PromptTemplateDefinition?> ResolveTemplateAsync(PromptTemplateDefinition template)
+    {
+        if (template.ExternalSourceKey.Length == 0) return template;
+        var source = registration.ExternalSources.FirstOrDefault(item => item.Key == template.ExternalSourceKey);
+        if (source == null) return null;
+        var current = await source.ResolveAsync(template.Id);
+        if (current != null) current.ExternalSourceKey = source.Key;
+        return current;
+    }
+
+    public string PickerName(PromptTemplateDefinition template) =>
+        template.ExternalSourceKey.Length > 0
+            ? $"{registration.ExternalSources.FirstOrDefault(source => source.Key == template.ExternalSourceKey)?.DisplayName ?? template.ExternalSourceKey} · {template.Name}"
+            :
+        template.Name + (template.Kind == "any" ? " · any" : "");
 
     public View CreateManagerView()
     {
@@ -80,6 +113,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
             var templates = await GetTemplatesAsync();
             foreach (var template in templates)
             {
+                if (template.ExternalSourceKey.Length > 0) continue;
                 var row = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
                 row.Children.Add(TextLabel($"{template.Name}{(template.IsBuiltIn ? " Â· built-in" :
                     template.Kind == "any" ? " Â· any purpose" : "")}"));
@@ -116,6 +150,16 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
                     row.Children.Add(delete);
                 }
                 list.Children.Add(row);
+            }
+            foreach (var source in registration.ExternalSources.Where(item => item.ManageAsync != null))
+            {
+                var manageSource = ActionButton($"Edit in {source.DisplayName}");
+                manageSource.Clicked += async (_, _) =>
+                {
+                    await source.ManageAsync!();
+                    await Refresh();
+                };
+                list.Children.Add(manageSource);
             }
         }
         _refreshManager = Refresh;
@@ -167,7 +211,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
         if (templates.Count == 0) return null;
         string? last = await store.GetLastUsedAsync(registration.Username, registration.Kind);
         var picker = (new Picker { Title = "Prompt template",
-            ItemsSource = templates.Select(t => t.Name + (t.Kind == "any" ? " Â· any" : "")).ToList(),
+            ItemsSource = templates.Select(PickerName).ToList(),
             SelectedIndex = Math.Max(0, templates.FindIndex(t => t.Id == last)) })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
@@ -184,19 +228,20 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
             if (picker.SelectedIndex < 0) return;
             var chosen = templates[picker.SelectedIndex];
             await store.SetLastUsedAsync(registration.Username, registration.Kind, chosen.Id);
-            popup?.Close(); done.TrySetResult(chosen);
+            var current = await ResolveTemplateAsync(chosen);
+            popup?.Close(); done.TrySetResult(current);
         };
         popup = ViewportPopup.Show(page, picker, footer, TextLabel("Choose prompt template", 18), 650, 400);
         return await done.Task;
     }
 
-    public async Task<(Picker Picker, IReadOnlyList<PromptTemplateDefinition> Templates)> CreatePickerAsync()
+    public async Task<(Picker Picker, List<PromptTemplateDefinition> Templates)> CreatePickerAsync()
     {
-        var templates = await GetTemplatesAsync();
+        var templates = (await GetTemplatesAsync()).ToList();
         string? last = await store.GetLastUsedAsync(registration.Username, registration.Kind);
         var picker = (new Picker { Title = "Prompt template",
-            ItemsSource = templates.Select(t => t.Name + (t.Kind == "any" ? " · any" : "")).ToList(),
-            SelectedIndex = Math.Max(0, templates.ToList().FindIndex(t => t.Id == last)) })
+            ItemsSource = templates.Select(PickerName).ToList(),
+            SelectedIndex = Math.Max(0, templates.FindIndex(t => t.Id == last)) })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);

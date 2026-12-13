@@ -34,10 +34,32 @@ public class QuickAccessActionService
                 .OrderBy(a => a.SortOrder)
                 .ToListAsync();
         }
+        catch (SQLiteException ex) when (_db.IsReadOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+             ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return new List<QuickAccessAction>();
+        }
         catch (SQLiteException ex) when (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
         {
             return new List<QuickAccessAction>();
         }
+    }
+
+    public async Task<bool> UpdatePromptAsync(int id, string username, string title, string promptText)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        var action = await conn.Table<QuickAccessAction>()
+            .Where(item => item.Id == id && item.Username == username)
+            .FirstOrDefaultAsync();
+        if (action == null || action.ActionType is not ("prompt_wrap" or "copy_to_clipboard")) return false;
+        action.Title = title;
+        action.PromptText = promptText;
+        await conn.UpdateAsync(action);
+        return true;
     }
 
     public async Task<int> CreateAsync(

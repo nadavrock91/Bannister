@@ -75,19 +75,18 @@ public sealed partial class StoryStripWorkspacePage
         bool roundCreated = false;
         close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
 
-        bool TryPrompt(out string prompt)
+        async Task<string?> TryPromptAsync()
         {
-            prompt = "";
             string idea = (concept.Text ?? "").ReplaceLineEndings("\n").Trim();
             string person = (character.Text ?? "").ReplaceLineEndings("\n").Trim();
             string ratio = (aspect.Text ?? "").ReplaceLineEndings("\n").Trim();
             string[] parts = ratio.Split(':');
-            if (idea.Length == 0 || person.Length == 0 || parts.Length != 2 ||
+            if ((!promptSelection.IsExternal && (idea.Length == 0 || person.Length == 0)) || parts.Length != 2 ||
                 !int.TryParse(parts[0], out int width) || !int.TryParse(parts[1], out int height) ||
                 width <= 0 || height <= 0)
             {
-                status.Text = "Enter a concept, character description, and aspect ratio such as 9:16.";
-                return false;
+                status.Text = "Enter an aspect ratio such as 9:16. The built-in template also needs a concept and character.";
+                return null;
             }
             var chosen = new StoryGridPreset { Rows = selected.Rows, Columns = selected.Columns,
                 RowsAreStrips = selected.RowsAreStrips, AspectRatio = ratio };
@@ -105,12 +104,10 @@ public sealed partial class StoryStripWorkspacePage
             IReadOnlyList<PromptContextBlock> context = referenceFrame == null ? [] :
                 [new("reference", "Use the attached frame as the visual reference for variations or follow-ups. Preserve its character design, setting and visual continuity.",
                     AppendIfUnused: true)];
-            prompt = TemplatePromptBuilder.Build(WithEditorBody(promptSelection,
-                    (template.Text ?? "").ReplaceLineEndings("\n").Trim()),
-                placeholders, context, SelectedDoNots(promptSelection));
-            if (prompt.Length > 0) return true;
+            string prompt = await BuildStoryPromptAsync(promptSelection, template, placeholders, context);
+            if (prompt.Length > 0) return prompt;
             status.Text = "Enter a prompt template.";
-            return false;
+            return null;
         }
 
         async Task SaveProjectStateAsync()
@@ -119,7 +116,8 @@ public sealed partial class StoryStripWorkspacePage
             string ratio = (aspect.Text ?? "").ReplaceLineEndings("\n").Trim();
             _project.GridConcept = idea;
             _project.MainCharacterDescription = (character.Text ?? "").ReplaceLineEndings("\n").Trim();
-            _project.MakeGridPrompt = (template.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (!promptSelection.IsExternal)
+                _project.MakeGridPrompt = (template.Text ?? "").ReplaceLineEndings("\n").Trim();
             await SavePromptDraftAsync(promptSelection, _project.MakeGridPrompt);
             _project.GridAspectRatio = ratio;
             selected.AspectRatio = ratio;
@@ -132,7 +130,8 @@ public sealed partial class StoryStripWorkspacePage
             };
             if (!roundCreated)
             {
-                string shortIdea = idea.Length > 36 ? idea[..36].TrimEnd() + "…" : idea;
+                string sourceName = idea.Length > 0 ? idea : promptSelection.Selected.Name;
+                string shortIdea = sourceName.Length > 36 ? sourceName[..36].TrimEnd() + "…" : sourceName;
                 var round = new StoryRound { Name = $"{selected.Columns}×{selected.Rows} grid · {shortIdea}",
                     TargetStripId = ActiveStrip.Id, TargetPosition = NextEmptyPosition(ActiveStrip) };
                 _project.Rounds.Add(round);
@@ -147,7 +146,8 @@ public sealed partial class StoryStripWorkspacePage
         bool busy = false;
         async Task ActAsync(string action)
         {
-            if (!TryPrompt(out string prompt)) return;
+            string? prompt = await TryPromptAsync();
+            if (prompt == null) return;
             if (busy) return;
             busy = true;
             try

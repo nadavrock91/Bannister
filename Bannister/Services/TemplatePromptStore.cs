@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
 using Bannister.Models;
 
 namespace Bannister.Services;
@@ -15,6 +16,8 @@ public sealed class PromptTemplateDefinition
     public string ExtraDoNots { get; set; } = "";
     public string MigrationKey { get; set; } = "";
     public bool IsBuiltIn { get; set; }
+    [JsonIgnore]
+    public string ExternalSourceKey { get; set; } = "";
 }
 
 public sealed class PromptGenerationDefinition

@@ -8,9 +8,6 @@ public sealed partial class StoryStripWorkspacePage
     {
         var files = await _files.PickImagesAsync();
         if (files.Count == 0) return;
-        var pool = await ChooseImportPoolAsync();
-        if (pool == null) return;
-
         var projectPresets = _project.Presets.Select(p => new GridCutPreset
         {
             Name = p.Name, Rows = p.Rows, Columns = p.Columns, Margin = p.Margin,
@@ -128,6 +125,7 @@ public sealed partial class StoryStripWorkspacePage
                     RowsAreStrips = rowMode.IsToggled,
                     AspectRatio = selected.AspectRatio
                 };
+                var pool = await EnsurePoolAsync(ActiveStrip.Id, NextEmptyPosition(ActiveStrip), true);
                 await _store.ImportCutAsync(_project, pool, output, configuration,
                     (generatedWith.Text ?? "").ReplaceLineEndings("\n"));
                 _project.LastGridConfiguration = configuration;

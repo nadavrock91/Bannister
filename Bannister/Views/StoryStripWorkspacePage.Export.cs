@@ -76,33 +76,39 @@ public sealed partial class StoryStripWorkspacePage
         body.Children.Add(editor);
         var copy = StoryStripDialogs.Button("Copy prompt");
         body.Children.Add(copy);
-        string Prompt()
+        async Task<string> PromptAsync()
         {
             var selected = presets.SelectedIndex >= 0 ? _project.Presets[presets.SelectedIndex] : preset;
             string storyContext = $"Story: {_project.Name}\nStrip: {strip.Name}\n" +
                 (alternative ? $"Missing position: {position + 1}. Use the preceding and following numbered frames as context.\n"
                     : $"Continue after frame {count}.\n") +
                 $"Grid configuration: {selected.Rows} rows × {selected.Columns} columns; aspect {selected.AspectRatio}; outer margin {selected.Margin}px, gutter {selected.Gutter}px.";
-            return TemplatePromptBuilder.Build(WithEditorBody(promptSelection,
-                    (editor.Text ?? "").ReplaceLineEndings("\n").Trim()),
+            return await BuildStoryPromptAsync(promptSelection, editor,
                 new Dictionary<string, string>
                 {
                     ["story"] = _project.Name, ["strip"] = strip.Name,
+                    ["concept"] = _project.GridConcept, ["character"] = _project.MainCharacterDescription,
                     ["frame_count"] = count.ToString(), ["target_position"] = (position + 1).ToString(),
                     ["rows"] = selected.Rows.ToString(), ["columns"] = selected.Columns.ToString(),
                     ["cols"] = selected.Columns.ToString(), ["panelCount"] = (selected.Rows * selected.Columns).ToString(),
                     ["aspect"] = selected.AspectRatio, ["margin"] = selected.Margin.ToString(),
                     ["gutter"] = selected.Gutter.ToString()
-                }, [new PromptContextBlock("story_context", storyContext, AppendIfUnused: true)],
-                SelectedDoNots(promptSelection));
+                }, [new PromptContextBlock("story_context", storyContext, AppendIfUnused: true)]);
         }
         copy.Clicked += async (_, _) =>
         {
-            if (alternative) _project.AlternativePrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
-            else _project.NextPrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
-            await SavePromptDraftAsync(promptSelection, alternative ? _project.AlternativePrompt : _project.NextPrompt);
-            await _store.SaveAsync(_project);
-            await promptSelection.Workbench.CopyBuiltAsync(Prompt(), "Story prompt copied.");
+            try
+            {
+                if (!promptSelection.IsExternal)
+                {
+                    if (alternative) _project.AlternativePrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                    else _project.NextPrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                }
+                await SavePromptDraftAsync(promptSelection, alternative ? _project.AlternativePrompt : _project.NextPrompt);
+                await _store.SaveAsync(_project);
+                await promptSelection.Workbench.CopyBuiltAsync(await PromptAsync(), "Story prompt copied.");
+            }
+            catch (Exception ex) { await StoryStripDialogs.NoticeAsync(this, "Prompt unavailable", ex.Message); }
         };
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         var cancel = StoryStripDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
@@ -118,13 +124,16 @@ public sealed partial class StoryStripWorkspacePage
             {
                 var selected = presets.SelectedIndex >= 0 ? _project.Presets[presets.SelectedIndex] : preset;
                 _project.LastPresetId = selected.Id;
-                if (alternative) _project.AlternativePrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
-                else _project.NextPrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                if (!promptSelection.IsExternal)
+                {
+                    if (alternative) _project.AlternativePrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                    else _project.NextPrompt = (editor.Text ?? "").ReplaceLineEndings("\n").Trim();
+                }
                 await SavePromptDraftAsync(promptSelection, alternative ? _project.AlternativePrompt : _project.NextPrompt);
                 string image = await _store.BuildNumberedImageAsync(_project, frames, 520, false,
                     alternative ? position : -1);
                 string package = await _store.PackageAsync(alternative ? "alternatives" : "next_events",
-                    [(image, "context.png")], Prompt());
+                    [(image, "context.png")], await PromptAsync());
                 if (sharing) await _files.ShareFileAsync(package, "Story context");
                 else if (await _files.SaveFileAsync(package, Path.GetFileName(package)) == null) return;
                 await EnsurePoolAsync(strip.Id, alternative ? position : count, true);
