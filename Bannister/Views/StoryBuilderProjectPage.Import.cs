@@ -9,11 +9,6 @@ public sealed partial class StoryBuilderProjectPage
         IReadOnlyList<GridCuttingSource> Sources(IReadOnlyList<AgentBatchInputFile> inputs) =>
             inputs.Select(file => new GridCuttingSource(file.FileName, file.OpenReadAsync,
                 file.OriginalPath)).ToList();
-        var initialSources = OperatingSystem.IsAndroid() &&
-            Preferences.Default.Get("grid_cut_delete_sources", false)
-            ? await _files.PickDeletableImagesAsync()
-            : Sources(await _files.PickImagesAsync());
-        if (initialSources.Count == 0) return;
         var projectPresets = _project.Presets.Select(p => new GridCutPreset
         {
             Name = p.Name, Rows = p.Rows, Columns = p.Columns, Margin = p.Margin,
@@ -93,12 +88,12 @@ public sealed partial class StoryBuilderProjectPage
             CropButtonText = "Split and import selected panels",
             ExtraFieldsTitle = "Story settings",
             ExtraFields = extra,
-            InitialSources = initialSources,
             PickSourcesAsync = async () => Sources(await _files.PickImagesAsync()),
             PickDeletableSourcesAsync = OperatingSystem.IsAndroid()
                 ? _files.PickDeletableImagesAsync : null,
             DeleteSourcesAsync = OperatingSystem.IsAndroid()
                 ? _files.DeletePickedImagesAsync : null,
+            SourceFolderPlatform = _files,
             ImportedPresets = projectPresets,
             InitialPreset = initial,
             InitializeAsync = async () =>

@@ -7,6 +7,7 @@ namespace Bannister.Platforms.Windows;
 public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
 {
     private const string LastFolderKey = "agent_batch_last_export_folder";
+    private const string GridSourceFolderKey = "grid_cut_source_folder";
     private static readonly HashSet<string> ImageExtensions =
         [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"];
 
@@ -40,6 +41,58 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
             sources.Select(source => new GridSourceDeleteResult(source,
                 GridSourceDeleteStatus.NotPossible,
                 "Windows sources are deleted immediately by the cutter after saving.")).ToList());
+
+    public Task<GridSourceFolder?> GetGridSourceFolderAsync()
+    {
+        string path = Preferences.Default.Get(GridSourceFolderKey, "");
+        return Task.FromResult<GridSourceFolder?>(Directory.Exists(path)
+            ? new GridSourceFolder(Path.GetFileName(path), path) : null);
+    }
+
+    public async Task<GridSourceFolder?> ChooseGridSourceFolderAsync()
+    {
+        var selected = await FolderPicker.Default.PickAsync(CancellationToken.None);
+        if (!selected.IsSuccessful || !Directory.Exists(selected.Folder.Path)) return null;
+        string path = selected.Folder.Path;
+        Preferences.Default.Set(GridSourceFolderKey, path);
+        return new GridSourceFolder(Path.GetFileName(path), path);
+    }
+
+    public Task<IReadOnlyList<GridCuttingSource>> LoadGridSourceFolderAsync(GridSourceFolder folder)
+    {
+        if (!Directory.Exists(folder.Id)) throw new GridSourceFolderAccessException("The source folder is unavailable. Choose it again.");
+        IReadOnlyList<GridCuttingSource> sources = Directory.EnumerateFiles(folder.Id, "*", SearchOption.TopDirectoryOnly)
+            .Where(path => new[] { ".jpg", ".jpeg", ".png", ".webp" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+            .OrderBy(File.GetLastWriteTimeUtc).ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Select(path => new GridCuttingSource(Path.GetFileName(path),
+                () => Task.FromResult<Stream>(File.OpenRead(path)), path, SourceFolderId: folder.Id)).ToList();
+        return Task.FromResult(sources);
+    }
+
+    public Task<GridSourceActionResult> ProcessGridSourceAsync(GridCuttingSource source, GridSourceAfterCrop action)
+    {
+        if (action == GridSourceAfterCrop.Keep)
+            return Task.FromResult(new GridSourceActionResult(source, GridSourceActionStatus.Kept));
+        try
+        {
+            if (source.OriginalPath is not { } path || source.SourceFolderId is not { } folder ||
+                !File.Exists(path) || !Path.GetFullPath(path).StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Source is no longer in the selected folder.");
+            if (action == GridSourceAfterCrop.Delete)
+            {
+                File.Delete(path);
+                return Task.FromResult(new GridSourceActionResult(source, GridSourceActionStatus.Deleted));
+            }
+            string targetFolder = Path.Combine(folder, "cropped");
+            Directory.CreateDirectory(targetFolder);
+            string target = Path.Combine(targetFolder, source.Name);
+            for (int i = 2; File.Exists(target); i++)
+                target = Path.Combine(targetFolder, $"{Path.GetFileNameWithoutExtension(source.Name)}_{i}{Path.GetExtension(source.Name)}");
+            File.Move(path, target);
+            return Task.FromResult(new GridSourceActionResult(source, GridSourceActionStatus.Moved, target));
+        }
+        catch (Exception ex) { return Task.FromResult(new GridSourceActionResult(source, GridSourceActionStatus.Failed, ex.Message)); }
+    }
 
     public async Task<IReadOnlyList<AgentBatchInputFile>> PickImageFolderAsync()
     {

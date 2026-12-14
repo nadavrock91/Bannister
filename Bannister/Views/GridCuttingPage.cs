@@ -29,6 +29,7 @@ public sealed class GridCuttingOptions
     public Func<Task<IReadOnlyList<GridCuttingSource>>>? PickDeletableSourcesAsync { get; init; }
     public Func<IReadOnlyList<GridCuttingSource>, Task<IReadOnlyList<GridSourceDeleteResult>>>?
         DeleteSourcesAsync { get; init; }
+    public IAgentBatchFilePlatform? SourceFolderPlatform { get; init; }
     public Func<Task>? InitializeAsync { get; init; }
     public Func<Task<string?>>? BeforeCropAsync { get; init; }
     public Action<GridCutPreset>? OnPresetSelected { get; init; }
@@ -68,6 +69,10 @@ public class GridCuttingPage : ModeThemedPage
     private readonly List<string> _failures = [];
     private readonly List<GridCuttingSource> _pendingSourceDeletes = [];
     private readonly List<GridSourceDeleteResult> _sourceDeleteResults = [];
+    private readonly List<GridSourceActionResult> _folderActionResults = [];
+    private GridSourceFolder? _sourceFolder;
+    private GridSourceAfterCrop _folderAction;
+    private Label _folderLabel = null!;
     private Entry _widthEntry = null!;
     private Entry _heightEntry = null!;
     private Entry _stepEntry = null!;
@@ -134,6 +139,8 @@ public class GridCuttingPage : ModeThemedPage
         }
         _step = Math.Clamp(Preferences.Default.Get("grid_cut_step", 5), 1, 1000);
         _deleteSources = Preferences.Default.Get("grid_cut_delete_sources", false);
+        _folderAction = Enum.TryParse<GridSourceAfterCrop>(Preferences.Default.Get("grid_cut_folder_action", "MoveToCropped"), out var action)
+            ? action : GridSourceAfterCrop.MoveToCropped;
         Title = options.Title;
 
         BuildUI();
@@ -190,6 +197,12 @@ public class GridCuttingPage : ModeThemedPage
             }
             _initialApplied = true;
             if (_options.InitializeAsync != null) await _options.InitializeAsync();
+            if (_options.SourceFolderPlatform != null)
+            {
+                try { _sourceFolder = await _options.SourceFolderPlatform.GetGridSourceFolderAsync(); }
+                catch (GridSourceFolderAccessException) { _sourceFolder = null; }
+                UpdateFolderLabel();
+            }
             if (_source == null && _options.InitialSources.Count > 0)
             {
                 _sources = _options.InitialSources;
@@ -202,7 +215,7 @@ public class GridCuttingPage : ModeThemedPage
             _statusLabel.IsVisible = true;
             _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText,
                 ThemeKey.PageText1, classifyPageText: true);
-            await DisplayAlert("Cannot load grid cutter", ex.Message, "OK");
+            await MediaDialogs.NoticeAsync(this, "Cannot load grid cutter", ex.Message);
         }
     }
 
@@ -335,6 +348,41 @@ public class GridCuttingPage : ModeThemedPage
         v.Children.Add(_pickButton);
         _imageInfoLabel = (new Label { Text = "No image selected.", FontSize = 12 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         v.Children.Add(_imageInfoLabel);
+        if (_options.SourceFolderPlatform != null)
+        {
+            var choose = (new Button { Text = "Choose / change source folder" })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+            choose.Clicked += async (_, _) => await ChooseSourceFolderAsync();
+            var load = (new Button { Text = "Load from folder" })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            load.Clicked += async (_, _) => await LoadFromFolderAsync();
+            v.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { choose, load } });
+            _folderLabel = (new Label { Text = "No source folder chosen.", LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+            v.Children.Add(_folderLabel);
+            v.Children.Add((new Label { Text = "After cropping a folder image" })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+            var actionPicker = MediaDialogs.StylePicker(new Picker { Title = "After cropping" });
+            actionPicker.Items.Add("Move to cropped subfolder");
+            actionPicker.Items.Add("Delete");
+            actionPicker.Items.Add("Keep");
+            actionPicker.SelectedIndex = _folderAction switch
+            {
+                GridSourceAfterCrop.Delete => 1, GridSourceAfterCrop.Keep => 2, _ => 0
+            };
+            actionPicker.SelectedIndexChanged += (_, _) =>
+            {
+                _folderAction = actionPicker.SelectedIndex switch
+                {
+                    1 => GridSourceAfterCrop.Delete, 2 => GridSourceAfterCrop.Keep,
+                    _ => GridSourceAfterCrop.MoveToCropped
+                };
+                Preferences.Default.Set("grid_cut_folder_action", _folderAction.ToString());
+            };
+            v.Children.Add(actionPicker);
+        }
         _deleteSourceSwitch = new Switch { IsToggled = _deleteSources };
         _deleteSourceSwitch.Toggled += async (_, _) =>
         {
@@ -571,11 +619,8 @@ public class GridCuttingPage : ModeThemedPage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         savePresetBtn.Clicked += async (_, _) =>
         {
-            string? name = await DisplayPromptAsync(
-                "Save Preset",
-                $"Name for {_cellW}×{_cellH}:",
-                "Save", "Cancel",
-                placeholder: "e.g. Instagram Square");
+            string? name = await MediaDialogs.TextAsync(this,
+                $"Save preset for {_cellW} × {_cellH}", "");
             if (string.IsNullOrWhiteSpace(name)) return;
 
             var saved = new GridCutPreset
@@ -603,13 +648,13 @@ public class GridCuttingPage : ModeThemedPage
             if (_presetPicker.SelectedIndex < 0 ||
                 _presetPicker.SelectedIndex >= _presets.Count)
             {
-                await DisplayAlert("No preset selected",
-                    "Select a preset from the list first.", "OK");
+                await MediaDialogs.NoticeAsync(this, "No preset selected",
+                    "Select a preset from the list first.");
                 return;
             }
             var p = _presets[_presetPicker.SelectedIndex];
-            bool confirm = await DisplayAlert("Delete Preset",
-                $"Delete '{p.Name}'?", "Delete", "Cancel");
+            bool confirm = await MediaDialogs.ConfirmAsync(this, "Delete Preset",
+                $"Delete '{p.Name}'?", "Delete");
             if (!confirm) return;
             await _presetService.DeletePresetAsync(_username, p.Id);
             await LoadPresetsAsync();
@@ -657,7 +702,7 @@ public class GridCuttingPage : ModeThemedPage
             if (_busy || _viewerOpening || _previewImage.Source == null || !_previewImage.IsVisible) return;
             _viewerOpening = true;
             try { await Navigation.PushAsync(new FullScreenImagePage(_previewImage.Source)); }
-            catch (Exception ex) { _viewerOpening = false; await DisplayAlert("Cannot open preview", ex.Message, "OK"); }
+            catch (Exception ex) { _viewerOpening = false; await MediaDialogs.NoticeAsync(this, "Cannot open preview", ex.Message); }
         };
         _previewImage.GestureRecognizers.Add(cropTap);
         cellCol.Children.Add(_previewImage);
@@ -734,7 +779,7 @@ public class GridCuttingPage : ModeThemedPage
                     _bottomColEdges = geo.SeparateBottom ? geo.BottomColEdges : null;
                     MainThread.BeginInvokeOnMainThread(RequestPreview);
                 })); }
-            catch (Exception ex) { _viewerOpening = false; await DisplayAlert("Cannot open preview", ex.Message, "OK"); }
+            catch (Exception ex) { _viewerOpening = false; await MediaDialogs.NoticeAsync(this, "Cannot open preview", ex.Message); }
         };
         _gridPreviewImage.GestureRecognizers.Add(gridTap);
         v.Children.Add(_gridPreviewImage);
@@ -910,11 +955,10 @@ public class GridCuttingPage : ModeThemedPage
     private async Task PickImageAsync()
     {
         if (_busy || _viewerOpening) return;
-        if (_pendingSourceDeletes.Count > 0)
+        if (_pendingSourceDeletes.Count > 0 || _source?.SourceFolderId != null)
         {
-            await DisplayAlert("Finish this queue",
-                "Finish or cancel the current queue before loading new grids, so saved sources can be deleted together.",
-                "OK");
+            await MediaDialogs.NoticeAsync(this, "Finish this queue",
+                "Finish or cancel the current queue before loading new grids, so saved sources can be processed together.");
             return;
         }
         _busy = true;
@@ -928,10 +972,72 @@ public class GridCuttingPage : ModeThemedPage
             _failures.Clear();
             _pendingSourceDeletes.Clear();
             _sourceDeleteResults.Clear();
+            _folderActionResults.Clear();
             _sources = sources;
             await LoadSourceAsync(0);
         }
-        catch (Exception ex) { await DisplayAlert("Error", $"Failed to open image: {ex.Message}", "OK"); }
+        catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Error", $"Failed to open image: {ex.Message}"); }
+        finally { _busy = false; RequestPreview(); }
+    }
+
+    private void UpdateFolderLabel()
+    {
+        if (_folderLabel != null)
+            _folderLabel.Text = _sourceFolder == null ? "No source folder chosen." :
+                $"Source folder: {_sourceFolder.Name}";
+    }
+
+    private async Task ChooseSourceFolderAsync()
+    {
+        if (_busy || _options.SourceFolderPlatform == null) return;
+        try
+        {
+            var folder = await _options.SourceFolderPlatform.ChooseGridSourceFolderAsync();
+            if (folder != null) { _sourceFolder = folder; UpdateFolderLabel(); }
+        }
+        catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Source folder", ex.Message); }
+    }
+
+    private async Task LoadFromFolderAsync()
+    {
+        if (_busy || _options.SourceFolderPlatform == null) return;
+        if (_pendingSourceDeletes.Count > 0 || _source?.SourceFolderId != null)
+        {
+            await MediaDialogs.NoticeAsync(this, "Finish this queue",
+                "Finish or cancel the current queue before loading another folder.");
+            return;
+        }
+        _busy = true;
+        try
+        {
+            try { _sourceFolder ??= await _options.SourceFolderPlatform.GetGridSourceFolderAsync(); }
+            catch (GridSourceFolderAccessException) { _sourceFolder = null; }
+            if (_sourceFolder == null)
+                _sourceFolder = await _options.SourceFolderPlatform.ChooseGridSourceFolderAsync();
+            if (_sourceFolder == null) return;
+            IReadOnlyList<GridCuttingSource> sources;
+            try { sources = await _options.SourceFolderPlatform.LoadGridSourceFolderAsync(_sourceFolder); }
+            catch (GridSourceFolderAccessException)
+            {
+                _sourceFolder = null;
+                await MediaDialogs.NoticeAsync(this, "Source folder", "Folder access was lost. Choose the folder again.");
+                _sourceFolder = await _options.SourceFolderPlatform.ChooseGridSourceFolderAsync();
+                if (_sourceFolder == null) return;
+                sources = await _options.SourceFolderPlatform.LoadGridSourceFolderAsync(_sourceFolder);
+            }
+            UpdateFolderLabel();
+            if (sources.Count == 0)
+            {
+                await MediaDialogs.NoticeAsync(this, "Source folder", "No JPG, JPEG, PNG or WEBP images are in this folder.");
+                return;
+            }
+            _gridsCropped = _panelsSaved = _sourcesDeleted = 0;
+            _failures.Clear(); _pendingSourceDeletes.Clear(); _sourceDeleteResults.Clear(); _folderActionResults.Clear();
+            _sources = sources;
+            await LoadSourceAsync(0);
+            _folderLabel.Text = $"{_sourceFolder.Name}: {sources.Count} images queued, oldest first.";
+        }
+        catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Source folder", ex.Message); }
         finally { _busy = false; RequestPreview(); }
     }
 
@@ -1179,8 +1285,7 @@ public class GridCuttingPage : ModeThemedPage
                 if (_selected[r, c]) selectedCount++;
         if (selectedCount == 0)
         {
-            await DisplayAlert("Nothing to crop",
-                "Select at least one panel first.", "OK");
+            await MediaDialogs.NoticeAsync(this, "Nothing to crop", "Select at least one panel first.");
             _busy = false;
             return;
         }
@@ -1194,7 +1299,7 @@ public class GridCuttingPage : ModeThemedPage
         catch (Exception ex) { validationError = ex.Message; }
         if (validationError != null)
         {
-            await DisplayAlert("Cannot crop", validationError, "OK");
+            await MediaDialogs.NoticeAsync(this, "Cannot crop", validationError);
             _busy = false;
             return;
         }
@@ -1267,8 +1372,7 @@ public class GridCuttingPage : ModeThemedPage
 
             if (panels.Count == 0)
             {
-                await DisplayAlert("Nothing to crop",
-                    "No valid panels could be cropped.", "OK");
+                await MediaDialogs.NoticeAsync(this, "Nothing to crop", "No valid panels could be cropped.");
                 return;
             }
 
@@ -1280,11 +1384,22 @@ public class GridCuttingPage : ModeThemedPage
             _statusLabel.IsVisible = true;
 
             if (_options.ShowSuccessAlert && _sources.Count == 1)
-                await DisplayAlert("Done", $"{panels.Count} panels saved to:\n{savedLocation}", "OK");
+                await MediaDialogs.NoticeAsync(this, "Done", $"{panels.Count} panels saved to:\n{savedLocation}");
             if (_options.AfterCropAsync != null) await _options.AfterCropAsync(this, output);
             _gridsCropped++;
             _panelsSaved += panels.Count;
-            if (_deleteSources && (_options.AllOutputsSaved?.Invoke(output) ?? true))
+            if (_source.SourceFolderId != null && _options.SourceFolderPlatform != null)
+            {
+                if (_options.AllOutputsSaved?.Invoke(output) ?? true)
+                {
+                    var outcome = await _options.SourceFolderPlatform.ProcessGridSourceAsync(_source, _folderAction);
+                    _folderActionResults.Add(outcome);
+                    if (outcome.Status == GridSourceActionStatus.Deleted) _sourcesDeleted++;
+                }
+                else _folderActionResults.Add(new(_source, GridSourceActionStatus.Failed,
+                    "some panels were not saved; source left in place"));
+            }
+            else if (_deleteSources && (_options.AllOutputsSaved?.Invoke(output) ?? true))
             {
                 if (_options.DeleteSourcesAsync != null)
                 {
@@ -1308,13 +1423,15 @@ public class GridCuttingPage : ModeThemedPage
         catch (Exception ex)
         {
             _failures.Add($"{_source?.Name ?? "Grid"}: {ex.Message}");
-            if (_deleteSources && _source != null)
+            if (_source?.SourceFolderId != null)
+                _folderActionResults.Add(new(_source, GridSourceActionStatus.Failed, "crop or save failed; source left in place"));
+            else if (_deleteSources && _source != null)
                 _sourceDeleteResults.Add(new GridSourceDeleteResult(_source,
                     GridSourceDeleteStatus.NotPossible, "crop or save failed"));
             _statusLabel.Text = $"Error: {ex.Message}";
             _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
             _statusLabel.IsVisible = true;
-            await DisplayAlert("Error", ex.Message, "OK");
+            await MediaDialogs.NoticeAsync(this, "Error", ex.Message);
             if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
             else await FinishQueueAsync(false);
         }
@@ -1354,7 +1471,9 @@ public class GridCuttingPage : ModeThemedPage
         ++_previewVersion;
         try
         {
-            if (_deleteSources)
+            if (_source.SourceFolderId != null)
+                _folderActionResults.Add(new(_source, GridSourceActionStatus.Kept, "skipped"));
+            else if (_deleteSources)
                 _sourceDeleteResults.Add(new GridSourceDeleteResult(_source,
                     GridSourceDeleteStatus.NotPossible, "skipped"));
             if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
@@ -1363,7 +1482,7 @@ public class GridCuttingPage : ModeThemedPage
         catch (Exception ex)
         {
             _failures.Add($"{_source?.Name ?? "Grid"}: {ex.Message}");
-            await DisplayAlert("Cannot load next grid", ex.Message, "OK");
+            await MediaDialogs.NoticeAsync(this, "Cannot load next grid", ex.Message);
         }
         finally { _busy = false; RequestPreview(); }
     }
@@ -1374,8 +1493,13 @@ public class GridCuttingPage : ModeThemedPage
         if (cancelled) _busy = true;
         if (cancelled && _deleteSources)
             for (int index = _sourceIndex; index < _sources.Count; index++)
-                _sourceDeleteResults.Add(new GridSourceDeleteResult(_sources[index],
-                    GridSourceDeleteStatus.NotPossible, "queue cancelled before cropping"));
+                if (_sources[index].SourceFolderId == null)
+                    _sourceDeleteResults.Add(new GridSourceDeleteResult(_sources[index],
+                        GridSourceDeleteStatus.NotPossible, "queue cancelled before cropping"));
+        if (cancelled)
+            for (int index = _sourceIndex; index < _sources.Count; index++)
+                if (_sources[index].SourceFolderId != null)
+                    _folderActionResults.Add(new(_sources[index], GridSourceActionStatus.Kept, "queue cancelled"));
         if (_pendingSourceDeletes.Count > 0 && _options.DeleteSourcesAsync != null)
         {
             var pending = _pendingSourceDeletes
@@ -1401,9 +1525,17 @@ public class GridCuttingPage : ModeThemedPage
             summary += "\n" + string.Join("\n", _sourceDeleteResults.Select(result =>
                 $"{result.Source.Name}: {result.Status.ToString().ToLowerInvariant()}" +
                 (result.Detail.Length == 0 ? "" : $" — {result.Detail}")));
+        if (_folderActionResults.Count > 0)
+            summary += "\n" + string.Join("\n", _folderActionResults.Select(result =>
+                $"{result.Source.Name}: {result.Status.ToString().ToLowerInvariant()}" +
+                (result.Detail.Length == 0 ? "" : $" — {result.Detail}")));
+        int sourceFailures = _folderActionResults.Count(result => result.Status == GridSourceActionStatus.Failed);
+        if (sourceFailures > 0) summary += $"\n{sourceFailures} source actions failed; those originals were kept.";
+        if (_sourceDeleteResults.Any(result => result.Status == GridSourceDeleteStatus.NotPossible))
+            summary += "\nIf an individually picked image could not be deleted, use a source folder instead.";
         _statusLabel.Text = summary;
         _statusLabel.IsVisible = true;
-        await DisplayAlert(cancelled ? "Queue cancelled" : "Queue complete", summary, "OK");
+        await MediaDialogs.NoticeAsync(this, cancelled ? "Queue cancelled" : "Queue complete", summary);
         if (cancelled || _options.CloseAfterLastSource) await Navigation.PopAsync();
         else
         {

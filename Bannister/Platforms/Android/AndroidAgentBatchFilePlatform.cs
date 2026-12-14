@@ -5,6 +5,7 @@ using Android.Content;
 using Android.Net;
 using Android.OS;
 using Android.Provider;
+using System.Security.Cryptography;
 using Uri = Android.Net.Uri;
 
 namespace Bannister.Platforms.Android;
@@ -13,9 +14,13 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
 {
     private const int PickForDeletionRequest = 7711;
     private const int DeleteMediaRequest = 7712;
+    private const int PickSourceTreeRequest = 7713;
+    private const string SourceTreeKey = "grid_cut_source_tree";
+    private const string FolderMime = "vnd.android.document/directory";
     private static readonly object RequestLock = new();
     private static TaskCompletionSource<(Result Result, Intent? Data)>? _pickResult;
     private static TaskCompletionSource<Result>? _deleteResult;
+    private static TaskCompletionSource<(Result Result, Intent? Data)>? _treeResult;
 
     public static void CompleteActivityResult(int requestCode, Result resultCode, Intent? data)
     {
@@ -31,11 +36,199 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
                 _deleteResult?.TrySetResult(resultCode);
                 _deleteResult = null;
             }
+            else if (requestCode == PickSourceTreeRequest)
+            {
+                _treeResult?.TrySetResult((resultCode, data));
+                _treeResult = null;
+            }
         }
     }
 
     public bool SupportsImageFolder => false;
     public bool CanOpenLastSavedFolder => false;
+
+    public Task<GridSourceFolder?> GetGridSourceFolderAsync()
+    {
+        string value = Preferences.Default.Get(SourceTreeKey, "");
+        if (string.IsNullOrWhiteSpace(value)) return Task.FromResult<GridSourceFolder?>(null);
+        var uri = Uri.Parse(value);
+        if (uri == null || !HasTreeGrant(uri))
+            throw new GridSourceFolderAccessException("Source folder access was revoked. Choose the folder again.");
+        try
+        {
+            var root = DocumentsContract.BuildDocumentUriUsingTree(uri, DocumentsContract.GetTreeDocumentId(uri));
+            using var cursor = Resolver.Query(root, ["_display_name"], null, null, null);
+            if (cursor?.MoveToFirst() != true)
+                throw new GridSourceFolderAccessException("Source folder is unavailable. Choose it again.");
+            return Task.FromResult<GridSourceFolder?>(new(cursor.GetString(0) ?? "Source folder", value));
+        }
+        catch (GridSourceFolderAccessException) { throw; }
+        catch (Exception ex) { throw new GridSourceFolderAccessException("Source folder is unavailable. Choose it again: " + ex.Message); }
+    }
+
+    public async Task<GridSourceFolder?> ChooseGridSourceFolderAsync()
+    {
+        var activity = Platform.CurrentActivity as MainActivity
+            ?? throw new InvalidOperationException("Android folder picker is unavailable.");
+        TaskCompletionSource<(Result Result, Intent? Data)> completion;
+        lock (RequestLock)
+        {
+            if (_treeResult != null) throw new InvalidOperationException("A folder picker is already open.");
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _treeResult = completion;
+        }
+        try
+        {
+            await MainThread.InvokeOnMainThreadAsync(() =>
+            {
+                var intent = new Intent(Intent.ActionOpenDocumentTree);
+                intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission |
+                    ActivityFlags.GrantPersistableUriPermission | ActivityFlags.GrantPrefixUriPermission);
+                activity.StartActivityForResult(intent, PickSourceTreeRequest);
+            });
+            var (result, data) = await completion.Task;
+            if (result != Result.Ok || data?.Data is not { } uri) return null;
+            var grants = data.Flags & (ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
+            Resolver.TakePersistableUriPermission(uri, grants);
+            if (!HasTreeGrant(uri))
+                throw new GridSourceFolderAccessException("Read and write access is needed. Choose a folder that allows both.");
+            Preferences.Default.Set(SourceTreeKey, uri.ToString());
+            return await GetGridSourceFolderAsync();
+        }
+        finally
+        {
+            lock (RequestLock)
+                if (ReferenceEquals(_treeResult, completion)) _treeResult = null;
+        }
+    }
+
+    public Task<IReadOnlyList<GridCuttingSource>> LoadGridSourceFolderAsync(GridSourceFolder folder)
+    {
+        var tree = RequireTree(folder.Id);
+        var rootId = DocumentsContract.GetTreeDocumentId(tree);
+        var children = DocumentsContract.BuildChildDocumentsUriUsingTree(tree, rootId);
+        var files = new List<(GridCuttingSource Source, long Modified)>();
+        try
+        {
+            using var cursor = Resolver.Query(children,
+                ["document_id", "_display_name", "mime_type", "last_modified"], null, null, null);
+            if (cursor == null) throw new IOException("Folder listing is unavailable.");
+            while (cursor.MoveToNext())
+            {
+                string name = cursor.GetString(1) ?? "";
+                if (cursor.GetString(2) == FolderMime ||
+                    !new[] { ".jpg", ".jpeg", ".png", ".webp" }.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase)) continue;
+                string id = cursor.GetString(0) ?? "";
+                var doc = DocumentsContract.BuildDocumentUriUsingTree(tree, id);
+                var captured = doc;
+                var source = new GridCuttingSource(name,
+                    () => Task.FromResult<Stream>(Resolver.OpenInputStream(captured)
+                        ?? throw new IOException($"Cannot open {name}.")),
+                    ContentUri: doc.ToString(), SourceFolderId: folder.Id);
+                files.Add((source, cursor.IsNull(3) ? 0 : cursor.GetLong(3)));
+            }
+        }
+        catch (Exception ex) when (ex is not GridSourceFolderAccessException)
+        { throw new GridSourceFolderAccessException("Source folder cannot be read. Choose it again: " + ex.Message); }
+        return Task.FromResult<IReadOnlyList<GridCuttingSource>>(files
+            .OrderBy(file => file.Modified).ThenBy(file => file.Source.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(file => file.Source).ToList());
+    }
+
+    public async Task<GridSourceActionResult> ProcessGridSourceAsync(GridCuttingSource source,
+        GridSourceAfterCrop action)
+    {
+        if (action == GridSourceAfterCrop.Keep)
+            return new(source, GridSourceActionStatus.Kept);
+        try
+        {
+            var tree = RequireTree(source.SourceFolderId ?? "");
+            var rootId = DocumentsContract.GetTreeDocumentId(tree);
+            var root = DocumentsContract.BuildDocumentUriUsingTree(tree, rootId);
+            var document = Uri.Parse(source.ContentUri ?? "") ?? throw new IOException("Source document is missing.");
+            if (action == GridSourceAfterCrop.Delete)
+            {
+                if (!DocumentsContract.DeleteDocument(Resolver, document)) throw new IOException("The folder provider refused deletion.");
+                return new(source, GridSourceActionStatus.Deleted);
+            }
+            var targetFolder = GetOrCreateCroppedFolder(tree, root, rootId);
+            string name = UniqueName(tree, DocumentsContract.GetDocumentId(targetFolder), source.Name);
+            // A provider may support direct moves. If it does not, copy and verify before deletion.
+            if (Build.VERSION.SdkInt >= BuildVersionCodes.N && name == source.Name)
+            {
+                try
+                {
+                    var moved = DocumentsContract.MoveDocument(Resolver, document, root, targetFolder);
+                    if (moved != null) return new(source, GridSourceActionStatus.Moved, "cropped/" + name);
+                }
+                catch (Exception) { /* The provider did not move it; use verified copy. */ }
+            }
+            string mime = Path.GetExtension(name).ToLowerInvariant() switch
+            {
+                ".png" => "image/png", ".webp" => "image/webp", _ => "image/jpeg"
+            };
+            var copy = DocumentsContract.CreateDocument(Resolver, targetFolder, mime, name)
+                ?? throw new IOException("The folder provider could not create the destination.");
+            try
+            {
+                await using (var input = Resolver.OpenInputStream(document) ?? throw new IOException("Source cannot be read."))
+                await using (var output = Resolver.OpenOutputStream(copy, "w") ?? throw new IOException("Destination cannot be written."))
+                    await input.CopyToAsync(output);
+                byte[] oldHash, newHash;
+                await using (var input = Resolver.OpenInputStream(document) ?? throw new IOException("Source cannot be verified."))
+                    oldHash = await SHA256.HashDataAsync(input);
+                await using (var input = Resolver.OpenInputStream(copy) ?? throw new IOException("Destination cannot be verified."))
+                    newHash = await SHA256.HashDataAsync(input);
+                if (!oldHash.SequenceEqual(newHash)) throw new IOException("Copied file did not match the source.");
+                if (!DocumentsContract.DeleteDocument(Resolver, document))
+                    throw new IOException("Copy verified, but the provider refused to delete the original.");
+                return new(source, GridSourceActionStatus.Moved, "cropped/" + name);
+            }
+            catch
+            {
+                try { DocumentsContract.DeleteDocument(Resolver, copy); } catch { /* Keep original. */ }
+                throw;
+            }
+        }
+        catch (Exception ex) { return new(source, GridSourceActionStatus.Failed, ex.Message); }
+    }
+
+    private static ContentResolver Resolver => global::Android.App.Application.Context.ContentResolver
+        ?? throw new IOException("Android content resolver is unavailable.");
+
+    private static bool HasTreeGrant(Uri uri) => Resolver.PersistedUriPermissions?.Any(grant =>
+        grant.Uri?.ToString() == uri.ToString() && grant.IsReadPermission && grant.IsWritePermission) == true;
+
+    private static Uri RequireTree(string value)
+    {
+        var uri = Uri.Parse(value);
+        if (uri == null || !HasTreeGrant(uri))
+            throw new GridSourceFolderAccessException("Source folder access was revoked. Choose the folder again.");
+        return uri;
+    }
+
+    private static Uri GetOrCreateCroppedFolder(Uri tree, Uri root, string rootId)
+    {
+        using var cursor = Resolver.Query(DocumentsContract.BuildChildDocumentsUriUsingTree(tree, rootId),
+            ["document_id", "_display_name", "mime_type"], null, null, null);
+        if (cursor != null) while (cursor.MoveToNext())
+            if (string.Equals(cursor.GetString(1), "cropped", StringComparison.OrdinalIgnoreCase) && cursor.GetString(2) == FolderMime)
+                return DocumentsContract.BuildDocumentUriUsingTree(tree, cursor.GetString(0) ?? "");
+        return DocumentsContract.CreateDocument(Resolver, root, FolderMime, "cropped")
+            ?? throw new IOException("Could not create the cropped folder.");
+    }
+
+    private static string UniqueName(Uri tree, string folderId, string name)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var cursor = Resolver.Query(DocumentsContract.BuildChildDocumentsUriUsingTree(tree, folderId),
+            ["_display_name"], null, null, null);
+        if (cursor != null) while (cursor.MoveToNext()) names.Add(cursor.GetString(0) ?? "");
+        string result = name;
+        for (int i = 2; names.Contains(result); i++)
+            result = $"{Path.GetFileNameWithoutExtension(name)}_{i}{Path.GetExtension(name)}";
+        return result;
+    }
 
     public async Task<IReadOnlyList<AgentBatchInputFile>> PickImagesAsync()
     {

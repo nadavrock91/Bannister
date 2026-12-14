@@ -37,6 +37,7 @@ public sealed class GridCropperPage : GridCuttingPage
                 ? files.PickDeletableImagesAsync : null,
             DeleteSourcesAsync = OperatingSystem.IsAndroid()
                 ? files.DeletePickedImagesAsync : null,
+            SourceFolderPlatform = files,
             InitializeAsync = prefix.InitializeAsync,
             BeforeCropAsync = prefix.ValidateAsync,
             OutputAsync = output => GridPanelOutput.SaveAsync(saver, output, "."),
