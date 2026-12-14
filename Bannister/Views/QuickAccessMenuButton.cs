@@ -36,10 +36,12 @@ internal static class QuickAccessMenuButton
     private static async Task ShowAsync(ModeThemedPage page, QuickAccessActionService service, string username)
     {
         var actions = await service.GetAllAsync(username);
+        var categories = await service.GetCategoriesAsync(username);
+        var links = await service.GetCategoryLinksAsync(username);
         var list = new VerticalStackLayout { Spacing = 6 };
         var done = new TaskCompletionSource<Func<Task>?>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
-        void Add(string name, Func<Task> run)
+        void AddAction(VerticalStackLayout target, string name, Func<Task> run)
         {
             var button = Button(name);
             button.Clicked += async (_, _) =>
@@ -47,16 +49,70 @@ internal static class QuickAccessMenuButton
                 if (popup != null) await popup.CloseAsync();
                 done.TrySetResult(run);
             };
-            list.Children.Add(button);
+            target.Children.Add(button);
         }
-        Add("➕ Add new quick access action", () => AddAsync(page, service, username));
-        if (actions.Count > 0)
-            Add("⚙️ Manage actions", () => QuickAccessActionManager.ShowAsync(page, service, username));
-        foreach (var action in actions)
+        void ShowActions(int? categoryId, string title)
         {
-            var current = action;
-            Add(current.Title, () => ExecuteAsync(page, service, current));
+            list.Children.Clear();
+            var back = Button("← Categories", ThemeKey.NeutralButtonBackground);
+            back.Clicked += (_, _) => ShowCategories();
+            list.Children.Add(back);
+            list.Children.Add(Label(title));
+            var search = (new Entry { Placeholder = "Search prompts by name" })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
+                .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
+            list.Children.Add(search);
+            var matches = new VerticalStackLayout { Spacing = 6 };
+            list.Children.Add(matches);
+            void Refresh()
+            {
+                matches.Children.Clear();
+                string query = (search.Text ?? "").ReplaceLineEndings("\n").Trim();
+                var visible = actions.Where(action =>
+                    categoryId == null ||
+                    (categoryId == 0 && !links.ContainsKey(action.Id)) ||
+                    (categoryId > 0 && links.GetValueOrDefault(action.Id)?.Contains(categoryId.Value) == true));
+                if (query.Length > 0)
+                    visible = visible.Where(action => action.Title.Contains(query, StringComparison.OrdinalIgnoreCase));
+                foreach (var action in visible)
+                {
+                    var current = action;
+                    AddAction(matches, current.Title, () => ExecuteAsync(page, service, current));
+                }
+                if (matches.Children.Count == 0) matches.Children.Add(Label("No matching actions."));
+            }
+            search.TextChanged += (_, _) => Refresh();
+            Refresh();
         }
+        void ShowCategories()
+        {
+            list.Children.Clear();
+            AddAction(list, "➕ Add new quick access action", () => AddAsync(page, service, username));
+            AddAction(list, "⚙️ Manage actions and categories",
+                () => QuickAccessActionManager.ShowAsync(page, service, username));
+            foreach (var category in categories)
+            {
+                int id = category.Id;
+                int count = actions.Count(action =>
+                    (action.ActionType is "copy_to_clipboard" or "prompt_wrap") &&
+                    links.GetValueOrDefault(action.Id)?.Contains(id) == true);
+                var button = Button($"{category.Name} · {count} prompts");
+                button.Clicked += (_, _) => ShowActions(id, category.Name);
+                list.Children.Add(button);
+            }
+            int uncategorized = actions.Count(action => !links.ContainsKey(action.Id));
+            if (uncategorized > 0)
+            {
+                var button = Button($"Uncategorized · {uncategorized}");
+                button.Clicked += (_, _) => ShowActions(0, "Uncategorized");
+                list.Children.Add(button);
+            }
+            var all = Button($"All · {actions.Count}");
+            all.Clicked += (_, _) => ShowActions(null, "All actions");
+            list.Children.Add(all);
+        }
+        ShowCategories();
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
         cancel.Clicked += async (_, _) =>
         {

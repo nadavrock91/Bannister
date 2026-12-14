@@ -21,6 +21,8 @@ public class QuickAccessActionService
         try { await conn.CreateTableAsync<QuickAccessAction>(); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN PromptType TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN PromptText TEXT"); } catch { }
+        await conn.CreateTableAsync<QuickAccessCategory>();
+        await conn.CreateTableAsync<QuickAccessActionCategory>();
     }
 
     public async Task<List<QuickAccessAction>> GetAllAsync(string username)
@@ -104,8 +106,149 @@ public class QuickAccessActionService
         await EnsureTableAsync();
         if (_db.IsReadOnly) return false;
         var conn = await _db.GetConnectionAsync();
+        await conn.ExecuteAsync("DELETE FROM quick_access_action_categories WHERE ActionId = ?", id);
         var rows = await conn.DeleteAsync<QuickAccessAction>(id);
         return rows > 0;
+    }
+
+    public async Task<List<QuickAccessCategory>> GetCategoriesAsync(string username)
+    {
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        try
+        {
+            return await conn.Table<QuickAccessCategory>()
+                .Where(category => category.Username == username)
+                .OrderBy(category => category.SortOrder).ToListAsync();
+        }
+        catch (SQLiteException ex) when (_db.IsReadOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+             ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
+    }
+
+    public async Task<Dictionary<int, HashSet<int>>> GetCategoryLinksAsync(string username)
+    {
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        try
+        {
+            var links = await conn.QueryAsync<QuickAccessActionCategory>(
+                "SELECT link.Id, link.ActionId, link.CategoryId FROM quick_access_action_categories link " +
+                "JOIN quick_access_actions action ON action.Id = link.ActionId " +
+                "JOIN quick_access_categories category ON category.Id = link.CategoryId " +
+                "WHERE action.Username = ? AND category.Username = ?", username, username);
+            return links.GroupBy(link => link.ActionId)
+                .ToDictionary(group => group.Key,
+                    group => group.Select(link => link.CategoryId).ToHashSet());
+        }
+        catch (SQLiteException ex) when (_db.IsReadOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+             ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        {
+            ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
+            return [];
+        }
+    }
+
+    public async Task<int> CreateCategoryAsync(string username, string name)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return 0; }
+        name = name.ReplaceLineEndings(" ").Trim();
+        if (name.Length == 0) return 0;
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        var existing = await GetCategoriesAsync(username);
+        if (existing.Any(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))) return 0;
+        var category = new QuickAccessCategory { Username = username, Name = name,
+            SortOrder = existing.Count == 0 ? 1 : existing.Max(item => item.SortOrder) + 1 };
+        await conn.InsertAsync(category);
+        return category.Id;
+    }
+
+    public async Task<bool> RenameCategoryAsync(string username, int id, string name)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        name = name.ReplaceLineEndings(" ").Trim();
+        if (name.Length == 0) return false;
+        await EnsureTableAsync();
+        var categories = await GetCategoriesAsync(username);
+        var category = categories.FirstOrDefault(item => item.Id == id);
+        if (category == null || categories.Any(item => item.Id != id &&
+            string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))) return false;
+        category.Name = name;
+        return await (await _db.GetConnectionAsync()).UpdateAsync(category) > 0;
+    }
+
+    public async Task<bool> DeleteCategoryAsync(string username, int id)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        var category = await conn.Table<QuickAccessCategory>()
+            .Where(item => item.Id == id && item.Username == username).FirstOrDefaultAsync();
+        if (category == null) return false;
+        await conn.RunInTransactionAsync(tx =>
+        {
+            tx.Execute("DELETE FROM quick_access_action_categories WHERE CategoryId = ?", id);
+            tx.Delete(category);
+        });
+        return true;
+    }
+
+    public async Task<bool> MoveCategoryAsync(string username, int id, int direction)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        var categories = await GetCategoriesAsync(username);
+        int index = categories.FindIndex(item => item.Id == id);
+        int other = index + direction;
+        if (index < 0 || other < 0 || other >= categories.Count) return false;
+        (categories[index].SortOrder, categories[other].SortOrder) =
+            (categories[other].SortOrder, categories[index].SortOrder);
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(tx =>
+        {
+            tx.Update(categories[index]);
+            tx.Update(categories[other]);
+        });
+        return true;
+    }
+
+    public async Task<bool> SetActionCategoriesAsync(string username, int actionId,
+        IEnumerable<int> categoryIds)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        var action = await conn.Table<QuickAccessAction>()
+            .Where(item => item.Id == actionId && item.Username == username).FirstOrDefaultAsync();
+        if (action == null) return false;
+        var allowed = (await GetCategoriesAsync(username)).Select(item => item.Id).ToHashSet();
+        var selected = categoryIds.Distinct().Where(allowed.Contains).ToList();
+        await conn.RunInTransactionAsync(tx =>
+        {
+            tx.Execute("DELETE FROM quick_access_action_categories WHERE ActionId = ?", actionId);
+            foreach (int categoryId in selected)
+                tx.Insert(new QuickAccessActionCategory { ActionId = actionId, CategoryId = categoryId });
+        });
+        return true;
+    }
+
+    public async Task<int> DuplicateAsync(string username, int actionId)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return 0; }
+        var source = (await GetAllAsync(username)).FirstOrDefault(item => item.Id == actionId);
+        if (source == null) return 0;
+        int id = await CreateAsync(username, source.Title + " (copy)", source.ActionType,
+            source.FilePath, source.PromptType, source.PromptText);
+        if (id == 0) return 0;
+        var links = await GetCategoryLinksAsync(username);
+        await SetActionCategoriesAsync(username, id,
+            links.GetValueOrDefault(actionId) ?? []);
+        return id;
     }
 
     public async Task<bool> MoveUpAsync(int actionId)

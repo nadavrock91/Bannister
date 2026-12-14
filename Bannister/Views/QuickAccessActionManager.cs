@@ -19,8 +19,13 @@ internal static class QuickAccessActionManager
     public static async Task ShowAsync(ModeThemedPage page, QuickAccessActionService service, string username)
     {
         var list = new VerticalStackLayout { Spacing = 7 };
+        var categoryList = new VerticalStackLayout { Spacing = 6 };
+        var addCategory = ActionButton("+ Category", ThemeKey.SuccessButtonBackground);
         var body = new VerticalStackLayout { Spacing = 8,
-            Children = { TextLabel("Edit and organize your Quick Access actions here."), list } };
+            Children = { TextLabel("Quick Access categories" , 16), addCategory,
+                categoryList, TextLabel("Actions", 16), list } };
+        if (service.IsReadOnly) body.Children.Insert(0,
+            TextLabel("View only on this device. Copy actions from the Quick Access menu."));
         var done = new TaskCompletionSource();
         ViewportPopupHandle? popup = null;
         var close = ActionButton("Close", ThemeKey.NeutralButtonBackground);
@@ -29,6 +34,48 @@ internal static class QuickAccessActionManager
         async Task RefreshAsync()
         {
             list.Children.Clear();
+            categoryList.Children.Clear();
+            var categories = await service.GetCategoriesAsync(username);
+            var links = await service.GetCategoryLinksAsync(username);
+            for (int categoryIndex = 0; categoryIndex < categories.Count; categoryIndex++)
+            {
+                var category = categories[categoryIndex];
+                var row = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+                row.Children.Add(TextLabel(category.Name, 14));
+                if (!service.IsReadOnly)
+                {
+                    var rename = ActionButton("Rename");
+                    rename.Clicked += async (_, _) =>
+                    {
+                        string? name = await MediaDialogs.TextAsync(page, "Rename category", category.Name);
+                        if (name != null) { await service.RenameCategoryAsync(username, category.Id, name); await RefreshAsync(); }
+                    };
+                    row.Children.Add(rename);
+                    if (categoryIndex > 0)
+                    {
+                        var up = ActionButton("↑");
+                        up.Clicked += async (_, _) => { await service.MoveCategoryAsync(username, category.Id, -1); await RefreshAsync(); };
+                        row.Children.Add(up);
+                    }
+                    if (categoryIndex < categories.Count - 1)
+                    {
+                        var down = ActionButton("↓");
+                        down.Clicked += async (_, _) => { await service.MoveCategoryAsync(username, category.Id, 1); await RefreshAsync(); };
+                        row.Children.Add(down);
+                    }
+                    var deleteCategory = ActionButton("Delete", ThemeKey.ErrorButtonBackground);
+                    deleteCategory.Clicked += async (_, _) =>
+                    {
+                        if (!await MediaDialogs.ConfirmAsync(page, "Delete category",
+                            $"Delete '{category.Name}'? Its actions will stay in Quick Access.", "Delete")) return;
+                        await service.DeleteCategoryAsync(username, category.Id);
+                        await RefreshAsync();
+                    };
+                    row.Children.Add(deleteCategory);
+                }
+                categoryList.Children.Add(row);
+            }
+            if (categories.Count == 0) categoryList.Children.Add(TextLabel("No categories yet."));
             var actions = await service.GetAllAsync(username);
             if (actions.Count == 0) list.Children.Add(TextLabel("No Quick Access actions yet."));
             for (int index = 0; index < actions.Count; index++)
@@ -39,12 +86,22 @@ internal static class QuickAccessActionManager
                     .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator);
                 var contents = new VerticalStackLayout { Spacing = 5 };
                 contents.Children.Add(TextLabel($"{action.Title} ({action.ActionType})", 14));
+                var names = categories.Where(category =>
+                    links.GetValueOrDefault(action.Id)?.Contains(category.Id) == true)
+                    .Select(category => category.Name).ToList();
+                var chips = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+                foreach (string name in names.Count == 0 ? ["Uncategorized"] : names)
+                    chips.Children.Add((new Frame { Padding = new Thickness(7, 3), CornerRadius = 9,
+                        HasShadow = false, Content = TextLabel(name, 12) })
+                        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+                        .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator));
+                contents.Children.Add(chips);
                 var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
                 if (!service.IsReadOnly)
                 {
                     if (action.ActionType is "prompt_wrap" or "copy_to_clipboard")
                     {
-                        var edit = ActionButton("Edit prompt");
+                        var edit = ActionButton("Edit prompt / categories");
                         edit.Clicked += async (_, _) =>
                         {
                             await EditAsync(page, service, username, action);
@@ -52,6 +109,23 @@ internal static class QuickAccessActionManager
                         };
                         buttons.Children.Add(edit);
                     }
+                    else
+                    {
+                        var editCategories = ActionButton("Categories");
+                        editCategories.Clicked += async (_, _) =>
+                        {
+                            await EditCategoriesAsync(page, service, username, action);
+                            await RefreshAsync();
+                        };
+                        buttons.Children.Add(editCategories);
+                    }
+                    var duplicate = ActionButton("Duplicate");
+                    duplicate.Clicked += async (_, _) =>
+                    {
+                        await service.DuplicateAsync(username, action.Id);
+                        await RefreshAsync();
+                    };
+                    buttons.Children.Add(duplicate);
                     if (index > 0)
                     {
                         var up = ActionButton("Move up");
@@ -79,6 +153,13 @@ internal static class QuickAccessActionManager
             }
         }
 
+        addCategory.IsVisible = !service.IsReadOnly;
+        addCategory.Clicked += async (_, _) =>
+        {
+            string? name = await MediaDialogs.TextAsync(page, "Add category", "");
+            if (name != null) { await service.CreateCategoryAsync(username, name); await RefreshAsync(); }
+        };
+
         await RefreshAsync();
         popup = ViewportPopup.Show(page, body, close, TextLabel("Manage Quick Access actions", 18), 750, 760);
         await done.Task;
@@ -87,6 +168,7 @@ internal static class QuickAccessActionManager
     private static async Task EditAsync(ModeThemedPage page, QuickAccessActionService service,
         string username, QuickAccessAction action)
     {
+        var (categorySelector, categoryChecks) = await CreateCategorySelectorAsync(service, username, action.Id);
         var title = (new Entry { Text = action.Title, Placeholder = "Action name" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
@@ -97,7 +179,8 @@ internal static class QuickAccessActionManager
             .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
         var body = new VerticalStackLayout { Spacing = 7,
-            Children = { TextLabel("Name"), title, TextLabel("Prompt text"), prompt } };
+            Children = { TextLabel("Name"), title, TextLabel("Prompt text"), prompt,
+                TextLabel("Categories"), categorySelector } };
         var footer = new HorizontalStackLayout { Spacing = 8 };
         var cancel = ActionButton("Cancel", ThemeKey.NeutralButtonBackground);
         var save = ActionButton("Save", ThemeKey.SuccessButtonBackground);
@@ -111,9 +194,54 @@ internal static class QuickAccessActionManager
             string text = (prompt.Text ?? "").ReplaceLineEndings("\n").Trim();
             if (name.Length == 0 || text.Length == 0) return;
             if (!await service.UpdatePromptAsync(action.Id, username, name, text)) return;
+            await service.SetActionCategoriesAsync(username, action.Id,
+                categoryChecks.Where(item => item.Box.IsChecked).Select(item => item.Id));
             popup?.Close(); done.TrySetResult();
         };
         popup = ViewportPopup.Show(page, body, footer, TextLabel("Edit Quick Access prompt", 18), 700, 700);
+        await done.Task;
+    }
+
+    private static async Task<(VerticalStackLayout View, List<(int Id, CheckBox Box)> Checks)>
+        CreateCategorySelectorAsync(QuickAccessActionService service, string username, int actionId)
+    {
+        var categories = await service.GetCategoriesAsync(username);
+        var links = await service.GetCategoryLinksAsync(username);
+        var selected = links.GetValueOrDefault(actionId) ?? [];
+        var view = new VerticalStackLayout { Spacing = 4 };
+        var checks = new List<(int Id, CheckBox Box)>();
+        foreach (var category in categories)
+        {
+            var box = (new CheckBox { IsChecked = selected.Contains(category.Id) })
+                .ThemeColor(CheckBox.ColorProperty, ThemeKey.ButtonPrimaryBackground);
+            var row = new HorizontalStackLayout { Spacing = 4,
+                Children = { box, TextLabel(category.Name) } };
+            view.Children.Add(row);
+            checks.Add((category.Id, box));
+        }
+        if (categories.Count == 0) view.Children.Add(TextLabel("Add a category above first."));
+        return (view, checks);
+    }
+
+    private static async Task EditCategoriesAsync(ModeThemedPage page,
+        QuickAccessActionService service, string username, QuickAccessAction action)
+    {
+        var (body, checks) = await CreateCategorySelectorAsync(service, username, action.Id);
+        var footer = new HorizontalStackLayout { Spacing = 8 };
+        var cancel = ActionButton("Cancel", ThemeKey.NeutralButtonBackground);
+        var save = ActionButton("Save", ThemeKey.SuccessButtonBackground);
+        footer.Children.Add(cancel); footer.Children.Add(save);
+        var done = new TaskCompletionSource();
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
+        save.Clicked += async (_, _) =>
+        {
+            await service.SetActionCategoriesAsync(username, action.Id,
+                checks.Where(item => item.Box.IsChecked).Select(item => item.Id));
+            popup?.Close(); done.TrySetResult();
+        };
+        popup = ViewportPopup.Show(page, body, footer,
+            TextLabel($"Categories for {action.Title}", 18), 600, 550);
         await done.Task;
     }
 

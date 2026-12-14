@@ -27,3 +27,29 @@ public class QuickAccessAction
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
+
+[Table("quick_access_categories")]
+public class QuickAccessCategory
+{
+    [PrimaryKey, AutoIncrement]
+    public int Id { get; set; }
+
+    [Indexed]
+    public string Username { get; set; } = "";
+
+    public string Name { get; set; } = "";
+    public int SortOrder { get; set; }
+}
+
+[Table("quick_access_action_categories")]
+public class QuickAccessActionCategory
+{
+    [PrimaryKey, AutoIncrement]
+    public int Id { get; set; }
+
+    [Indexed]
+    public int ActionId { get; set; }
+
+    [Indexed]
+    public int CategoryId { get; set; }
+}

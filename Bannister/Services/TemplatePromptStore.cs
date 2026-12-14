@@ -18,6 +18,8 @@ public sealed class PromptTemplateDefinition
     public bool IsBuiltIn { get; set; }
     [JsonIgnore]
     public string ExternalSourceKey { get; set; } = "";
+    [JsonIgnore]
+    public string ExternalGroup { get; set; } = "";
 }
 
 public sealed class PromptGenerationDefinition

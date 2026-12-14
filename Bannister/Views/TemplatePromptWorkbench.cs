@@ -83,7 +83,8 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
 
     public string PickerName(PromptTemplateDefinition template) =>
         template.ExternalSourceKey.Length > 0
-            ? $"{registration.ExternalSources.FirstOrDefault(source => source.Key == template.ExternalSourceKey)?.DisplayName ?? template.ExternalSourceKey} · {template.Name}"
+            ? $"{registration.ExternalSources.FirstOrDefault(source => source.Key == template.ExternalSourceKey)?.DisplayName ?? template.ExternalSourceKey} · " +
+              (template.ExternalGroup.Length > 0 ? template.ExternalGroup + " · " : "") + template.Name
             :
         template.Name + (template.Kind == "any" ? " · any" : "");
 

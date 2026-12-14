@@ -588,6 +588,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<WebsiteIdea>();
             await _db!.CreateTableAsync<CropPresetItem>();
             await _db!.CreateTableAsync<HomeQuickAccessSetting>();
+            await _db!.CreateTableAsync<QuickAccessCategory>();
+            await _db!.CreateTableAsync<QuickAccessActionCategory>();
             await _db!.CreateTableAsync<HomeButtonVisibilitySetting>();
             await _db!.CreateTableAsync<DoNotItem>();
             await _db!.CreateTableAsync<OpeningClipImageSessionItem>();
