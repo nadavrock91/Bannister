@@ -1,4 +1,6 @@
 using SkiaSharp;
+using Microsoft.Maui.Graphics.Platform;
+using IGraphicsImage = Microsoft.Maui.Graphics.IImage;
 using Bannister.Models;
 using Bannister.Services;
 
@@ -96,8 +98,12 @@ public class GridCuttingPage : ModeThemedPage
     private Slider _heightSlider = null!;
     private Label _widthValueLabel = null!;
     private Label _heightValueLabel = null!;
-    private Image _previewImage = null!;
-    private Image _gridPreviewImage = null!;
+    private GraphicsView _previewImage = null!;
+    private GraphicsView _gridPreviewImage = null!;
+    private readonly GridCutPreviewDrawable _cellDrawable = new() { CellOnly = true };
+    private readonly GridCutPreviewDrawable _gridDrawable = new();
+    private IGraphicsImage? _drawingImage;
+    private readonly List<IGraphicsImage> _retiredDrawingImages = [];
     private Label _gridPreviewLabel = null!;
     private Label _cropPreviewHint = null!;
     private Label _gridPreviewHint = null!;
@@ -689,19 +695,36 @@ public class GridCuttingPage : ModeThemedPage
             HorizontalTextAlignment = TextAlignment.Center
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         cellCol.Children.Add(_previewLabel);
-        _previewImage = new Image
+        _previewImage = new GraphicsView
         {
             HeightRequest = 260,
-            Aspect = Aspect.AspectFit,
+            Drawable = _cellDrawable,
             IsVisible = false,
-            HorizontalOptions = LayoutOptions.Center
+            HorizontalOptions = LayoutOptions.Fill
         };
         var cropTap = new TapGestureRecognizer();
         cropTap.Tapped += async (_, _) =>
         {
-            if (_busy || _viewerOpening || _previewImage.Source == null || !_previewImage.IsVisible) return;
+            if (_busy || _viewerOpening || _sourceBitmap == null || !_previewImage.IsVisible) return;
             _viewerOpening = true;
-            try { await Navigation.PushAsync(new FullScreenImagePage(_previewImage.Source)); }
+            try
+            {
+                var cell = BuildGeometry().MainCellRect(0, 0, _sourceBitmap.Width, _sourceBitmap.Height);
+                if (cell.Width <= 0 || cell.Height <= 0)
+                {
+                    _viewerOpening = false;
+                    return;
+                }
+                using var cropped = new SKBitmap(cell.Width, cell.Height);
+                using (var canvas = new SKCanvas(cropped))
+                    canvas.DrawBitmap(_sourceBitmap, cell,
+                        new SKRect(0, 0, cell.Width, cell.Height));
+                using var image = SKImage.FromBitmap(cropped);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                var bytes = data.ToArray();
+                await Navigation.PushAsync(new FullScreenImagePage(
+                    ImageSource.FromStream(() => new MemoryStream(bytes))));
+            }
             catch (Exception ex) { _viewerOpening = false; await MediaDialogs.NoticeAsync(this, "Cannot open preview", ex.Message); }
         };
         _previewImage.GestureRecognizers.Add(cropTap);
@@ -735,17 +758,17 @@ public class GridCuttingPage : ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         v.Children.Add(_gridPreviewLabel);
 
-        _gridPreviewImage = new Image
+        _gridPreviewImage = new GraphicsView
         {
             HeightRequest = 760,
-            Aspect = Aspect.AspectFit,
+            Drawable = _gridDrawable,
             IsVisible = false,
             HorizontalOptions = LayoutOptions.Fill
         };
         var gridTap = new TapGestureRecognizer();
         gridTap.Tapped += async (_, _) =>
         {
-            if (_busy || _viewerOpening || _gridPreviewImage.Source == null || !_gridPreviewImage.IsVisible) return;
+            if (_busy || _viewerOpening || _drawingImage == null || !_gridPreviewImage.IsVisible) return;
             _viewerOpening = true;
             int sourceIndex = _sourceIndex;
             try { await Navigation.PushAsync(new FullScreenImagePage(
@@ -1060,6 +1083,22 @@ public class GridCuttingPage : ModeThemedPage
         using (var cleanImage = SKImage.FromBitmap(_sourceBitmap))
         using (var cleanData = cleanImage.Encode(SKEncodedImageFormat.Png, 100))
             _cleanImageBytes = cleanData.ToArray();
+        using (var displayStream = new MemoryStream(_cleanImageBytes))
+        {
+            var nextImage = PlatformImage.FromStream(displayStream);
+            var previousImage = _drawingImage;
+            _drawingImage = nextImage;
+            _cellDrawable.Image = nextImage;
+            _gridDrawable.Image = nextImage;
+            if (previousImage != null) _retiredDrawingImages.Add(previousImage);
+            _gridDrawable.DrawCompleted = () =>
+            {
+                foreach (var image in _retiredDrawingImages) image.Dispose();
+                _retiredDrawingImages.Clear();
+            };
+            _previewImage.Invalidate();
+            _gridPreviewImage.Invalidate();
+        }
         int imgW = _sourceBitmap.Width;
         int imgH = _sourceBitmap.Height;
         if (!_hasSavedCellDefault && index == 0 && _options.InitialPreset is { W: <= 0 } initial && initial.Columns >= 1)
@@ -1143,125 +1182,31 @@ public class GridCuttingPage : ModeThemedPage
 
     private void UpdatePreview()
     {
-        if (_sourceBitmap == null) return;
-
+        if (_sourceBitmap == null || _drawingImage == null) return;
         int imgW = _sourceBitmap.Width;
         int imgH = _sourceBitmap.Height;
-        var g = BuildGeometry();
+        var geometry = BuildGeometry();
+        var cell = geometry.MainCellRect(0, 0, imgW, imgH);
+        bool validCell = cell.Width > 0 && cell.Height > 0;
 
-        // ── Crop preview: top-left cell ──────────────────────────────
-        {
-            var srcRect = g.MainCellRect(0, 0, imgW, imgH);
-            int left = srcRect.Left;
-            int top = srcRect.Top;
-            if (srcRect.Right <= left || srcRect.Bottom <= top)
-            {
-                _previewImage.IsVisible = false;
-                _gridPreviewImage.IsVisible = false;
-                _previewLabel.Text = "Cuts are outside the image. Reduce spacing or cell size.";
-                return;
-            }
-            int right = Math.Clamp(srcRect.Right, left + 1, imgW);
-            int bottom = Math.Clamp(srcRect.Bottom, top + 1, imgH);
-            int cellW = right - left;
-            int cellH = bottom - top;
-            srcRect = new SKRectI(left, top, right, bottom);
-            using var cropped = new SKBitmap(cellW, cellH);
-            using var canvas = new SKCanvas(cropped);
-            canvas.DrawBitmap(_sourceBitmap, srcRect, new SKRect(0, 0, cellW, cellH));
-            using var image = SKImage.FromBitmap(cropped);
-            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-            var bytes = data.ToArray();
-            _previewImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
-            _previewImage.IsVisible = true;
-            _cropPreviewHint.IsVisible = true;
-            _previewLabel.Text = $"Top-left panel: {cellW} × {cellH} px";
-        }
-
-        // ── Grid preview ──────────────────────────────────────────────
-        {
-            _imagePixelW = imgW;
-            _imagePixelH = imgH;
-            using var gridBmp = new SKBitmap(imgW, imgH);
-            using var gridCanvas = new SKCanvas(gridBmp);
-            gridCanvas.DrawBitmap(_sourceBitmap, 0, 0);
-            using var linePaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()).WithAlpha(200),
-                StrokeWidth = 2, IsAntialias = true, Style = SKPaintStyle.Stroke
-            };
-            using var yellowPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.WarningButtonBackground).ToUint()).WithAlpha(230),
-                StrokeWidth = 3, IsAntialias = true, Style = SKPaintStyle.Stroke
-            };
-            for (int c = 1; c <= g.Cols; c++)
-                gridCanvas.DrawLine(g.ColEdges[c], 0, g.ColEdges[c],
-                    g.RowEdges[g.MainRows], linePaint);
-            for (int r = 1; r <= g.MainRows; r++)
-                gridCanvas.DrawLine(0, g.RowEdges[r], g.ColEdges[g.Cols],
-                    g.RowEdges[r], linePaint);
-            if (g.SeparateBottom)
-            {
-                gridCanvas.DrawLine(0, g.BottomTop, imgW, g.BottomTop, yellowPaint);
-                for (int c = 1; c <= g.BottomCols; c++)
-                    gridCanvas.DrawLine(g.BottomColEdges[c], g.BottomTop,
-                        g.BottomColEdges[c], imgH, yellowPaint);
-            }
-
-            using var textPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()),
-                TextSize = Math.Max(20, (g.ColEdges[1] - g.ColEdges[0]) / 8f),
-                IsAntialias = true, FakeBoldText = true
-            };
-            using var shadowPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.Overlay).ToUint()).WithAlpha(180),
-                TextSize = textPaint.TextSize, IsAntialias = true, FakeBoldText = true
-            };
-            for (int r = 0; r < g.MainRows; r++)
-            {
-                for (int c = 0; c < g.Cols; c++)
-                {
-                    int panel = r * g.Cols + c + 1;
-                    float tx = g.ColEdges[c] +
-                        (g.ColEdges[c + 1] - g.ColEdges[c]) * 0.08f;
-                    float ty = g.RowEdges[r] + textPaint.TextSize +
-                        (g.RowEdges[r + 1] - g.RowEdges[r]) * 0.05f;
-                    gridCanvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
-                    gridCanvas.DrawText(panel.ToString(), tx, ty, textPaint);
-                }
-            }
-            if (g.SeparateBottom)
-            {
-                int stripOffset = g.MainRows * g.Cols;
-                for (int c = 0; c < g.BottomCols; c++)
-                {
-                    int panel = stripOffset + c + 1;
-                    float tx = g.BottomColEdges[c] +
-                        (g.BottomColEdges[c + 1] - g.BottomColEdges[c]) * 0.08f;
-                    float ty = g.BottomTop + textPaint.TextSize +
-                        (imgH - g.BottomTop) * 0.05f;
-                    gridCanvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
-                    gridCanvas.DrawText(panel.ToString(), tx, ty, textPaint);
-                }
-            }
-            using var gridImage = SKImage.FromBitmap(gridBmp);
-            using var gridData = gridImage.Encode(SKEncodedImageFormat.Png, 90);
-            var gridBytes = gridData.ToArray();
-            _gridImageBytes = gridBytes;
-            _gridPreviewImage.Source = ImageSource.FromStream(
-                () => new MemoryStream(gridBytes));
-            _gridPreviewImage.IsVisible = true;
-            _gridPreviewHint.IsVisible = true;
-            _gridPreviewLabel.Text =
-                $"Full grid: {imgW}×{imgH} px — {_cols}×{g.MainRows} main" +
-                (g.SeparateBottom ? $" + {_bottomCols} bottom strip" : "");
-            _gridPreviewLabel.IsVisible = true;
-            _gridHeaderLabel.IsVisible = true;
-        }
-
+        _imagePixelW = imgW;
+        _imagePixelH = imgH;
+        _cellDrawable.Geometry = geometry;
+        _gridDrawable.Geometry = geometry;
+        _previewImage.IsVisible = validCell;
+        _gridPreviewImage.IsVisible = true;
+        _previewImage.Invalidate();
+        _gridPreviewImage.Invalidate();
+        _cropPreviewHint.IsVisible = validCell;
+        _gridPreviewHint.IsVisible = true;
+        _previewLabel.Text = validCell
+            ? $"Top-left panel: {cell.Width} × {cell.Height} px"
+            : "Cuts are outside the image. Reduce spacing or cell size.";
+        _gridPreviewLabel.Text =
+            $"Full grid: {imgW}×{imgH} px — {_cols}×{geometry.MainRows} main" +
+            (geometry.SeparateBottom ? $" + {_bottomCols} bottom strip" : "");
+        _gridPreviewLabel.IsVisible = true;
+        _gridHeaderLabel.IsVisible = true;
         _selectionHeader.IsVisible = true;
         _selectionGrid.IsVisible = true;
         _selectAllRow.IsVisible = true;
@@ -1269,7 +1214,6 @@ public class GridCuttingPage : ModeThemedPage
         UpdateSelectionHint();
         _statusLabel.IsVisible = false;
     }
-
     private async Task CropAndSaveAsync()
     {
         if (_busy || _viewerOpening || _sourceBitmap == null || _source == null || _sourceBytes == null) return;

@@ -15,7 +15,6 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         public int Index;
     }
 
-    private SKBitmap? _geometryBitmap;
     private double _panStartImageX = -1;
     private double _panStartImageY = -1;
 
@@ -57,191 +56,6 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         Content = rootGrid;
     }
 
-    // Interactive grid mode — accepts raw PNG bytes for redraw
-    public FullScreenImagePage(
-        byte[] sourceImageBytes,
-        bool[,] selected,
-        int rows,
-        int cols,
-        int imagePixelW,
-        int imagePixelH,
-        Action<bool[,]>? onSelectionChanged)
-    {
-        Title = "";
-
-        NavigationPage.SetHasNavigationBar(this, false);
-
-        // Deep-copy selection
-        bool[,] localSelected = new bool[rows, cols];
-        for (int r = 0; r < rows; r++)
-            for (int c = 0; c < cols; c++)
-                localSelected[r, c] = selected[r, c];
-
-        var displayImage = new Image
-        {
-            Aspect = Aspect.AspectFit,
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Fill,
-            InputTransparent = true
-        };
-
-        void Redraw()
-        {
-            using var srcBmp = SKBitmap.Decode(sourceImageBytes);
-            if (srcBmp == null) return;
-
-            using var overlayBmp = srcBmp.Copy();
-            using var canvas = new SKCanvas(overlayBmp);
-
-            int cellW = imagePixelW / cols;
-            int cellH = imagePixelH / rows;
-
-            using var fillPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.InfoButtonBackground).ToUint()).WithAlpha(110),
-                Style = SKPaintStyle.Fill
-            };
-            using var borderPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.InfoButtonBackground).ToUint()),
-                StrokeWidth = 5,
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true
-            };
-            using var linePaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()).WithAlpha(140),
-                StrokeWidth = 2,
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true
-            };
-            using var textPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()),
-                TextSize = Math.Max(20, cellW / 8f),
-                IsAntialias = true,
-                FakeBoldText = true
-            };
-            using var shadowPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.Overlay).ToUint()).WithAlpha(180),
-                TextSize = textPaint.TextSize,
-                IsAntialias = true,
-                FakeBoldText = true
-            };
-
-            for (int r = 0; r < rows; r++)
-            {
-                for (int c = 0; c < cols; c++)
-                {
-                    int x = c * cellW;
-                    int y = r * cellH;
-                    var cellRect = new SKRect(x, y, x + cellW, y + cellH);
-                    if (localSelected[r, c])
-                    {
-                        canvas.DrawRect(cellRect, fillPaint);
-                        canvas.DrawRect(cellRect, borderPaint);
-                    }
-                }
-            }
-
-            for (int c = 1; c < cols; c++)
-                canvas.DrawLine(c * cellW, 0, c * cellW, imagePixelH, linePaint);
-            for (int r = 1; r < rows; r++)
-                canvas.DrawLine(0, r * cellH, imagePixelW, r * cellH, linePaint);
-
-            int panel = 1;
-            for (int r = 0; r < rows; r++)
-            {
-                for (int c = 0; c < cols; c++)
-                {
-                    float tx = c * cellW + cellW * 0.05f;
-                    float ty = r * cellH + textPaint.TextSize + cellH * 0.04f;
-                    canvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
-                    canvas.DrawText(panel.ToString(), tx, ty, textPaint);
-                    panel++;
-                }
-            }
-
-            using var img = SKImage.FromBitmap(overlayBmp);
-            using var data = img.Encode(SKEncodedImageFormat.Png, 90);
-            var bytes = data.ToArray();
-
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                displayImage.Source = ImageSource.FromStream(
-                    () => new MemoryStream(bytes));
-            });
-        }
-
-        Redraw();
-
-        var hint = new Label
-        {
-            Text = "Tap panels to toggle. Blue = selected.",
-            FontSize = 13,
-            TextColor = AppColors.Get(ThemeKey.ButtonPrimaryText).WithAlpha(0.8f),
-            HorizontalOptions = LayoutOptions.Center,
-            VerticalOptions = LayoutOptions.End,
-            Margin = new Thickness(0, 0, 0, 70)
-        };
-
-        var closeBtn = (new Button
-        {
-            Text = "✓ Done",
-            CornerRadius = 8,
-            FontSize = 14,
-            HeightRequest = 44,
-            WidthRequest = 140,
-            HorizontalOptions = LayoutOptions.Center,
-            VerticalOptions = LayoutOptions.End,
-            Margin = new Thickness(0, 0, 0, 16)
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-
-        // FIX: PopAsync first, THEN invoke callback so UI updates
-        // land after the page is back in view
-        closeBtn.Clicked += async (_, _) =>
-        {
-            await Navigation.PopAsync();
-            onSelectionChanged?.Invoke(localSelected);
-        };
-
-        var rootGrid = (new Grid
-        {
-            Children = { displayImage, hint, closeBtn }
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground);
-
-#if WINDOWS
-        var pointer = new PointerGestureRecognizer();
-        pointer.PointerPressed += (s, e) =>
-        {
-            var pos = e.GetPosition(rootGrid);
-            if (pos == null) return;
-            HandleGridTap(pos.Value.X, pos.Value.Y,
-                rootGrid.Width, rootGrid.Height,
-                imagePixelW, imagePixelH,
-                rows, cols, localSelected);
-            Redraw();
-        };
-        rootGrid.GestureRecognizers.Add(pointer);
-#else
-        var tap = new TapGestureRecognizer();
-        tap.Tapped += (s, e) =>
-        {
-            var pos = e.GetPosition(rootGrid);
-            if (pos == null) return;
-            HandleGridTap(pos.Value.X, pos.Value.Y,
-                rootGrid.Width, rootGrid.Height,
-                imagePixelW, imagePixelH,
-                rows, cols, localSelected);
-            Redraw();
-        };
-        rootGrid.GestureRecognizers.Add(tap);
-#endif
-
-        Content = rootGrid;
-    }
-
     public FullScreenImagePage(
         byte[] sourceImageBytes,
         bool[,] selected,
@@ -264,11 +78,23 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             for (int c = 0; c < selectionCols; c++)
                 localSelected[r, c] = selected[r, c];
 
-        _geometryBitmap = SKBitmap.Decode(sourceImageBytes);
-
         var displayImage = new Image
         {
+            Source = ImageSource.FromStream(() => new MemoryStream(sourceImageBytes)),
             Aspect = Aspect.AspectFit,
+            HorizontalOptions = LayoutOptions.Fill,
+            VerticalOptions = LayoutOptions.Fill,
+            InputTransparent = true
+        };
+
+        var gridDrawing = new GridCutPreviewDrawable
+        {
+            PixelWidth = imagePixelW, PixelHeight = imagePixelH,
+            Geometry = g, Selection = localSelected, ShowSelection = true
+        };
+        var displayOverlay = new GraphicsView
+        {
+            Drawable = gridDrawing,
             HorizontalOptions = LayoutOptions.Fill,
             VerticalOptions = LayoutOptions.Fill,
             InputTransparent = true
@@ -351,7 +177,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
 
         var rootGrid = (new Grid
         {
-            Children = { displayImage, overlay, hint, closeBtn }
+            Children = { displayImage, displayOverlay, overlay, hint, closeBtn }
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground);
 
         (double renderedW, double renderedH, double offsetX, double offsetY) GetFit(
@@ -449,134 +275,11 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         bool viewerClosed = false;
         void Redraw()
         {
-            int version = ++redrawVersion;
-            Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(55), () =>
-            {
-                if (viewerClosed || version != redrawVersion) return;
-                try { RenderGrid(); }
-                catch { displayImage.Source = null; }
-            });
-        }
-
-        void RenderGrid()
-        {
-            if (_geometryBitmap == null) return;
-            using var overlayBmp = _geometryBitmap.Copy();
-            using var canvas = new SKCanvas(overlayBmp);
-
-            int mainRows = g.MainRows;
-            using var fillPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.InfoButtonBackground).ToUint()).WithAlpha(110),
-                Style = SKPaintStyle.Fill
-            };
-            using var borderPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.InfoButtonBackground).ToUint()),
-                StrokeWidth = 5,
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true
-            };
-            using var linePaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()).WithAlpha(200),
-                StrokeWidth = 2,
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true
-            };
-            using var yellowPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.WarningButtonBackground).ToUint()).WithAlpha(230),
-                StrokeWidth = 3,
-                Style = SKPaintStyle.Stroke,
-                IsAntialias = true
-            };
-            using var textPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.ButtonPrimaryText).ToUint()),
-                TextSize = Math.Max(20, (g.ColEdges[1] - g.ColEdges[0]) / 8f),
-                IsAntialias = true,
-                FakeBoldText = true
-            };
-            using var shadowPaint = new SKPaint
-            {
-                Color = new SKColor(AppColors.Get(ThemeKey.Overlay).ToUint()).WithAlpha(180),
-                TextSize = textPaint.TextSize,
-                IsAntialias = true,
-                FakeBoldText = true
-            };
-
-            for (int r = 0; r < mainRows; r++)
-            {
-                for (int c = 0; c < g.Cols; c++)
-                {
-                    int left = g.ColEdges[c];
-                    int top = g.RowEdges[r];
-                    int right = g.ColEdges[c + 1];
-                    int bottom = g.RowEdges[r + 1];
-                    var rect = new SKRect(left, top, right, bottom);
-                    if (r < selectionRows && c < selectionCols && localSelected[r, c])
-                    {
-                        canvas.DrawRect(rect, fillPaint);
-                        canvas.DrawRect(rect, borderPaint);
-                    }
-                    int panel = r * g.Cols + c + 1;
-                    float tx = left + (right - left) * 0.05f;
-                    float ty = top + textPaint.TextSize + (bottom - top) * 0.04f;
-                    canvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
-                    canvas.DrawText(panel.ToString(), tx, ty, textPaint);
-                }
-            }
-            for (int c = 1; c <= g.Cols; c++)
-                canvas.DrawLine(g.ColEdges[c], 0, g.ColEdges[c],
-                    g.RowEdges[mainRows], linePaint);
-            for (int r = 1; r <= mainRows; r++)
-                canvas.DrawLine(0, g.RowEdges[r], g.ColEdges[g.Cols],
-                    g.RowEdges[r], linePaint);
-
-            if (g.SeparateBottom)
-            {
-                int bottomY = g.BottomTop;
-                int botH = imagePixelH - bottomY;
-                canvas.DrawLine(0, bottomY, imagePixelW, bottomY, yellowPaint);
-                for (int c = 1; c <= g.BottomCols; c++)
-                    canvas.DrawLine(g.BottomColEdges[c], bottomY,
-                        g.BottomColEdges[c], imagePixelH, yellowPaint);
-                for (int c = 0; c < g.BottomCols; c++)
-                {
-                    int left = g.BottomColEdges[c];
-                    int right = g.BottomColEdges[c + 1];
-                    var rect = new SKRect(left, bottomY, right, imagePixelH);
-                    if (g.MainRows < selectionRows && c < selectionCols &&
-                        localSelected[g.MainRows, c])
-                    {
-                        canvas.DrawRect(rect, fillPaint);
-                        canvas.DrawRect(rect, borderPaint);
-                    }
-                    int panel = g.MainRows * g.Cols + c + 1;
-                    float tx = left + (right - left) * 0.05f;
-                    float ty = bottomY + textPaint.TextSize + botH * 0.04f;
-                    canvas.DrawText(panel.ToString(), tx + 2, ty + 2, shadowPaint);
-                    canvas.DrawText(panel.ToString(), tx, ty, textPaint);
-                }
-            }
-
-            using var img = SKImage.FromBitmap(overlayBmp);
-            using var data = img.Encode(SKEncodedImageFormat.Png, 90);
-            var bytes = data.ToArray();
-            displayImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
-        }
-
-        closeBtn.Clicked += async (_, _) =>
-        {
             if (viewerClosed) return;
-            viewerClosed = true;
             ++redrawVersion;
-            await Navigation.PopAsync();
-            onSelectionChanged?.Invoke(localSelected);
-            onGeometryChanged?.Invoke(g);
-        };
-
+            gridDrawing.Geometry = g.Clone();
+            displayOverlay.Invalidate();
+        }
         rootGrid.SizeChanged += (_, _) => PositionHandles();
 
 #if WINDOWS
