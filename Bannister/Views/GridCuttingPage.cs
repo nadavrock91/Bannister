@@ -702,6 +702,13 @@ public class GridCuttingPage : ModeThemedPage
             IsVisible = false,
             HorizontalOptions = LayoutOptions.Fill
         };
+        _previewImage.SizeChanged += (_, _) =>
+        {
+            if (_previewImage.Width <= 0 || _previewImage.Height <= 0) return;
+            _cellDrawable.Viewport = new Microsoft.Maui.Graphics.RectF(0, 0,
+                (float)_previewImage.Width, (float)_previewImage.Height);
+            _previewImage.Invalidate();
+        };
         var cropTap = new TapGestureRecognizer();
         cropTap.Tapped += async (_, _) =>
         {
@@ -764,6 +771,13 @@ public class GridCuttingPage : ModeThemedPage
             Drawable = _gridDrawable,
             IsVisible = false,
             HorizontalOptions = LayoutOptions.Fill
+        };
+        _gridPreviewImage.SizeChanged += (_, _) =>
+        {
+            if (_gridPreviewImage.Width <= 0 || _gridPreviewImage.Height <= 0) return;
+            _gridDrawable.Viewport = new Microsoft.Maui.Graphics.RectF(0, 0,
+                (float)_gridPreviewImage.Width, (float)_gridPreviewImage.Height);
+            _gridPreviewImage.Invalidate();
         };
         var gridTap = new TapGestureRecognizer();
         gridTap.Tapped += async (_, _) =>

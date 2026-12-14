@@ -1,5 +1,6 @@
 using SkiaSharp;
 using Bannister.Services;
+using Microsoft.Maui.Graphics.Platform;
 
 namespace Bannister.Views;
 
@@ -78,26 +79,17 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             for (int c = 0; c < selectionCols; c++)
                 localSelected[r, c] = selected[r, c];
 
-        var displayImage = new Image
-        {
-            Source = ImageSource.FromStream(() => new MemoryStream(sourceImageBytes)),
-            Aspect = Aspect.AspectFit,
-            HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Fill,
-            InputTransparent = true
-        };
-
+        using var sourceStream = new MemoryStream(sourceImageBytes);
         var gridDrawing = new GridCutPreviewDrawable
         {
-            PixelWidth = imagePixelW, PixelHeight = imagePixelH,
+            Image = PlatformImage.FromStream(sourceStream),
             Geometry = g, Selection = localSelected, ShowSelection = true
         };
         var displayOverlay = new GraphicsView
         {
             Drawable = gridDrawing,
             HorizontalOptions = LayoutOptions.Fill,
-            VerticalOptions = LayoutOptions.Fill,
-            InputTransparent = true
+            VerticalOptions = LayoutOptions.Fill
         };
 
         var overlay = new AbsoluteLayout
@@ -158,6 +150,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             Text = geometryHint,
             FontSize = 13,
             TextColor = AppColors.Get(ThemeKey.ButtonPrimaryText).WithAlpha(0.8f),
+            InputTransparent = true,
             HorizontalOptions = LayoutOptions.Center,
             VerticalOptions = LayoutOptions.End,
             Margin = new Thickness(0, 0, 0, 70)
@@ -177,12 +170,15 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
 
         var rootGrid = (new Grid
         {
-            Children = { displayImage, displayOverlay, overlay, hint, closeBtn }
+            Children = { displayOverlay, overlay, hint, closeBtn }
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.MediaBackground);
 
         (double renderedW, double renderedH, double offsetX, double offsetY) GetFit(
             double viewW, double viewH)
         {
+            // Use the measured drawing surface, not the page or a partial paint rect.
+            viewW = displayOverlay.Width;
+            viewH = displayOverlay.Height;
             if (viewW <= 0 || viewH <= 0 || imagePixelW <= 0 || imagePixelH <= 0)
                 return (0, 0, 0, 0);
             double imageAspect = (double)imagePixelW / imagePixelH;
@@ -191,14 +187,24 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             {
                 double renderedW = viewW;
                 double renderedH = viewW / imageAspect;
-                return (renderedW, renderedH, 0, (viewH - renderedH) / 2.0);
+                return (renderedW, renderedH, displayOverlay.X,
+                    displayOverlay.Y + (viewH - renderedH) / 2.0);
             }
             else
             {
                 double renderedH = viewH;
                 double renderedW = viewH * imageAspect;
-                return (renderedW, renderedH, (viewW - renderedW) / 2.0, 0);
+                return (renderedW, renderedH,
+                    displayOverlay.X + (viewW - renderedW) / 2.0, displayOverlay.Y);
             }
+        }
+
+        bool InImage(double x, double y)
+        {
+            var fit = GetFit(displayOverlay.Width, displayOverlay.Height);
+            return fit.renderedW > 0 && fit.renderedH > 0 &&
+                x >= fit.offsetX && x <= fit.offsetX + fit.renderedW &&
+                y >= fit.offsetY && y <= fit.offsetY + fit.renderedH;
         }
 
         (double x, double y) ImageToView(double x, double y)
@@ -280,7 +286,22 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             gridDrawing.Geometry = g.Clone();
             displayOverlay.Invalidate();
         }
-        rootGrid.SizeChanged += (_, _) => PositionHandles();
+        closeBtn.Clicked += async (_, _) =>
+        {
+            if (viewerClosed) return;
+            viewerClosed = true;
+            await Navigation.PopAsync();
+            onSelectionChanged?.Invoke(localSelected);
+            onGeometryChanged?.Invoke(g.Clone());
+        };
+        displayOverlay.SizeChanged += (_, _) =>
+        {
+            if (displayOverlay.Width <= 0 || displayOverlay.Height <= 0) return;
+            gridDrawing.Viewport = new Microsoft.Maui.Graphics.RectF(0, 0,
+                (float)displayOverlay.Width, (float)displayOverlay.Height);
+            displayOverlay.Invalidate();
+            PositionHandles();
+        };
 
 #if WINDOWS
         Handle? activeHandle = null;
@@ -288,7 +309,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         pointer.PointerPressed += (_, e) =>
         {
             var pos = e.GetPosition(rootGrid);
-            if (pos == null) return;
+            if (pos == null || !InImage(pos.Value.X, pos.Value.Y)) return;
             var fit = GetFit(rootGrid.Width, rootGrid.Height);
 
             double bestDistance = double.MaxValue;
@@ -325,7 +346,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         {
             if (activeHandle == null) return;
             var pos = e.GetPosition(rootGrid);
-            if (pos == null) return;
+            if (pos == null || !InImage(pos.Value.X, pos.Value.Y)) return;
             var imagePos = ViewToImage(pos.Value.X, pos.Value.Y);
             int x = Math.Clamp((int)Math.Round(imagePos.x), 0, imagePixelW);
             int y = Math.Clamp((int)Math.Round(imagePos.y), 0, imagePixelH);
@@ -387,7 +408,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             Redraw();
             PositionHandles();
         };
-        rootGrid.GestureRecognizers.Add(pointer);
+        displayOverlay.GestureRecognizers.Add(pointer);
 #else
         // Android / other platforms: tap to toggle, pan to drag handles
         Handle? activeHandle = null;
@@ -398,13 +419,13 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             // Only toggle if no drag is in progress
             if (activeHandle != null) return;
             var pos = e.GetPosition(rootGrid);
-            if (pos == null) return;
+            if (pos == null || !InImage(pos.Value.X, pos.Value.Y)) return;
             var fit = GetFit(rootGrid.Width, rootGrid.Height);
             HandleGridTap(pos.Value.X, pos.Value.Y, fit.renderedW, fit.renderedH,
                 fit.offsetX, fit.offsetY, imagePixelW, imagePixelH, g, localSelected);
             Redraw();
         };
-        rootGrid.GestureRecognizers.Add(tap);
+        displayOverlay.GestureRecognizers.Add(tap);
 
         var pan = new PanGestureRecognizer();
         pan.PanUpdated += (_, e) =>
@@ -539,12 +560,12 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         nudgeDown.Clicked += (_, _) => ApplyNudge(0, +Step);
         cancelBtn.Clicked += (_, _) => HideNudge();
 
-        rootGrid.GestureRecognizers.Remove(tap);
+        displayOverlay.GestureRecognizers.Remove(tap);
         var tap2 = new TapGestureRecognizer();
         tap2.Tapped += (_, e) =>
         {
             var pos = e.GetPosition(rootGrid);
-            if (pos == null) return;
+            if (pos == null || !InImage(pos.Value.X, pos.Value.Y)) return;
 
             double bestDist = double.MaxValue;
             Handle? bestH = null;
@@ -577,7 +598,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
                 fit.offsetX, fit.offsetY, imagePixelW, imagePixelH, g, localSelected);
             Redraw();
         };
-        rootGrid.GestureRecognizers.Add(tap2);
+        displayOverlay.GestureRecognizers.Add(tap2);
 #endif
 
         Content = rootGrid;

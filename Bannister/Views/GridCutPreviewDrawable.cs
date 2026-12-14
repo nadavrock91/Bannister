@@ -10,6 +10,8 @@ internal sealed class GridCutPreviewDrawable : IDrawable
     public IGraphicsImage? Image { get; set; }
     public float PixelWidth { get; set; }
     public float PixelHeight { get; set; }
+    // Drawing may receive a partial dirty rect; fitting must use the view's full bounds.
+    public RectF? Viewport { get; set; }
     public GridGeometry? Geometry { get; set; }
     public bool[,]? Selection { get; set; }
     public bool CellOnly { get; set; }
@@ -22,17 +24,18 @@ internal sealed class GridCutPreviewDrawable : IDrawable
         var g = Geometry;
         float imgW = image?.Width ?? PixelWidth;
         float imgH = image?.Height ?? PixelHeight;
+        var bounds = Viewport ?? dirtyRect;
         if (g == null || imgW <= 0 || imgH <= 0 ||
-            dirtyRect.Width <= 0 || dirtyRect.Height <= 0) return;
+            bounds.Width <= 0 || bounds.Height <= 0) return;
 
         var cell = g.MainCellRect(0, 0, (int)imgW, (int)imgH);
         float sourceW = CellOnly ? cell.Width : imgW;
         float sourceH = CellOnly ? cell.Height : imgH;
         if (sourceW <= 0 || sourceH <= 0) return;
-        float scale = Math.Min(dirtyRect.Width / sourceW, dirtyRect.Height / sourceH);
+        float scale = Math.Min(bounds.Width / sourceW, bounds.Height / sourceH);
         if (!float.IsFinite(scale) || scale <= 0) return;
-        float x = dirtyRect.Left + (dirtyRect.Width - sourceW * scale) / 2;
-        float y = dirtyRect.Top + (dirtyRect.Height - sourceH * scale) / 2;
+        float x = bounds.Left + (bounds.Width - sourceW * scale) / 2;
+        float y = bounds.Top + (bounds.Height - sourceH * scale) / 2;
         canvas.SaveState();
         canvas.ClipRectangle(x, y, sourceW * scale, sourceH * scale);
         if (CellOnly)
