@@ -6,10 +6,12 @@ namespace Bannister.Services;
 public class QuickAccessActionService
 {
     private readonly DatabaseService _db;
+    private readonly IdeaLoggerService _ideaLogger;
 
-    public QuickAccessActionService(DatabaseService db)
+    public QuickAccessActionService(DatabaseService db, IdeaLoggerService ideaLogger)
     {
         _db = db;
+        _ideaLogger = ideaLogger;
     }
 
     public bool IsReadOnly => _db.IsReadOnly;
@@ -60,9 +62,12 @@ public class QuickAccessActionService
             .Where(item => item.Id == id && item.Username == username)
             .FirstOrDefaultAsync();
         if (action == null || action.ActionType is not ("prompt_wrap" or "copy_to_clipboard")) return false;
+        if (string.Equals(action.Title, title, StringComparison.Ordinal) &&
+            string.Equals(action.PromptText ?? "", promptText, StringComparison.Ordinal)) return true;
         action.Title = title;
         action.PromptText = promptText;
         await conn.UpdateAsync(action);
+        await LogPromptIdeaAsync(action);
         return true;
     }
 
@@ -111,7 +116,28 @@ public class QuickAccessActionService
             SortOrder = existingMax + 1
         };
         await conn.InsertAsync(action);
+        await LogPromptIdeaAsync(action);
         return action.Id;
+    }
+
+    private async Task LogPromptIdeaAsync(QuickAccessAction action)
+    {
+        if (_db.IsReadOnly || action.ActionType is not ("prompt_wrap" or "copy_to_clipboard")) return;
+        try
+        {
+            await _ideaLogger.LogSilentlyAsync(new IdeaLogRequest
+            {
+                Username = action.Username,
+                Title = "Quick Access prompt · " + action.Title,
+                Body = "Quick Access prompt · " + action.Title + ": " + action.PromptText,
+                Category = "Quick Access prompts",
+                IsLlmSource = false
+            });
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[QUICK ACCESS] Idea logging failed: {ex}");
+        }
     }
 
     public async Task<bool> DeleteAsync(int id)
