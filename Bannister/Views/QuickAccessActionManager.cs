@@ -97,6 +97,14 @@ internal static class QuickAccessActionManager
                         .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator));
                 contents.Children.Add(chips);
                 var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+                var star = ActionButton(action.IsFavorite ? "★" : "☆", ThemeKey.NeutralButtonBackground);
+                star.IsEnabled = !service.IsReadOnly;
+                star.Clicked += async (_, _) =>
+                {
+                    if (await service.SetFavoriteAsync(username, action.Id, !action.IsFavorite))
+                        await RefreshAsync();
+                };
+                buttons.Children.Add(star);
                 if (!service.IsReadOnly)
                 {
                     if (action.ActionType is "prompt_wrap" or "copy_to_clipboard")
@@ -181,6 +189,12 @@ internal static class QuickAccessActionManager
         var body = new VerticalStackLayout { Spacing = 7,
             Children = { TextLabel("Name"), title, TextLabel("Prompt text"), prompt,
                 TextLabel("Categories"), categorySelector } };
+        var favorite = (new CheckBox { IsChecked = action.IsFavorite })
+            .ThemeColor(CheckBox.ColorProperty, ThemeKey.ButtonPrimaryBackground);
+        favorite.CheckedChanged += async (_, args) =>
+            await service.SetFavoriteAsync(username, action.Id, args.Value);
+        body.Children.Add(new HorizontalStackLayout { Spacing = 4,
+            Children = { favorite, TextLabel("Favorite") } });
         var footer = new HorizontalStackLayout { Spacing = 8 };
         var cancel = ActionButton("Cancel", ThemeKey.NeutralButtonBackground);
         var save = ActionButton("Save", ThemeKey.SuccessButtonBackground);

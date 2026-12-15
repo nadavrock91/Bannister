@@ -194,7 +194,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         Add("Insert blank", async () =>
         {
             int slot = _project.SelectedSlot < 0 ? ActiveStrip.Slots.Count : _project.SelectedSlot;
-            ActiveStrip.Slots.Insert(slot, null);
+            ActiveStrip.InsertSlot(slot, null);
             _project.SelectedSlot = slot;
             await SaveStripAsync();
         });
@@ -206,6 +206,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             var original = ActiveStrip;
             var copy = new StoryStrip { Name = original.Name + " alternative", Notes = original.Notes,
                 DerivedFromStripId = original.Id, Slots = [.. original.Slots],
+                SlotCaptions = [.. original.SlotCaptions],
                 StartImageFile = original.StartImageFile };
             _project.Strips.Add(copy); _project.ActiveStripId = copy.Id;
             await SaveRefreshAsync();
@@ -223,6 +224,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             ActiveStrip.Notes = value; await SaveRefreshAsync();
         });
         Add("Export strip", ExportStripAsync, ThemeKey.SuccessButtonBackground);
+        Add("Copy video prompt", CopyVideoPromptAsync, ThemeKey.SuccessButtonBackground);
+        Add("Edit video prompt template", EditVideoPromptTemplateAsync);
         body.Children.Add(actions);
         card.Content = body;
         return card;
@@ -289,6 +292,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                     frame.ThumbnailFile)), Aspect = Aspect.AspectFit }, 0, 0);
             content.Add(MediaDialogs.Label(i == 0 ? "Start" : $"{i + 1}{(frame == null ? " · blank" : "")}",
                 ThemeKey.CardText1, 11), 0, 1);
+            if (strip.CaptionAt(i).Length > 0 && content.Children.OfType<Label>().FirstOrDefault() is { } slotLabel)
+                slotLabel.Text += " · ✎";
             slot.Content = content;
             var tap = new TapGestureRecognizer();
             tap.Tapped += async (_, _) => await RunAsync(() => ShowStripViewerAsync(index));

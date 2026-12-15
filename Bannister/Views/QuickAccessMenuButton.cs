@@ -171,6 +171,52 @@ internal static class QuickAccessMenuButton
             categories = await service.GetCategoriesAsync(username);
             links = await service.GetCategoryLinksAsync(username);
         }
+        Grid ActionRow(QuickAccessAction action, Action refresh)
+        {
+            var row = new Grid { ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Auto)
+            }, ColumnSpacing = 6 };
+            var run = Button(action.Title);
+            run.HorizontalOptions = LayoutOptions.Fill;
+            run.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(() => ExecuteAsync(page, service, action));
+            };
+            row.Children.Add(run);
+            var star = Button(action.IsFavorite ? "★" : "☆", ThemeKey.NeutralButtonBackground);
+            star.IsEnabled = !service.IsReadOnly;
+            star.Padding = new Thickness(8, 0);
+            star.Clicked += async (_, _) =>
+            {
+                star.IsEnabled = false;
+                try
+                {
+                    bool next = !action.IsFavorite;
+                    if (await service.SetFavoriteAsync(username, action.Id, next))
+                    { action.IsFavorite = next; refresh(); }
+                }
+                catch (Exception ex) { await NoticeAsync(page, "Favorites", ex.Message); }
+                finally { star.IsEnabled = !service.IsReadOnly; }
+            };
+            Grid.SetColumn(star, 1);
+            row.Children.Add(star);
+            int count = links.GetValueOrDefault(action.Id)?.Count ?? 0;
+            var tag = Button(count == 0 ? "\U0001F3F7 \u2013" : $"\U0001F3F7 {count}",
+                ThemeKey.NeutralButtonBackground);
+            tag.Padding = new Thickness(8, 0);
+            tag.Clicked += async (_, _) =>
+            {
+                await EditCategoriesAsync(action);
+                refresh();
+            };
+            Grid.SetColumn(tag, 2);
+            row.Children.Add(tag);
+            return row;
+        }
         void ShowActions(int? categoryId, string title)
         {
             list.Children.Clear();
@@ -196,34 +242,7 @@ internal static class QuickAccessMenuButton
                 if (query.Length > 0)
                     visible = visible.Where(action => action.Title.Contains(query, StringComparison.OrdinalIgnoreCase));
                 foreach (var action in visible)
-                {
-                    var current = action;
-                    var row = new Grid { ColumnDefinitions =
-                    {
-                        new ColumnDefinition(GridLength.Star),
-                        new ColumnDefinition(GridLength.Auto)
-                    }, ColumnSpacing = 6 };
-                    var run = Button(current.Title);
-                    run.HorizontalOptions = LayoutOptions.Fill;
-                    run.Clicked += async (_, _) =>
-                    {
-                        if (popup != null) await popup.CloseAsync();
-                        done.TrySetResult(() => ExecuteAsync(page, service, current));
-                    };
-                    row.Children.Add(run);
-                    int count = links.GetValueOrDefault(current.Id)?.Count ?? 0;
-                    var tag = Button(count == 0 ? "\U0001F3F7 \u2013" : $"\U0001F3F7 {count}",
-                        ThemeKey.NeutralButtonBackground);
-                    tag.Padding = new Thickness(8, 0);
-                    tag.Clicked += async (_, _) =>
-                    {
-                        await EditCategoriesAsync(current);
-                        Refresh();
-                    };
-                    Grid.SetColumn(tag, 1);
-                    row.Children.Add(tag);
-                    matches.Children.Add(row);
-                }
+                    matches.Children.Add(ActionRow(action, Refresh));
                 if (matches.Children.Count == 0) matches.Children.Add(Label("No matching actions."));
             }
             search.TextChanged += (_, _) => Refresh();
@@ -255,6 +274,14 @@ internal static class QuickAccessMenuButton
             var all = Button($"All · {actions.Count}");
             all.Clicked += (_, _) => ShowActions(null, "All actions");
             list.Children.Add(all);
+            var favorites = actions.Where(action => action.IsFavorite &&
+                (action.ActionType is "copy_to_clipboard" or "prompt_wrap")).ToList();
+            if (favorites.Count > 0)
+            {
+                list.Children.Add(Label("Favorites"));
+                foreach (var action in favorites)
+                    list.Children.Add(ActionRow(action, ShowCategories));
+            }
         }
         ShowCategories();
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);

@@ -25,6 +25,8 @@ public class QuickAccessAction
 
     public int SortOrder { get; set; }
 
+    public bool IsFavorite { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 

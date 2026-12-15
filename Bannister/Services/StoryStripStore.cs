@@ -23,6 +23,7 @@ public sealed class StoryStripProject
     public int SelectedSlot { get; set; } = -1;
     public string LastPresetId { get; set; } = "";
     public bool AlsoSaveCroppedPanels { get; set; } = true;
+    public bool IncludeStartFrameInStrip { get; set; }
     public StoryGridPreset? LastGridConfiguration { get; set; }
     public string GridConcept { get; set; } = "";
     public string MainCharacterDescription { get; set; } = "";
@@ -54,6 +55,22 @@ public sealed class StoryGridPreset
 
 public static class StoryStripPromptTemplates
 {
+    public const string VideoPrompt = """
+        Use the first attached image as the exact starting frame and the primary visual authority for the entire video.
+
+        The second attached image is a storyboard strip of rough conceptual references, read left to right: each panel is a successive visual milestone in chronological order, and the last panel represents the intended ending. Ignore any numbers, labels, borders or text in the strip; they are not part of the scene.
+
+        Use these references to understand the intended events, actions, transformations, outcomes, compositions, character positioning, interactions and relative scale. Each panel represents a significant visual development that should occur during the video, not an exact frame that must be reproduced.
+
+        Do not copy the panels' character designs, textures, lighting, environmental inconsistencies or artistic styles. Recreate the situations they depict using the character identities, visual designs, environment and cinematic style established by the first image, while allowing intentional transformations and environmental changes required by the events.
+
+        Progress through all panels in order. The final frame should approximate the outcome of the last panel rather than reproduce it exactly.
+
+        Connect all milestones naturally through the physical sequence of events below, maintaining continuous motion, character consistency, spatial continuity and clear cause and consequence. Do not skip any depicted event, crossfade between panels, morph into the panels themselves or change visual styles.
+
+        Sequence of events:
+        {sequence}
+        """;
     public const string FinalVideo = "Generate the video in chronological order using these numbered frames as the visual story reference. Preserve character, location and style continuity.";
     public const string LegacyNextEvents = "Create a grid of possible next events after the numbered story frames. Keep characters, setting and visual continuity consistent. Explore distinct plausible developments.";
     public const string LegacyAlternatives = "Create a grid of alternatives for the missing position between the numbered preceding and following frames. Preserve continuity while exploring different visual beats.";
@@ -122,7 +139,32 @@ public sealed class StoryStrip
     public string DerivedFromStripId { get; set; } = "";
     public string GeneratedFromGridId { get; set; } = "";
     public List<string?> Slots { get; set; } = [];
+    public List<string> SlotCaptions { get; set; } = [];
     public string StartImageFile { get; set; } = "";
+
+    public string CaptionAt(int index) => index < SlotCaptions.Count ? SlotCaptions[index] : "";
+    public void SetCaption(int index, string caption)
+    {
+        while (SlotCaptions.Count < Slots.Count) SlotCaptions.Add("");
+        SlotCaptions[index] = caption.ReplaceLineEndings(" ").Trim();
+    }
+    public void InsertSlot(int index, string? frameId)
+    {
+        while (SlotCaptions.Count < Slots.Count) SlotCaptions.Add("");
+        Slots.Insert(index, frameId);
+        SlotCaptions.Insert(index, "");
+    }
+    public void RemoveSlot(int index)
+    {
+        Slots.RemoveAt(index);
+        if (index < SlotCaptions.Count) SlotCaptions.RemoveAt(index);
+    }
+    public void SwapSlots(int first, int second)
+    {
+        while (SlotCaptions.Count < Slots.Count) SlotCaptions.Add("");
+        (Slots[first], Slots[second]) = (Slots[second], Slots[first]);
+        (SlotCaptions[first], SlotCaptions[second]) = (SlotCaptions[second], SlotCaptions[first]);
+    }
 }
 
 public sealed class StoryStripStore
@@ -345,6 +387,16 @@ public sealed class StoryStripStore
             }
         }
         string output = Path.Combine(FileSystem.CacheDirectory, $"story_{Guid.NewGuid():N}.png");
+        await WritePngAsync(output, bitmap);
+        return output;
+    }
+
+    public async Task<string> FullResolutionPngAsync(StoryStripProject project, StoryFrame frame)
+    {
+        string relative = frame.FullResolutionFile.Length > 0 ? frame.FullResolutionFile : frame.ImageFile;
+        using var bitmap = SKBitmap.Decode(ImagePath(project, relative)) ??
+            throw new InvalidOperationException("Could not decode the start frame.");
+        string output = Path.Combine(FileSystem.CacheDirectory, $"story_start_{Guid.NewGuid():N}.png");
         await WritePngAsync(output, bitmap);
         return output;
     }

@@ -42,7 +42,7 @@ public sealed partial class StoryBuilderProjectPage
         }
         else if (choice == "Pick existing frame") frame = await PickExistingFrameAsync();
         if (frame == null) return;
-        if (ActiveStrip.Slots.Count == 0) ActiveStrip.Slots.Add(frame.Id);
+        if (ActiveStrip.Slots.Count == 0) ActiveStrip.InsertSlot(0, frame.Id);
         else ActiveStrip.Slots[0] = frame.Id;
         _project.SelectedSlot = 0;
         await SaveStripAsync();
@@ -115,16 +115,16 @@ public sealed partial class StoryBuilderProjectPage
                 ? _project.SelectedSlot : NextEmptyPosition(strip);
         int? slot = await PickSlotAsync(strip, suggested);
         if (slot == null) return;
-        while (strip.Slots.Count < slot.Value) strip.Slots.Add(null);
+        while (strip.Slots.Count < slot.Value) strip.InsertSlot(strip.Slots.Count, null);
         if (slot.Value < strip.Slots.Count && strip.Slots[slot.Value] != null)
         {
             string? choice = await MediaDialogs.ChooseAsync(this, $"Slot {slot.Value + 1} is occupied",
                 "Replace its frame or insert before it?", "Replace", "Insert before");
             if (choice == null) return;
-            if (choice == "Insert before") strip.Slots.Insert(slot.Value, frame.Id);
+            if (choice == "Insert before") strip.InsertSlot(slot.Value, frame.Id);
             else strip.Slots[slot.Value] = frame.Id;
         }
-        else if (slot.Value == strip.Slots.Count) strip.Slots.Add(frame.Id);
+        else if (slot.Value == strip.Slots.Count) strip.InsertSlot(slot.Value, frame.Id);
         else strip.Slots[slot.Value] = frame.Id;
         _project.SelectedSlot = slot.Value;
         await SaveStripAsync();
@@ -169,7 +169,7 @@ public sealed partial class StoryBuilderProjectPage
             : $"Remove slot {index + 1}? Its frame stays in the project.";
         if (!await MediaDialogs.ConfirmAsync(this, index == 0 ? "Remove start" : "Remove slot",
             message, "Remove")) return;
-        strip.Slots.RemoveAt(index);
+        strip.RemoveSlot(index);
         _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : Math.Min(index, strip.Slots.Count - 1);
         await SaveStripAsync();
     }
@@ -181,7 +181,7 @@ public sealed partial class StoryBuilderProjectPage
         if (index < 0 || target < 0 || target >= strip.Slots.Count) return;
         if ((index == 0 || target == 0) && !await MediaDialogs.ConfirmAsync(this,
             "Move start frame", "This changes which frame starts the strip. Continue?", "Move")) return;
-        (strip.Slots[index], strip.Slots[target]) = (strip.Slots[target], strip.Slots[index]);
+        strip.SwapSlots(index, target);
         _project.SelectedSlot = target;
         await SaveStripAsync();
     }

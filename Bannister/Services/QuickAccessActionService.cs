@@ -21,6 +21,8 @@ public class QuickAccessActionService
         try { await conn.CreateTableAsync<QuickAccessAction>(); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN PromptType TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN PromptText TEXT"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN IsFavorite INTEGER NOT NULL DEFAULT 0"); } catch { }
+        await conn.ExecuteAsync("UPDATE quick_access_actions SET IsFavorite = 0 WHERE IsFavorite IS NULL");
         await conn.CreateTableAsync<QuickAccessCategory>();
         await conn.CreateTableAsync<QuickAccessActionCategory>();
     }
@@ -31,10 +33,10 @@ public class QuickAccessActionService
         var conn = await _db.GetConnectionAsync();
         try
         {
-            return await conn.Table<QuickAccessAction>()
-                .Where(a => a.Username == username)
-                .OrderBy(a => a.SortOrder)
-                .ToListAsync();
+            return await conn.QueryAsync<QuickAccessAction>(
+                "SELECT Id, Username, Title, ActionType, FilePath, PromptType, PromptText, SortOrder, " +
+                "CreatedAt, COALESCE(IsFavorite, 0) AS IsFavorite FROM quick_access_actions " +
+                "WHERE Username = ? ORDER BY SortOrder", username);
         }
         catch (SQLiteException ex) when (_db.IsReadOnly &&
             (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
@@ -62,6 +64,16 @@ public class QuickAccessActionService
         action.PromptText = promptText;
         await conn.UpdateAsync(action);
         return true;
+    }
+
+    public async Task<bool> SetFavoriteAsync(string username, int actionId, bool favorite)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        return await conn.ExecuteAsync(
+            "UPDATE quick_access_actions SET IsFavorite = ? WHERE Id = ? AND Username = ?",
+            favorite ? 1 : 0, actionId, username) > 0;
     }
 
     public async Task<int> CreateAsync(
@@ -95,6 +107,7 @@ public class QuickAccessActionService
             FilePath = filePath,
             PromptType = promptType,
             PromptText = promptText,
+            IsFavorite = false,
             SortOrder = existingMax + 1
         };
         await conn.InsertAsync(action);
@@ -245,6 +258,7 @@ public class QuickAccessActionService
         int id = await CreateAsync(username, source.Title + " (copy)", source.ActionType,
             source.FilePath, source.PromptType, source.PromptText);
         if (id == 0) return 0;
+        if (source.IsFavorite) await SetFavoriteAsync(username, id, true);
         var links = await GetCategoryLinksAsync(username);
         await SetActionCategoriesAsync(username, id,
             links.GetValueOrDefault(actionId) ?? []);

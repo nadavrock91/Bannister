@@ -23,26 +23,29 @@ public sealed partial class StoryBuilderProjectPage
         var remove = MediaDialogs.Button("Remove from strip", ThemeKey.ErrorButtonBackground);
         var changeStart = MediaDialogs.Button("Change start frame");
         var viewFullSize = MediaDialogs.Button("View full size");
+        var caption = MediaDialogs.StyleEntry(new Entry { Placeholder = "What happens in this frame?" });
+        var saveCaption = MediaDialogs.Button("Save caption");
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
             () => NavigateAsync(-1), () => NavigateAsync(1),
             () => NavigateAsync(1), () => NavigateAsync(-1));
         navigation.AttachSwipes(blank);
         var body = new VerticalStackLayout { Spacing = 8,
-            Children = { navigation.Image, blank, source } };
+            Children = { navigation.Image, blank, source, caption } };
 #if WINDOWS
         body.Children.Add(navigation.KeyboardInput);
 #endif
         var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Children = { close, navigation.PreviousButton, navigation.NextButton,
-                moveEarlier, moveLater, remove, changeStart, viewFullSize } };
+                moveEarlier, moveLater, remove, changeStart, viewFullSize, saveCaption } };
 
         void Display()
         {
             if (strip.Slots.Count == 0) return;
             index = Math.Clamp(index, 0, strip.Slots.Count - 1);
             _project.SelectedSlot = index;
+            caption.Text = strip.CaptionAt(index);
             var frame = FrameAt(strip.Slots[index]);
             title.Text = $"Slot {index + 1} of {strip.Slots.Count} · {strip.Name}";
             string? relative = frame == null ? null : index == 0 && frame.FullResolutionFile.Length > 0
@@ -73,16 +76,19 @@ public sealed partial class StoryBuilderProjectPage
 #endif
         }
 
-        Task NavigateAsync(int direction)
+        async Task NavigateAsync(int direction)
         {
-            if (strip.Slots.Count == 0) return Task.CompletedTask;
+            if (strip.Slots.Count == 0) return;
+            strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
+            await _store.SaveAsync(_project);
             index = Math.Clamp(index + direction, 0, strip.Slots.Count - 1);
             Display();
-            return Task.CompletedTask;
         }
 
         async Task CloseAsync()
         {
+            if (strip.Slots.Count > 0)
+                strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
             if (popup != null) await popup.CloseAsync();
             _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : Math.Clamp(index, 0, strip.Slots.Count - 1);
             try
@@ -95,11 +101,12 @@ public sealed partial class StoryBuilderProjectPage
 
         async Task SwapAsync(int direction)
         {
+            strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
             int target = index + direction;
             if (target < 0 || target >= strip.Slots.Count) return;
             if ((index == 0 || target == 0) && !await MediaDialogs.ConfirmAsync(this,
                 "Move start frame", "This changes which frame starts the strip. Continue?", "Move")) return;
-            (strip.Slots[index], strip.Slots[target]) = (strip.Slots[target], strip.Slots[index]);
+            strip.SwapSlots(index, target);
             index = target;
             _project.SelectedSlot = index;
             await SaveStripAsync();
@@ -108,12 +115,13 @@ public sealed partial class StoryBuilderProjectPage
 
         async Task RemoveAsync()
         {
+            strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
             string message = index == 0
                 ? "Remove the start frame? The next slot becomes the start. The frame remains in its pool."
                 : $"Remove slot {index + 1} from this strip? The frame remains in its pool.";
             if (!await MediaDialogs.ConfirmAsync(this,
                 index == 0 ? "Remove start frame" : "Remove slot", message, "Remove")) return;
-            strip.Slots.RemoveAt(index);
+            strip.RemoveSlot(index);
             if (strip.Slots.Count > 0) index = Math.Min(index, strip.Slots.Count - 1);
             _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : index;
             await SaveStripAsync();
@@ -130,12 +138,19 @@ public sealed partial class StoryBuilderProjectPage
             if (File.Exists(path))
                 await Launcher.OpenAsync(new OpenFileRequest("Start frame", new ReadOnlyFile(path)));
         });
+        saveCaption.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
+            await SaveStripAsync();
+        });
         close.Clicked += async (_, _) => await RunAsync(CloseAsync);
         moveEarlier.Clicked += async (_, _) => await RunAsync(() => SwapAsync(-1));
         moveLater.Clicked += async (_, _) => await RunAsync(() => SwapAsync(1));
         remove.Clicked += async (_, _) => await RunAsync(RemoveAsync);
         changeStart.Clicked += async (_, _) =>
         {
+            strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
+            await _store.SaveAsync(_project);
             await RunAsync(ChooseStartFrameAsync);
             if (strip.Slots.Count > 0) { index = 0; Display(); }
 #if WINDOWS
