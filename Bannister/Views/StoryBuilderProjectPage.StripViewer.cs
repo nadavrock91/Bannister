@@ -36,9 +36,14 @@ public sealed partial class StoryBuilderProjectPage
         body.Children.Add(navigation.KeyboardInput);
 #endif
         var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
-        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { close, navigation.PreviousButton, navigation.NextButton,
-                moveEarlier, moveLater, remove, changeStart, viewFullSize, saveCaption } };
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        footer.Children.Add(close);
+        footer.Children.Add(navigation.PreviousButton);
+        footer.Children.Add(navigation.NextButton);
+        var more = MediaDialogs.Button("More", ThemeKey.NeutralButtonBackground);
+        if (_compact) footer.Children.Add(more);
+        else foreach (var button in new[] { moveEarlier, moveLater, remove, changeStart, viewFullSize, saveCaption })
+            footer.Children.Add(button);
 
         void Display()
         {
@@ -129,7 +134,7 @@ public sealed partial class StoryBuilderProjectPage
             else Display();
         }
 
-        viewFullSize.Clicked += async (_, _) => await RunAsync(async () =>
+        async Task ViewFullSizeAsync()
         {
             var start = FrameAt(strip.Slots[0]);
             if (start == null) return;
@@ -137,26 +142,68 @@ public sealed partial class StoryBuilderProjectPage
             string path = _store.ImagePath(_project, relative);
             if (File.Exists(path))
                 await Launcher.OpenAsync(new OpenFileRequest("Start frame", new ReadOnlyFile(path)));
-        });
-        saveCaption.Clicked += async (_, _) => await RunAsync(async () =>
+        }
+        async Task SaveCaptionAsync()
         {
             strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
             await SaveStripAsync();
-        });
-        close.Clicked += async (_, _) => await RunAsync(CloseAsync);
-        moveEarlier.Clicked += async (_, _) => await RunAsync(() => SwapAsync(-1));
-        moveLater.Clicked += async (_, _) => await RunAsync(() => SwapAsync(1));
-        remove.Clicked += async (_, _) => await RunAsync(RemoveAsync);
-        changeStart.Clicked += async (_, _) =>
+        }
+        async Task ChangeStartAsync()
         {
             strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
             await _store.SaveAsync(_project);
-            await RunAsync(ChooseStartFrameAsync);
+            await ChooseStartFrameAsync();
             if (strip.Slots.Count > 0) { index = 0; Display(); }
 #if WINDOWS
             navigation.KeyboardInput.Focus();
 #endif
-        };
+        }
+        async Task ShowMoreAsync()
+        {
+            var commands = new List<(string Title, Func<Task> Run)>
+            {
+                ("Move earlier", () => SwapAsync(-1)),
+                ("Move later", () => SwapAsync(1)),
+                ("Remove from strip", RemoveAsync),
+                ("Save caption", SaveCaptionAsync)
+            };
+            if (index == 0)
+            {
+                commands.Add(("Change start frame", ChangeStartAsync));
+                if (FrameAt(strip.Slots[0]) != null) commands.Add(("View full size", ViewFullSizeAsync));
+            }
+            var menu = new VerticalStackLayout { Spacing = 5 };
+            var chosen = new TaskCompletionSource<Func<Task>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ViewportPopupHandle? menuPopup = null;
+            foreach (var (name, run) in commands)
+            {
+                var button = MediaDialogs.Button(name);
+                button.Clicked += async (_, _) =>
+                {
+                    if (menuPopup != null) await menuPopup.CloseAsync();
+                    chosen.TrySetResult(run);
+                };
+                menu.Children.Add(button);
+            }
+            var dismiss = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+            dismiss.Clicked += async (_, _) =>
+            {
+                if (menuPopup != null) await menuPopup.CloseAsync();
+                chosen.TrySetResult(null);
+            };
+            menuPopup = ViewportPopup.Show(this, menu, dismiss,
+                MediaDialogs.Label("Slot actions", ThemeKey.CardText1, 18), 430, 520);
+            var selected = await chosen.Task;
+            if (selected != null) await selected();
+        }
+        viewFullSize.Clicked += async (_, _) => await RunAsync(ViewFullSizeAsync);
+        saveCaption.Clicked += async (_, _) => await RunAsync(SaveCaptionAsync);
+        close.Clicked += async (_, _) => await RunAsync(CloseAsync);
+        moveEarlier.Clicked += async (_, _) => await RunAsync(() => SwapAsync(-1));
+        moveLater.Clicked += async (_, _) => await RunAsync(() => SwapAsync(1));
+        remove.Clicked += async (_, _) => await RunAsync(RemoveAsync);
+        changeStart.Clicked += async (_, _) => await RunAsync(ChangeStartAsync);
+        more.Clicked += async (_, _) => await RunAsync(ShowMoreAsync);
         Display();
         popup = ViewportPopup.Show(this, body, footer, title, 10000, 10000);
 #if WINDOWS
@@ -169,7 +216,8 @@ public sealed partial class StoryBuilderProjectPage
     {
         if (_slotScroll == null || _project.SelectedSlot < 0) return;
         await Task.Yield();
-        double center = _project.SelectedSlot * 114 + 54;
+        double slotStep = _compact ? 74 : 114;
+        double center = _project.SelectedSlot * slotStep + (_compact ? 34 : 54);
         await _slotScroll.ScrollToAsync(Math.Max(0, center - _slotScroll.Width / 2), 0, true);
     }
 }

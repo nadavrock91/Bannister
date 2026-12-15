@@ -106,21 +106,21 @@ public sealed partial class StoryBuilderProjectPage
         return await done.Task;
     }
 
-    private async Task PlaceAsync(StoryFrame frame)
+    private async Task<int?> PlaceAsync(StoryFrame frame, int? forcedSlot = null)
     {
         var strip = ActiveStrip;
         var round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId);
         int suggested = round?.TargetStripId == strip.Id && round.TargetPosition >= 0
             ? round.TargetPosition : _project.SelectedSlot >= 0
                 ? _project.SelectedSlot : NextEmptyPosition(strip);
-        int? slot = await PickSlotAsync(strip, suggested);
-        if (slot == null) return;
+        int? slot = forcedSlot ?? await PickSlotAsync(strip, suggested);
+        if (slot == null) return null;
         while (strip.Slots.Count < slot.Value) strip.InsertSlot(strip.Slots.Count, null);
         if (slot.Value < strip.Slots.Count && strip.Slots[slot.Value] != null)
         {
             string? choice = await MediaDialogs.ChooseAsync(this, $"Slot {slot.Value + 1} is occupied",
                 "Replace its frame or insert before it?", "Replace", "Insert before");
-            if (choice == null) return;
+            if (choice == null) return null;
             if (choice == "Insert before") strip.InsertSlot(slot.Value, frame.Id);
             else strip.Slots[slot.Value] = frame.Id;
         }
@@ -128,6 +128,7 @@ public sealed partial class StoryBuilderProjectPage
         else strip.Slots[slot.Value] = frame.Id;
         _project.SelectedSlot = slot.Value;
         await SaveStripAsync();
+        return slot.Value;
     }
 
     private async Task<int?> PickSlotAsync(StoryStrip strip, int suggested)

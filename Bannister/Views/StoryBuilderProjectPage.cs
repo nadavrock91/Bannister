@@ -12,6 +12,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private readonly HookPrefixService _prefixes;
     private readonly DatabaseService _database;
     private readonly QuickAccessActionService _quickAccess;
+    private readonly bool _compact;
     private readonly Picker _stripPicker = new();
     private readonly Picker _pageSizePicker = new();
     private readonly Label _pageLabel = MediaDialogs.Label("", ThemeKey.PageText2, 12);
@@ -25,6 +26,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private ScrollView? _slotScroll;
     private List<StoryFrame> _pageFrames = [];
     private bool _updatingPicker;
+    private bool _stripCollapsed;
+    private int _pageCount = 1;
 
     private StoryStrip ActiveStrip => _project.Strips.First(strip => strip.Id == _project.ActiveStripId);
     private StoryFrame? FrameAt(string? id) => id == null ? null : _project.Frames.FirstOrDefault(frame => frame.Id == id);
@@ -35,6 +38,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     {
         _project = project; _store = store; _presets = presets; _files = files;
         _panelSaver = panelSaver; _prefixes = prefixes; _database = database; _quickAccess = quickAccess;
+        _compact = DeviceInfo.Idiom == DeviceIdiom.Phone ||
+            DeviceDisplay.MainDisplayInfo.Width / DeviceDisplay.MainDisplayInfo.Density < 600;
         Title = project.Name;
         if (_project.Strips.Count == 0) _project.Strips.Add(new StoryStrip { Name = "Story A" });
         if (_project.Rounds.Count == 0) _project.Rounds.Add(new StoryRound { Name = "Round 1" });
@@ -45,7 +50,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
         _frames = new CollectionView
         {
-            ItemsLayout = new GridItemsLayout(DeviceInfo.Idiom == DeviceIdiom.Phone ? 2 : 5,
+            ItemsLayout = new GridItemsLayout(_compact ? 2 : 5,
                 ItemsLayoutOrientation.Vertical) { HorizontalItemSpacing = 6, VerticalItemSpacing = 6 },
             ItemTemplate = new DataTemplate(CreateTile),
             EmptyView = MediaDialogs.Label("No frames yet. Import a grid to start.", ThemeKey.PageText2)
@@ -69,6 +74,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private View BuildTopBar()
     {
+        if (_compact) return BuildCompactTopBar();
         var bar = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
         void Add(string text, Func<Task> action, ThemeKey color = ThemeKey.SecondaryButtonBackground)
@@ -91,14 +97,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             RefreshStrip();
         };
         bar.Children.Add(_stripPicker);
-        Add("+ Strip", async () =>
-        {
-            var strip = new StoryStrip { Name = $"Story {_project.Strips.Count + 1}" };
-            _project.Strips.Add(strip);
-            _project.ActiveStripId = strip.Id;
-            _project.SelectedSlot = -1;
-            await SaveRefreshAsync();
-        });
+        Add("+ Strip", AddStripAsync);
         Add("← Prev", async () =>
         {
             _project.ReviewPage = Math.Max(1, _project.ReviewPage - 1);
@@ -133,9 +132,94 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         return header;
     }
 
+    private View BuildCompactTopBar()
+    {
+        var import = MediaDialogs.Button("Import grids", ThemeKey.SuccessButtonBackground);
+        import.Padding = new Thickness(8, 0);
+        import.Clicked += async (_, _) => await RunAsync(ImportAsync);
+        _stripPicker.Title = "Active strip";
+        _stripPicker.HorizontalOptions = LayoutOptions.Fill;
+        MediaDialogs.StylePicker(_stripPicker);
+        _stripPicker.SelectedIndexChanged += async (_, _) =>
+        {
+            if (_updatingPicker || _stripPicker.SelectedIndex < 0 ||
+                _stripPicker.SelectedIndex >= _project.Strips.Count) return;
+            _project.ActiveStripId = _project.Strips[_stripPicker.SelectedIndex].Id;
+            _project.SelectedSlot = -1;
+            await _store.SaveAsync(_project);
+            RefreshStrip();
+        };
+        var top = new Grid { ColumnSpacing = 5, ColumnDefinitions =
+        {
+            new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star),
+            new ColumnDefinition(GridLength.Auto)
+        } };
+        top.Add(import, 0, 0);
+        top.Add(_stripPicker, 1, 0);
+        top.Add(QuickAccessMenuButton.Create(this, _quickAccess, () => _project.Username), 2, 0);
+
+        var previous = MediaDialogs.Button("←", ThemeKey.NeutralButtonBackground);
+        var next = MediaDialogs.Button("→", ThemeKey.NeutralButtonBackground);
+        var options = MediaDialogs.Button("⋯", ThemeKey.NeutralButtonBackground);
+        foreach (var button in new[] { previous, next, options })
+        { button.WidthRequest = 44; button.Padding = new Thickness(0); }
+        _pageLabel.HorizontalTextAlignment = TextAlignment.Center;
+        _pageLabel.VerticalTextAlignment = TextAlignment.Center;
+        previous.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            _project.ReviewPage = Math.Max(1, _project.ReviewPage - 1);
+            await SaveFramesAsync();
+        });
+        next.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            _project.ReviewPage = Math.Min(_pageCount, _project.ReviewPage + 1);
+            await SaveFramesAsync();
+        });
+        options.Clicked += async (_, _) => await RunAsync(ShowCompactPageOptionsAsync);
+        var paging = new Grid { ColumnSpacing = 5, ColumnDefinitions =
+        {
+            new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star),
+            new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Auto)
+        } };
+        paging.Add(previous, 0, 0); paging.Add(_pageLabel, 1, 0);
+        paging.Add(next, 2, 0); paging.Add(options, 3, 0);
+        return new VerticalStackLayout { Spacing = 4, Children = { top, paging } };
+    }
+
+    private async Task ShowCompactPageOptionsAsync()
+    {
+        var pageSizePicker = MediaDialogs.StylePicker(new Picker { Title = "Page size",
+            ItemsSource = new[] { "12", "24", "48", "96" } });
+        pageSizePicker.SelectedItem = (_project.ReviewPageSize is 12 or 24 or 48 or 96
+            ? _project.ReviewPageSize : 24).ToString();
+        var goPage = MediaDialogs.StyleEntry(new Entry { Placeholder = "Page",
+            Keyboard = Keyboard.Numeric, Text = _project.ReviewPage.ToString() });
+        var body = new VerticalStackLayout { Spacing = 8, Children =
+        {
+            MediaDialogs.Label("Page size", ThemeKey.CardText1), pageSizePicker,
+            MediaDialogs.Label("Go to page", ThemeKey.CardText1), goPage
+        } };
+        var footer = new HorizontalStackLayout { Spacing = 8 };
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var apply = MediaDialogs.Button("Apply", ThemeKey.SuccessButtonBackground);
+        footer.Children.Add(cancel); footer.Children.Add(apply);
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += async (_, _) => { if (popup != null) await popup.CloseAsync(); done.TrySetResult(false); };
+        apply.Clicked += async (_, _) => { if (popup != null) await popup.CloseAsync(); done.TrySetResult(true); };
+        popup = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Pages", ThemeKey.CardText1, 18), 420, 380);
+        if (!await done.Task) return;
+        if (int.TryParse(pageSizePicker.SelectedItem as string, out int size))
+            _project.ReviewPageSize = size;
+        if (int.TryParse((goPage.Text ?? "").ReplaceLineEndings("\n"), out int page))
+            _project.ReviewPage = Math.Max(1, page);
+        await SaveFramesAsync();
+    }
+
     private View CreateTile()
     {
-        var tile = new Grid { HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 275 : 320,
+        var tile = new Grid { HeightRequest = _compact ? 220 : 320,
             RowSpacing = 3, RowDefinitions = { new RowDefinition(GridLength.Star),
                 new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) } };
         var image = new Image { Aspect = Aspect.AspectFit };
@@ -149,11 +233,17 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         image.GestureRecognizers.Add(tap);
         tile.Add(image, 0, 0);
         var source = MediaDialogs.Label("", ThemeKey.PageText2, 11);
+        if (_compact) { source.MaxLines = 2; source.LineBreakMode = LineBreakMode.TailTruncation; }
         source.SetBinding(Label.TextProperty, nameof(FrameTile.Source));
         tile.Add(source, 0, 1);
         var buttons = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
             new ColumnDefinition(GridLength.Star) }, ColumnSpacing = 3 };
         var select = MediaDialogs.Button("Select");
+        select.BindingContextChanged += (_, _) =>
+        {
+            if (select.BindingContext is FrameTile item)
+                select.Text = _selected.Contains(item.Frame.Id) ? "Selected" : "Select";
+        };
         select.Clicked += (sender, _) =>
         {
             if ((sender as Button)?.BindingContext is not FrameTile item) return;
@@ -165,7 +255,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         place.Clicked += async (sender, _) =>
         {
             if ((sender as Button)?.BindingContext is FrameTile item)
-                await RunAsync(() => PlaceAsync(item.Frame));
+                await RunAsync(async () => { await PlaceAsync(item.Frame); });
         };
         buttons.Add(place, 1, 0);
         tile.Add(buttons, 0, 2);
@@ -174,6 +264,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private View BuildStripBar()
     {
+        if (_compact) return BuildCompactStripBar();
         var card = (new Frame { Padding = 7, CornerRadius = 8, HasShadow = false })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
             .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
@@ -191,44 +282,139 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             button.Clicked += async (_, _) => await RunAsync(action);
             actions.Children.Add(button);
         }
-        Add("Insert blank", async () =>
-        {
-            int slot = _project.SelectedSlot < 0 ? ActiveStrip.Slots.Count : _project.SelectedSlot;
-            ActiveStrip.InsertSlot(slot, null);
-            _project.SelectedSlot = slot;
-            await SaveStripAsync();
-        });
+        Add("Insert blank", InsertBlankAsync);
         Add("Remove", RemoveSelectedAsync);
         Add("Move ←", () => MoveSelectedAsync(-1));
         Add("Move →", () => MoveSelectedAsync(1));
-        Add("Duplicate strip", async () =>
-        {
-            var original = ActiveStrip;
-            var copy = new StoryStrip { Name = original.Name + " alternative", Notes = original.Notes,
-                DerivedFromStripId = original.Id, Slots = [.. original.Slots],
-                SlotCaptions = [.. original.SlotCaptions],
-                StartImageFile = original.StartImageFile };
-            _project.Strips.Add(copy); _project.ActiveStripId = copy.Id;
-            await SaveRefreshAsync();
-        });
-        Add("Rename", async () =>
-        {
-            string? value = await MediaDialogs.TextAsync(this, "Strip name", ActiveStrip.Name);
-            if (string.IsNullOrWhiteSpace(value)) return;
-            ActiveStrip.Name = value; await SaveRefreshAsync();
-        });
-        Add("Notes", async () =>
-        {
-            string? value = await MediaDialogs.TextAsync(this, "Strip notes", ActiveStrip.Notes, true);
-            if (value == null) return;
-            ActiveStrip.Notes = value; await SaveRefreshAsync();
-        });
+        Add("Duplicate strip", DuplicateStripAsync);
+        Add("Rename", RenameStripAsync);
+        Add("Notes", EditStripNotesAsync);
         Add("Export strip", ExportStripAsync, ThemeKey.SuccessButtonBackground);
         Add("Copy video prompt", CopyVideoPromptAsync, ThemeKey.SuccessButtonBackground);
         Add("Edit video prompt template", EditVideoPromptTemplateAsync);
         body.Children.Add(actions);
         card.Content = body;
         return card;
+    }
+
+    private async Task InsertBlankAsync()
+    {
+        int slot = _project.SelectedSlot < 0 ? ActiveStrip.Slots.Count : _project.SelectedSlot;
+        ActiveStrip.InsertSlot(slot, null);
+        _project.SelectedSlot = slot;
+        await SaveStripAsync();
+    }
+
+    private async Task AddStripAsync()
+    {
+        var strip = new StoryStrip { Name = $"Story {_project.Strips.Count + 1}" };
+        _project.Strips.Add(strip);
+        _project.ActiveStripId = strip.Id;
+        _project.SelectedSlot = -1;
+        await SaveRefreshAsync();
+    }
+
+    private async Task DuplicateStripAsync()
+    {
+        var original = ActiveStrip;
+        var copy = new StoryStrip { Name = original.Name + " alternative", Notes = original.Notes,
+            DerivedFromStripId = original.Id, Slots = [.. original.Slots],
+            SlotCaptions = [.. original.SlotCaptions], StartImageFile = original.StartImageFile };
+        _project.Strips.Add(copy); _project.ActiveStripId = copy.Id;
+        await SaveRefreshAsync();
+    }
+
+    private async Task RenameStripAsync()
+    {
+        string? value = await MediaDialogs.TextAsync(this, "Strip name", ActiveStrip.Name);
+        if (string.IsNullOrWhiteSpace(value)) return;
+        ActiveStrip.Name = value;
+        await SaveRefreshAsync();
+    }
+
+    private async Task EditStripNotesAsync()
+    {
+        string? value = await MediaDialogs.TextAsync(this, "Strip notes", ActiveStrip.Notes, true);
+        if (value == null) return;
+        ActiveStrip.Notes = value;
+        await SaveRefreshAsync();
+    }
+
+    private View BuildCompactStripBar()
+    {
+        var card = (new Frame { Padding = 6, CornerRadius = 8, HasShadow = false })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+            .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
+        var body = new VerticalStackLayout { Spacing = 4 };
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        _stripTitle.FontSize = 14;
+        var toggle = new TapGestureRecognizer();
+        toggle.Tapped += (_, _) =>
+        {
+            _stripCollapsed = !_stripCollapsed;
+            if (_slotScroll != null) _slotScroll.IsVisible = !_stripCollapsed;
+            actions.IsVisible = !_stripCollapsed;
+            RefreshStrip();
+        };
+        _stripTitle.GestureRecognizers.Add(toggle);
+        body.Children.Add(_stripTitle);
+        _slotScroll = new ScrollView { Orientation = ScrollOrientation.Horizontal,
+            HeightRequest = 82, Content = _slots };
+        body.Children.Add(_slotScroll);
+        void Add(string title, Func<Task> run, ThemeKey color = ThemeKey.SecondaryButtonBackground)
+        {
+            var button = MediaDialogs.Button(title, color);
+            button.FontSize = 12;
+            button.Padding = new Thickness(7, 0);
+            button.Clicked += async (_, _) => await RunAsync(run);
+            actions.Children.Add(button);
+        }
+        Add("Export strip", ExportStripAsync, ThemeKey.SuccessButtonBackground);
+        Add("Copy video prompt", CopyVideoPromptAsync, ThemeKey.SuccessButtonBackground);
+        Add("More", ShowStripMoreAsync, ThemeKey.NeutralButtonBackground);
+        body.Children.Add(actions);
+        card.Content = body;
+        return card;
+    }
+
+    private async Task ShowStripMoreAsync()
+    {
+        var items = new List<(string Title, Func<Task> Run)>
+        {
+            ("+ Strip", AddStripAsync),
+            ("Insert blank", InsertBlankAsync),
+            ("Remove", RemoveSelectedAsync),
+            ("Move ←", () => MoveSelectedAsync(-1)),
+            ("Move →", () => MoveSelectedAsync(1)),
+            ("Duplicate strip", DuplicateStripAsync),
+            ("Rename", RenameStripAsync),
+            ("Notes", EditStripNotesAsync),
+            ("Edit video prompt template", EditVideoPromptTemplateAsync)
+        };
+        if (_chooseStart.IsVisible) items.Insert(1, ("Choose start frame", ChooseStartFrameAsync));
+        var body = new VerticalStackLayout { Spacing = 5 };
+        var done = new TaskCompletionSource<Func<Task>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        foreach (var (title, run) in items)
+        {
+            var button = MediaDialogs.Button(title);
+            button.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(run);
+            };
+            body.Children.Add(button);
+        }
+        var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+        close.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        popup = ViewportPopup.Show(this, body, close,
+            MediaDialogs.Label("Strip actions", ThemeKey.CardText1, 18), 440, 600);
+        var selected = await done.Task;
+        if (selected != null) await selected();
     }
 
     private void RefreshAll()
@@ -254,8 +440,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             .Select(item => item.frame).ToList();
         int size = _project.ReviewPageSize is 12 or 24 or 48 or 96 ? _project.ReviewPageSize : 24;
         int pages = Math.Max(1, (frames.Count + size - 1) / size);
+        _pageCount = pages;
         _project.ReviewPage = Math.Clamp(_project.ReviewPage, 1, pages);
-        _pageLabel.Text = $"Page {_project.ReviewPage} of {pages} · {frames.Count} frames";
+        _pageLabel.Text = _compact ? $"{_project.ReviewPage}/{pages} · {frames.Count}" :
+            $"Page {_project.ReviewPage} of {pages} · {frames.Count} frames";
         _pageFrames = frames.Skip((_project.ReviewPage - 1) * size).Take(size).ToList();
         _frames.ItemsSource = _pageFrames.Select(frame =>
         {
@@ -274,13 +462,15 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _stripTitle.Text = strip.DerivedFromStripId.Length == 0
             ? $"{strip.Name} · {strip.Slots.Count} slots"
             : $"{strip.Name} · from {_project.Strips.FirstOrDefault(other => other.Id == strip.DerivedFromStripId)?.Name ?? "another strip"} · {strip.Slots.Count} slots";
+        if (_compact) _stripTitle.Text += _stripCollapsed ? " ▾" : " ▴";
         _chooseStart.IsVisible = strip.Slots.Count == 0 || strip.Slots[0] == null;
         _slots.Children.Clear();
         for (int i = 0; i < strip.Slots.Count; i++)
         {
             int index = i;
             var frame = FrameAt(strip.Slots[i]);
-            var slot = (new Frame { WidthRequest = 108, HeightRequest = 126,
+            var slot = (new Frame { WidthRequest = _compact ? 68 : 108,
+                HeightRequest = _compact ? 76 : 126,
                 Padding = 4, CornerRadius = 7, HasShadow = false })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
                 .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty,

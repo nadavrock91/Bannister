@@ -46,27 +46,21 @@ public sealed partial class StoryBuilderProjectPage
             Placeholder = "e.g. batch alternative strips"
         });
         var extra = new VerticalStackLayout { Spacing = 8 };
-        extra.Children.Add(new HorizontalStackLayout
-        {
-            Spacing = 8,
-            Children =
-            {
-                rowMode,
-                MediaDialogs.Label("Each row is a ready-made story strip", ThemeKey.CardText1)
-            }
-        });
+        var rowModeControl = _compact
+            ? (Layout)new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap }
+            : new HorizontalStackLayout { Spacing = 8 };
+        rowModeControl.Children.Add(rowMode);
+        rowModeControl.Children.Add(MediaDialogs.Label("Each row is a ready-made story strip", ThemeKey.CardText1));
+        extra.Children.Add(rowModeControl);
         extra.Children.Add(MediaDialogs.Label(
             "Generated with (model/tool and method)", ThemeKey.CardText2, 12));
         extra.Children.Add(generatedWith);
-        extra.Children.Add(new HorizontalStackLayout
-        {
-            Spacing = 8,
-            Children =
-            {
-                alsoSave,
-                MediaDialogs.Label("Also save to cropped panels folder", ThemeKey.CardText1)
-            }
-        });
+        var alsoSaveControl = _compact
+            ? (Layout)new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap }
+            : new HorizontalStackLayout { Spacing = 8 };
+        alsoSaveControl.Children.Add(alsoSave);
+        alsoSaveControl.Children.Add(MediaDialogs.Label("Also save to cropped panels folder", ThemeKey.CardText1));
+        extra.Children.Add(alsoSaveControl);
         extra.Children.Add(prefixSection);
 
         GridCutPreset selected = initial;
