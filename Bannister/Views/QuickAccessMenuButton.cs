@@ -51,6 +51,126 @@ internal static class QuickAccessMenuButton
             };
             target.Children.Add(button);
         }
+        async Task EditCategoriesAsync(QuickAccessAction action)
+        {
+            var selected = new HashSet<int>(links.GetValueOrDefault(action.Id) ?? []);
+            var checklist = new VerticalStackLayout { Spacing = 4 };
+            bool saving = false;
+            Button? doneButton = null;
+            void AddCategory(QuickAccessCategory category)
+            {
+                var box = (new CheckBox { IsChecked = selected.Contains(category.Id),
+                    IsEnabled = !service.IsReadOnly })
+                    .ThemeColor(CheckBox.ColorProperty, ThemeKey.ButtonPrimaryBackground);
+                bool updating = false;
+                box.CheckedChanged += async (_, args) =>
+                {
+                    if (service.IsReadOnly || updating) return;
+                    updating = true;
+                    if (saving)
+                    {
+                        box.IsChecked = selected.Contains(category.Id);
+                        updating = false;
+                        return;
+                    }
+                    saving = true;
+                    if (doneButton != null) doneButton.IsEnabled = false;
+                    box.IsEnabled = false;
+                    var updated = new HashSet<int>(selected);
+                    if (args.Value) updated.Add(category.Id);
+                    else updated.Remove(category.Id);
+                    try
+                    {
+                        if (await service.SetActionCategoriesAsync(username, action.Id, updated))
+                        {
+                            selected = updated;
+                            if (selected.Count == 0) links.Remove(action.Id);
+                            else links[action.Id] = new HashSet<int>(selected);
+                        }
+                        else box.IsChecked = selected.Contains(category.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        box.IsChecked = selected.Contains(category.Id);
+                        await NoticeAsync(page, "Categories", ex.Message);
+                    }
+                    finally
+                    {
+                        box.IsEnabled = true;
+                        updating = false;
+                        saving = false;
+                        if (doneButton != null) doneButton.IsEnabled = true;
+                    }
+                };
+                checklist.Children.Add(new HorizontalStackLayout { Spacing = 4,
+                    Children = { box, Label(category.Name) } });
+            }
+            foreach (var category in categories) AddCategory(category);
+            if (categories.Count == 0) checklist.Children.Add(Label("No categories yet."));
+            var body = new VerticalStackLayout { Spacing = 8,
+                Children = { checklist } };
+            if (service.IsReadOnly) body.Children.Insert(0, Label("View only on this device."));
+            else
+            {
+                var add = Button("+ New category");
+                var entry = (new Entry { Placeholder = "Category name", IsVisible = false })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                    .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
+                    .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
+                var create = Button("Add", ThemeKey.SuccessButtonBackground);
+                create.IsVisible = false;
+                add.Clicked += (_, _) => { entry.IsVisible = true; create.IsVisible = true; entry.Focus(); };
+                create.Clicked += async (_, _) =>
+                {
+                    string name = (entry.Text ?? "").ReplaceLineEndings(" ").Trim();
+                    if (name.Length == 0 || saving) return;
+                    saving = true;
+                    if (doneButton != null) doneButton.IsEnabled = false;
+                    create.IsEnabled = false;
+                    try
+                    {
+                        int id = await service.CreateCategoryAsync(username, name);
+                        if (id == 0) { await NoticeAsync(page, "Category", "That category already exists."); return; }
+                        var category = (await service.GetCategoriesAsync(username)).First(item => item.Id == id);
+                        categories.Add(category);
+                        var updated = new HashSet<int>(selected) { id };
+                        if (await service.SetActionCategoriesAsync(username, action.Id, updated))
+                        {
+                            selected = updated;
+                            links[action.Id] = new HashSet<int>(selected);
+                        }
+                        AddCategory(category);
+                        entry.Text = "";
+                        entry.IsVisible = false;
+                        create.IsVisible = false;
+                    }
+                    catch (Exception ex) { await NoticeAsync(page, "Category", ex.Message); }
+                    finally
+                    {
+                        create.IsEnabled = true;
+                        saving = false;
+                        if (doneButton != null) doneButton.IsEnabled = true;
+                    }
+                };
+                body.Children.Add(add);
+                body.Children.Add(entry);
+                body.Children.Add(create);
+            }
+            var doneEditing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ViewportPopupHandle? editor = null;
+            var closeEditor = Button("Done", ThemeKey.NeutralButtonBackground);
+            doneButton = closeEditor;
+            closeEditor.Clicked += async (_, _) =>
+            {
+                if (editor != null) await editor.CloseAsync();
+                doneEditing.TrySetResult();
+            };
+            editor = ViewportPopup.Show(page, body, closeEditor,
+                Label($"Categories for {action.Title}"), 480, 560);
+            await doneEditing.Task;
+            categories = await service.GetCategoriesAsync(username);
+            links = await service.GetCategoryLinksAsync(username);
+        }
         void ShowActions(int? categoryId, string title)
         {
             list.Children.Clear();
@@ -78,7 +198,31 @@ internal static class QuickAccessMenuButton
                 foreach (var action in visible)
                 {
                     var current = action;
-                    AddAction(matches, current.Title, () => ExecuteAsync(page, service, current));
+                    var row = new Grid { ColumnDefinitions =
+                    {
+                        new ColumnDefinition(GridLength.Star),
+                        new ColumnDefinition(GridLength.Auto)
+                    }, ColumnSpacing = 6 };
+                    var run = Button(current.Title);
+                    run.HorizontalOptions = LayoutOptions.Fill;
+                    run.Clicked += async (_, _) =>
+                    {
+                        if (popup != null) await popup.CloseAsync();
+                        done.TrySetResult(() => ExecuteAsync(page, service, current));
+                    };
+                    row.Children.Add(run);
+                    int count = links.GetValueOrDefault(current.Id)?.Count ?? 0;
+                    var tag = Button(count == 0 ? "\U0001F3F7 \u2013" : $"\U0001F3F7 {count}",
+                        ThemeKey.NeutralButtonBackground);
+                    tag.Padding = new Thickness(8, 0);
+                    tag.Clicked += async (_, _) =>
+                    {
+                        await EditCategoriesAsync(current);
+                        Refresh();
+                    };
+                    Grid.SetColumn(tag, 1);
+                    row.Children.Add(tag);
+                    matches.Children.Add(row);
                 }
                 if (matches.Children.Count == 0) matches.Children.Add(Label("No matching actions."));
             }
