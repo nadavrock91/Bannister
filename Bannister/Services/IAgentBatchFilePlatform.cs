@@ -4,6 +4,7 @@ public interface IAgentBatchFilePlatform
 {
     bool SupportsImageFolder { get; }
     bool CanOpenLastSavedFolder { get; }
+    bool CanOpenSavedFileLocation { get; }
     Task<IReadOnlyList<AgentBatchInputFile>> PickImagesAsync();
     Task<IReadOnlyList<GridCuttingSource>> PickDeletableImagesAsync();
     Task<IReadOnlyList<GridSourceDeleteResult>> DeletePickedImagesAsync(
@@ -16,6 +17,8 @@ public interface IAgentBatchFilePlatform
     Task<IReadOnlyList<AgentBatchInputFile>> PickImageFolderAsync();
     Task<string?> SaveFileAsync(string sourcePath, string suggestedName);
     Task<string?> SaveToDefaultFolderAsync(string sourcePath, string suggestedName);
+    Task<string> SaveToDownloadsAsync(string sourcePath, string suggestedName, string mimeType);
     Task ShareFileAsync(string path, string title);
     Task OpenLastSavedFolderAsync();
+    Task OpenSavedFileLocationAsync(string savedFile);
 }

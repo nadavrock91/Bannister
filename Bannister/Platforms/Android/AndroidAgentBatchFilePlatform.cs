@@ -46,6 +46,7 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
 
     public bool SupportsImageFolder => false;
     public bool CanOpenLastSavedFolder => false;
+    public bool CanOpenSavedFileLocation => false;
 
     public Task<GridSourceFolder?> GetGridSourceFolderAsync()
     {
@@ -455,10 +456,16 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
     public Task<string?> SaveToDefaultFolderAsync(string sourcePath, string suggestedName) =>
         Task.FromResult<string?>(null);
 
+    public Task<string> SaveToDownloadsAsync(string sourcePath, string suggestedName, string mimeType) =>
+        MediaStoreHelper.SaveToDownloadsAsync(global::Android.App.Application.Context,
+            sourcePath, suggestedName, mimeType);
+
     public Task ShareFileAsync(string path, string title) => Share.Default.RequestAsync(
         new ShareFileRequest { Title = title, File = new ShareFile(path) });
 
     public Task OpenLastSavedFolderAsync() => Task.CompletedTask;
+
+    public Task OpenSavedFileLocationAsync(string savedFile) => Task.CompletedTask;
 
     private static AgentBatchInputFile ToInput(FileResult file) =>
         new(file.FileName, file.OpenReadAsync);

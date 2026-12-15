@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using CommunityToolkit.Maui.Storage;
 using Bannister.Services;
 
@@ -12,6 +13,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
         [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"];
 
     public bool SupportsImageFolder => true;
+    public bool CanOpenSavedFileLocation => true;
     public bool CanOpenLastSavedFolder
     {
         get
@@ -135,6 +137,43 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
 
     public Task ShareFileAsync(string path, string title) => Share.Default.RequestAsync(
         new ShareFileRequest { Title = title, File = new ShareFile(path) });
+
+    public Task<string> SaveToDownloadsAsync(string sourcePath, string suggestedName, string mimeType)
+    {
+        Guid downloadsId = new("374DE290-123F-4565-9164-39C4925E467B");
+        Marshal.ThrowExceptionForHR(SHGetKnownFolderPath(ref downloadsId, 0, IntPtr.Zero, out var folderPointer));
+        string folder;
+        try { folder = Marshal.PtrToStringUni(folderPointer) ?? throw new IOException("Downloads folder is unavailable."); }
+        finally { Marshal.FreeCoTaskMem(folderPointer); }
+        Directory.CreateDirectory(folder);
+        string name = Path.GetFileName(suggestedName);
+        string stem = Path.GetFileNameWithoutExtension(name);
+        string extension = Path.GetExtension(name);
+        for (int suffix = 1; ; suffix++)
+        {
+            string target = Path.Combine(folder, suffix == 1 ? name : $"{stem} ({suffix}){extension}");
+            try
+            {
+                File.Copy(sourcePath, target, overwrite: false);
+                return Task.FromResult(target);
+            }
+            catch (IOException) when (File.Exists(target)) { }
+        }
+    }
+
+    public Task OpenSavedFileLocationAsync(string savedFile)
+    {
+        Process.Start(new ProcessStartInfo("explorer.exe")
+        {
+            ArgumentList = { "/select,", savedFile },
+            UseShellExecute = true
+        });
+        return Task.CompletedTask;
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath([In] ref Guid rfid, uint dwFlags,
+        IntPtr hToken, out IntPtr ppszPath);
 
     public Task OpenLastSavedFolderAsync()
     {
