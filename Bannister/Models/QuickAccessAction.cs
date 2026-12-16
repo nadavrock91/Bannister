@@ -27,6 +27,9 @@ public class QuickAccessAction
 
     public bool IsFavorite { get; set; }
 
+    // Identifies actions owned by a template mirror. Empty for user-created actions.
+    public string? SourceKey { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 

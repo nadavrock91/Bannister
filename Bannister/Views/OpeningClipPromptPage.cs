@@ -1,9 +1,10 @@
-﻿using Bannister.Models;
+using Bannister.Models;
 using Bannister.Services;
+using System.Text.RegularExpressions;
 
 namespace Bannister.Views;
 
-public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
+public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 {
     private readonly AuthService _auth;
     private readonly CustomPromptService _customPrompts;
@@ -11,6 +12,17 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     private readonly TemplatePromptStore _promptTemplateStore;
     private TemplatePromptWorkbench? _promptWorkbench;
     private readonly VerticalStackLayout _sharedTemplateSection = new() { Spacing = 7 };
+    private readonly VerticalStackLayout _templatePickerHost = new() { Spacing = 4 };
+    private Picker? _templatePicker;
+    private List<PromptTemplateDefinition> _availableTemplates = [];
+    private readonly OpeningClipFilteredBatchStore _filteredBatches = new();
+    private readonly List<PromptListItem> _generatedCandidates = [];
+    private int _requestedPromptCount = 30;
+    private string _selectedTemplateExtraDoNots = "";
+    private VerticalStackLayout _filteredBatchList = null!;
+    private Label _filterStatus = null!;
+    private Editor _generatedListEditor = null!;
+    private Editor _filteredListEditor = null!;
     private ClipPromptTemplateService? _templateService;
     private OpeningClipImageSessionService? _imageSessionService;
     private OpeningClipPromptGenerationService? _generationService;
@@ -21,21 +33,21 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     private const string FoundationStorageKey_Prefix = "opening_clip_foundation_";
     private const string DefaultFoundation = "foe + movement";
 
-    // Stage 1 â€” core foundation
+    // Stage 1 — core foundation
     private Editor _foundationEditor = null!;
 
-    // Stage 2 â€” do-nots
+    // Stage 2 — do-nots
     private VerticalStackLayout _doNotContainer = null!;
     private List<DoNotItem> _doNotItems = new();
 
-    // Stage 3 â€” build & copy
+    // Stage 3 — build & copy
     private Button _buildButton = null!;
     private Label _outputStatusLabel = null!;
 
-    // Stage 4 â€” paste response
+    // Stage 4 — paste response
     private Button _pasteResponseButton = null!;
 
-    // Stage 5 â€” parsed prompts
+    // Stage 5 — parsed prompts
     private VerticalStackLayout _promptsContainer = null!;
     private VerticalStackLayout _sessionStripContainer = null!;
     private VerticalStackLayout _activePromptImageContainer = null!;
@@ -70,6 +82,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         await LoadFoundationAsync();
         await RefreshDoNotListAsync();
         await RefreshSharedTemplatesAsync();
+        await RefreshTemplatePickerAsync();
+        await SyncQuickAccessTemplatesAsync();
+        await RefreshFilteredBatchesAsync();
         await RefreshImageSessionAsync();
     }
 
@@ -109,6 +124,11 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
                     int.TryParse(item.MigrationKey[7..], out int id))
                     await templates.DeleteTemplateAsync(id);
             },
+            TemplatesChangedAsync = async () =>
+            {
+                await RefreshTemplatePickerAsync();
+                await SyncQuickAccessTemplatesAsync();
+            },
             LoadGenerationsAsync = generations == null ? null : async () =>
                 (await generations.GetAllAsync(_auth.CurrentUsername)).Select(item =>
                     new PromptGenerationDefinition { Kind = "clip prompts", Name = item.Name,
@@ -134,9 +154,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         await workbench.RefreshManagerAsync();
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     // UI
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     private void BuildUI()
     {
         var stack = new VerticalStackLayout { Padding = 20, Spacing = 16 };
@@ -149,7 +169,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
         stack.Children.Add((new Label
         {
-            Text = "Bannister builds a retention-optimised prompt for 5 Grok " +
+            Text = "Bannister builds a retention-optimised prompt for Grok " +
                    "video variations. Copy to clipboard, attach the image in " +
                    "Grok, paste and run.",
             FontSize = 13,
@@ -157,18 +177,18 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
 
         stack.Children.Add(BuildStageCard(
-            "Stage 1 â€” Core Foundation", BuildStage1Content()));
+            "Stage 1 — Core Foundation", BuildStage1Content()));
         stack.Children.Add(BuildStageCard(
-            "Stage 2 â€” Do Nots", BuildStage2Content()));
+            "Stage 2 — Do Nots", BuildStage2Content()));
         stack.Children.Add(BuildStageCard(
-            "Stage 3 â€” Build & Copy Prompt", BuildStage3Content()));
+            "Stage 3 — Build & Copy Prompt", BuildStage3Content()));
         stack.Children.Add(BuildStageCard(
-            "Stage 4 â€” Paste LLM Response", BuildStage4Content()));
+            "Stage 4 — Paste LLM Response", BuildStage4Content()));
         stack.Children.Add(BuildStageCard(
-            "Stage 5 â€” Generated Prompts", BuildStage5Content()));
+            "Stage 5 — Generated Prompts", BuildStage5Content()));
 
         stack.Children.Insert(0, BuildStageCard(
-            "Stage 0 â€” Prompt Templates", BuildStage0Content()));
+            "Stage 0 — Prompt Templates", BuildStage0Content()));
 
         stack.Children.Insert(0, BuildImageSessionSection());
         Content = new ScrollView { Content = stack };
@@ -205,7 +225,53 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 
     private View BuildStage0Content()
     {
-        return _sharedTemplateSection;
+        var content = new VerticalStackLayout { Spacing = 8 };
+        var sync = new Switch { IsToggled = Preferences.Default.Get(SyncSettingKey, false) };
+        sync.Toggled += async (_, e) =>
+        {
+            Preferences.Default.Set(SyncSettingKey, e.Value);
+            if (e.Value) await SyncQuickAccessTemplatesAsync();
+        };
+        content.Children.Add(new HorizontalStackLayout { Spacing = 8, Children =
+        {
+            (new Label { Text = "Sync prompt templates to Quick Access",
+                VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), sync
+        } });
+        content.Children.Add(_sharedTemplateSection);
+        return content;
+    }
+
+    private string SyncSettingKey => "opening_clip_quick_access_sync_" + _auth.CurrentUsername;
+
+    private async Task RefreshTemplatePickerAsync()
+    {
+        if (_templatePickerHost == null) return;
+        var workbench = await GetPromptWorkbenchAsync();
+        var result = await workbench.CreatePickerAsync();
+        _templatePicker = result.Picker;
+        _availableTemplates = result.Templates;
+        _templatePickerHost.Children.Clear();
+        _templatePickerHost.Children.Add((new Label { Text = "Prompt template" })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        _templatePickerHost.Children.Add(_templatePicker);
+    }
+
+    private async Task SyncQuickAccessTemplatesAsync()
+    {
+        if (!Preferences.Default.Get(SyncSettingKey, false)) return;
+        var quickAccess = Handler?.MauiContext?.Services.GetService<QuickAccessActionService>();
+        if (quickAccess == null || quickAccess.IsReadOnly) return;
+        try
+        {
+            var templates = await (await GetPromptWorkbenchAsync()).GetTemplatesAsync();
+            await quickAccess.SyncTemplateActionsAsync(_auth.CurrentUsername,
+                "opening-clip-template:", "Prompts Builder", templates);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[OPENING CLIP] Template sync failed: {ex}");
+        }
     }
 
     private static Frame BuildStageCard(string title, View content)
@@ -227,7 +293,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
     }
 
-    // â”€â”€ Stage 1: Foundation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Stage 1: Foundation ───────────────────────────────────────────
     private View BuildStage1Content()
     {
         var v = new VerticalStackLayout { Spacing = 8 };
@@ -251,7 +317,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 
         var resetBtn = (new Button
         {
-            Text = "â†º Reset to Default",
+            Text = "↺ Reset to Default",
             CornerRadius = 8,
             FontSize = 12,
             HeightRequest = 36,
@@ -267,14 +333,13 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         return v;
     }
 
-    // â”€â”€ Stage 2: Do Nots â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Stage 2: Do Nots ──────────────────────────────────────────────
     private View BuildStage2Content()
     {
         var v = new VerticalStackLayout { Spacing = 10 };
         v.Children.Add((new Label
         {
-            Text = "Things you do NOT want the LLM to generate. " +
-                   "These are injected into the prompt automatically.",
+            Text = "Exclusions used when filtering a generated list.",
             FontSize = 12,
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
@@ -297,14 +362,14 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         return v;
     }
 
-    // â”€â”€ Stage 3: Build & Copy â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Stage 3: Build & Copy ─────────────────────────────────────────
     private View BuildStage3Content()
     {
         var v = new VerticalStackLayout { Spacing = 8 };
+        v.Children.Add(_templatePickerHost);
         v.Children.Add((new Label
         {
-            Text = "Builds the full prompt with your foundation and do-nots " +
-                   "injected. Attach the starting frame image in Grok/Claude " +
+            Text = "Builds the prompt with your foundation. Attach the starting frame image in Grok/Claude " +
                    "after pasting.",
             FontSize = 12,
             LineBreakMode = LineBreakMode.WordWrap
@@ -330,20 +395,24 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         return v;
     }
 
-    // â”€â”€ Stage 4: Paste Response â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Stage 4: Paste Response ───────────────────────────────────────
     private View BuildStage4Content()
     {
         var v = new VerticalStackLayout { Spacing = 8 };
         v.Children.Add((new Label
         {
-            Text = "After running the prompt in Grok/Claude with the image " +
-                   "attached, paste the response here to parse the 5 clip prompts.",
+            Text = "Paste a generated list, copy the exclusion filter prompt, then paste and save the filtered result. Repeat for more batches.",
             FontSize = 12,
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
+        _generatedListEditor = (new Editor { Placeholder = "Paste generated list",
+            MinimumHeightRequest = 140, AutoSize = EditorAutoSizeOption.TextChanges })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+        v.Children.Add(_generatedListEditor);
         _pasteResponseButton = (new Button
         {
-            Text = " Paste LLM Response",
+            Text = "Parse generated list",
             CornerRadius = 8,
             FontSize = 14,
             HeightRequest = 44
@@ -351,10 +420,35 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         _pasteResponseButton.Clicked += async (_, _) =>
             await PasteLLMResponseAsync();
         v.Children.Add(_pasteResponseButton);
+        var copyFilter = (new Button { Text = "Copy filter prompt", MinimumHeightRequest = 42 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        copyFilter.Clicked += async (_, _) => await CopyFilterPromptAsync();
+        v.Children.Add(copyFilter);
+        _filteredListEditor = (new Editor { Placeholder = "Paste filtered list",
+            MinimumHeightRequest = 140, AutoSize = EditorAutoSizeOption.TextChanges })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+        v.Children.Add(_filteredListEditor);
+        var saveBatch = (new Button { Text = "Save filtered batch", MinimumHeightRequest = 42 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        saveBatch.Clicked += async (_, _) => await SaveFilteredBatchAsync();
+        v.Children.Add(saveBatch);
+        _filterStatus = (new Label { LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        v.Children.Add(_filterStatus);
+        _filteredBatchList = new VerticalStackLayout { Spacing = 6 };
+        v.Children.Add(_filteredBatchList);
+        var combine = (new Button { Text = "Combine filtered batches", MinimumHeightRequest = 42 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        combine.Clicked += async (_, _) => await CombineFilteredBatchesAsync();
+        v.Children.Add(combine);
         return v;
     }
 
-    // â”€â”€ Stage 5: Parsed Prompts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Stage 5: Parsed Prompts ───────────────────────────────────────
     private View BuildStage5Content()
     {
         var v = new VerticalStackLayout { Spacing = 8 };
@@ -391,9 +485,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         return v;
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     // DO NOT LOGIC
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     private async Task RefreshDoNotListAsync()
     {
         _doNotItems = await _doNotService.GetItemsAsync(
@@ -438,7 +532,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 
             var editBtn = (new Button
             {
-                Text = "âœ",
+                Text = "✏",
                 FontSize = 13,
                 HeightRequest = 34,
                 WidthRequest = 34,
@@ -452,7 +546,7 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 
             var delBtn = (new Button
             {
-                Text = "âœ•",
+                Text = "✕",
                 FontSize = 13,
                 HeightRequest = 34,
                 WidthRequest = 34,
@@ -502,9 +596,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         await RefreshDoNotListAsync();
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     // BUILD PROMPT
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     private async Task BuildAndCopyPromptAsync()
     {
         var foundation = (_foundationEditor.Text ?? DefaultFoundation)
@@ -512,22 +606,34 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         if (string.IsNullOrWhiteSpace(foundation))
             foundation = DefaultFoundation;
 
-        var doNots = _doNotItems.Select(i => i.Text).ToList();
         var workbench = await GetPromptWorkbenchAsync();
-        var selected = await workbench.PickTemplateAsync();
+        if (_templatePicker == null) await RefreshTemplatePickerAsync();
+        int index = _templatePicker?.SelectedIndex ?? -1;
+        var selected = index >= 0 && index < _availableTemplates.Count
+            ? await workbench.ResolveTemplateAsync(_availableTemplates[index]) : null;
         if (selected == null) return;
-        string? prompt = await workbench.BuildAndCopyAsync(selected,
-            new Dictionary<string, string> { ["foundation"] = foundation },
-            doNots: doNots, feedback: "Opening clip prompt copied.");
-        if (prompt == null) return;
+        _selectedTemplateExtraDoNots = selected.ExtraDoNots.ReplaceLineEndings("\n");
+        var generationTemplate = new PromptTemplateDefinition
+        {
+            Body = selected.Body, ExtraDoNots = ""
+        };
+        string prompt = TemplatePromptBuilder.Build(generationTemplate,
+            new Dictionary<string, string> { ["foundation"] = foundation });
+        var requested = Regex.Matches(prompt,
+            @"(?i)\b(?:exactly|top|final)\s+(\d+)\s+(?:prompts|ideas)\b");
+        if (requested.Count > 0 && int.TryParse(requested[requested.Count - 1].Groups[1].Value,
+            out int count)
+            && count > 0) _requestedPromptCount = count;
+        prompt += "\n\n" + PromptListTextParser.StrictFormatInstruction(_requestedPromptCount);
+        if (!await workbench.CopyBuiltAsync(prompt, "Opening clip prompt copied.")) return;
 
         _outputStatusLabel.Text =
-            "âœ“ Prompt copied. Open Grok/Claude, attach the starting frame, " +
+            "✓ Prompt copied. Open Grok/Claude, attach the starting frame, " +
             "paste the prompt and run. Then paste the response in Stage 4.";
         _outputStatusLabel.IsVisible = true;
 
         var original = _buildButton.Text;
-        _buildButton.Text = "âœ“ Copied!";
+        _buildButton.Text = "✓ Copied!";
         await Task.Delay(1800);
         _buildButton.Text = original;
     }
@@ -540,35 +646,35 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             "So before you do anything else, work through the following " +
             "steps in order.\n\n" +
 
-            "Step 1 â€” Build your randomization engine:\n" +
+            "Step 1 — Build your randomization engine:\n" +
             "Think about what kinds of lists would create genuine variety " +
             "in short-form hook video clip prompts. You decide everything: " +
             "how many lists to create, what each list contains, how many " +
             "items are in each list, and how to draw from and combine them. " +
-            "Do not use any examples I might suggest â€” invent your own lists " +
+            "Do not use any examples I might suggest — invent your own lists " +
             "from scratch. Randomly assign values from your lists to 100 " +
             "idea slots. Randomly shuffle the order of your process. " +
             "Show your work briefly.\n\n" +
 
-            "Step 2 â€” Generate 100 raw hook ideas:\n" +
+            "Step 2 — Generate 100 raw hook ideas:\n" +
             "Apply your randomization engine to generate exactly 100 distinct " +
             "hook ideas for a 10-second AI-generated video clip starting from " +
             "the attached frame. For each idea write only a single sentence " +
-            "describing what happens. Number them 1â€“100. Do not write full " +
-            "prompts yet â€” just the raw ideas. Apply a different randomized " +
+            "describing what happens. Number them 1–100. Do not write full " +
+            "prompts yet — just the raw ideas. Apply a different randomized " +
             "lens from Step 1 to each idea slot so no two ideas share the " +
             "same underlying mechanism.\n\n" +
 
-            "Step 3 â€” Score and rank:\n" +
+            "Step 3 — Score and rank:\n" +
             "Review all 100 ideas. Score each one on viewer retention " +
             "potential (scroll-stopping power, curiosity gap, emotional " +
             "trigger, visual clarity, muted-viewer comprehension). " +
             "Select the top 30 highest-scoring ideas. These must be " +
-            "genuinely diverse â€” if your top 30 share similar mechanisms, " +
+            "genuinely diverse — if your top 30 share similar mechanisms, " +
             "replace the duplicates with the next highest-scoring " +
             "distinct idea.\n\n" +
 
-            "Step 4 â€” Write the 30 Grok prompts:\n" +
+            "Step 4 — Write the 30 Grok prompts:\n" +
             "For each of your top 30 selected ideas, write a detailed " +
             "Grok video-generation prompt of at least 100 words. " +
             "Preserve the current experiment's core foundation of {foundation}. " +
@@ -587,37 +693,29 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             "- Break the 10 seconds into at least 3 distinct beats or " +
             "sub-events so the clip has meaningful progression, not one " +
             "repeated action.\n" +
-            "- Describe what the camera sees in concrete physical terms â€” " +
+            "- Describe what the camera sees in concrete physical terms — " +
             "what moves, where it moves, how fast, what the result is.\n" +
             "- The viewer must be able to watch muted and immediately " +
             "understand an unfolding event with clear cause and consequence.\n" +
             "- End each prompt with a one-line technical note specifying: " +
             "cinematic realism, fast realistic motion, no dialogue, no text.\n" +
             "Keep each prompt practical and directly executable by " +
-            "Grok video generation." +
-            "{exclusions}\n\n" +
+            "Grok video generation.\n\n" +
 
             "After completing all four steps, return ONLY the final " +
-            "30 prompts in exactly this format at the end of your response. " +
+            "30 prompts in the marked format requested at the end of this prompt. " +
             "Each entry must have three parts:\n" +
             "- clipTitle: 8-12 words describing what actually happens in " +
             "the clip (the event, not a poetic label)\n" +
             "- clipHook: one sentence explaining why this is a hook " +
             "(what psychological mechanism makes the viewer need to see " +
             "what happens next)\n" +
-            "- clipPrompts: the full Grok video generation prompt\n\n" +
-            "clipTitle[1] = \"...\";\n" +
-            "clipHook[1] = \"...\";\n" +
-            "clipPrompts[1] = \"...\";\n" +
-            "clipTitle[2] = \"...\";\n" +
-            "clipHook[2] = \"...\";\n" +
-            "clipPrompts[2] = \"...\";\n" +
-            "... (continue for all 30)";
+            "- Prompt: the full Grok video generation prompt.";
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     // PASTE & PARSE
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     private async Task RefreshImageSessionAsync()
     {
         _imageSessionService ??= Handler?.MauiContext?.Services
@@ -798,32 +896,21 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 
     private async Task PasteLLMResponseAsync()
     {
-        await PrepareImageSessionForPasteAsync();
-        var workbench = await GetPromptWorkbenchAsync();
-        var generation = await workbench.PasteResponseAsync(
-            new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook"), "Paste LLM Response");
-        if (generation == null) return;
-        var parsed = generation.Items;
-        var titles = parsed.Select((item, index) =>
-            string.IsNullOrWhiteSpace(item.Title) ? $"Hook {index + 1}" : item.Title).ToList();
-        var hooks = parsed.Select(item => item.Hook).ToList();
-        var prompts = parsed.Select(item => item.Prompt).ToList();
-        if (prompts.Count == 0)
+        var result = PromptListTextParser.ParseDetailed(
+            (_generatedListEditor.Text ?? "").ReplaceLineEndings("\n"),
+            new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook"));
+        if (result.Items.Count == 0)
         {
-            await DisplayAlert("Parse Failed",
-                "Could not find clipPrompts[1..5] in the response. " +
-                "Make sure the LLM returned the exact format requested.",
-                "OK");
+            _filterStatus.Text = "No prompts were detected. Check the pasted format.";
             return;
         }
-
-        _parsedPrompts.Clear();
-        _parsedPrompts.AddRange(prompts);
-        _parsedTitles.Clear();
-        _parsedTitles.AddRange(titles);
-        _parsedHooks.Clear();
-        _parsedHooks.AddRange(hooks);
-        RenderParsedPrompts();
+        _filterStatus.Text = $"Parsed {result.Items.Count} generated items" +
+            (result.Items.Count == _requestedPromptCount ? "." :
+                $"; expected {_requestedPromptCount}. Check the preview.");
+        if (!await PromptListPreview.ShowAsync(this, result.Items, _requestedPromptCount,
+            "Use generated list")) return;
+        _generatedCandidates.Clear();
+        _generatedCandidates.AddRange(result.Items);
     }
 
     private async Task OpenAgentBatchesAsync()
@@ -847,8 +934,10 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             DefaultSettings = "10-second 9:16 480p clips",
             DefaultTargetPerImage = 10,
             PromptFields = new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook"),
+            ExpectedPromptCount = _requestedPromptCount,
             PromptFormatName = format => format switch
             {
+                PromptListTextFormat.Delimited => "marked prompt list",
                 PromptListTextFormat.IndexedAssignments => "clip format",
                 PromptListTextFormat.NumberedList => "numbered list",
                 PromptListTextFormat.BlankLineBlocks => "blank-line-separated blocks",
@@ -859,12 +948,16 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             GetPromptOptionsAsync = async () =>
             {
                 var generations = await _generationService.GetAllAsync(_auth.CurrentUsername);
-                return generations.Select(generation => new AgentBatchPromptOption(
+                var options = generations.Select(generation => new AgentBatchPromptOption(
                         generation.Name,
                         OpeningClipPromptGenerationService.ReadPromptItems(generation)))
                     .Where(option => option.Items.Count > 0)
                     .Cast<AgentBatchPromptOption>()
                     .ToList();
+                var combined = await GetCombinedFilteredItemsAsync();
+                if (combined.Count > 0)
+                    options.Insert(0, new AgentBatchPromptOption("Combined filtered batches", combined));
+                return options;
             },
             GetDoNotsAsync = async () =>
             {
@@ -947,9 +1040,9 @@ public class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         return await tcs.Task;
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     // FOUNDATION PERSISTENCE
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────
     private string FoundationKey =>
         $"{FoundationStorageKey_Prefix}{_auth.CurrentUsername}";
 

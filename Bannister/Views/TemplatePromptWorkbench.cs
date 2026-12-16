@@ -13,6 +13,7 @@ public sealed class TemplatePromptRegistration
     public bool RefreshImports { get; init; }
     public Func<PromptTemplateDefinition, Task<string?>>? MirrorTemplateSaveAsync { get; init; }
     public Func<PromptTemplateDefinition, Task>? MirrorTemplateDeleteAsync { get; init; }
+    public Func<Task>? TemplatesChangedAsync { get; init; }
     public Func<Task<IReadOnlyList<PromptGenerationDefinition>>>? LoadGenerationsAsync { get; init; }
     public Func<IReadOnlyList<PromptListItem>, Task<string?>>? MirrorGenerationSaveAsync { get; init; }
     public IReadOnlyList<PromptTemplateExternalSource> ExternalSources { get; init; } = [];
@@ -115,9 +116,10 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
             foreach (var template in templates)
             {
                 if (template.ExternalSourceKey.Length > 0) continue;
-                var row = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-                row.Children.Add(TextLabel($"{template.Name}{(template.IsBuiltIn ? " Â· built-in" :
-                    template.Kind == "any" ? " Â· any purpose" : "")}"));
+                var row = new VerticalStackLayout { Spacing = 4 };
+                row.Children.Add(TextLabel($"{template.Name}{(template.IsBuiltIn ? " · built-in" :
+                    template.Kind == "any" ? " · any purpose" : "")}"));
+                var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
                 var duplicate = ActionButton("Duplicate");
                 duplicate.Clicked += (_, _) =>
                 {
@@ -126,7 +128,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
                     kind.SelectedItem = template.Kind == "any" ? "any" : registration.Kind;
                     save.Text = "Save template";
                 };
-                row.Children.Add(duplicate);
+                buttons.Children.Add(duplicate);
                 if (!template.IsBuiltIn)
                 {
                     var edit = ActionButton("Edit");
@@ -137,7 +139,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
                         kind.SelectedItem = template.Kind == "any" ? "any" : registration.Kind;
                         save.Text = "Update template";
                     };
-                    row.Children.Add(edit);
+                    buttons.Children.Add(edit);
                     var delete = ActionButton("Delete", ThemeKey.ErrorButtonBackground);
                     delete.Clicked += async (_, _) =>
                     {
@@ -145,11 +147,13 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
                         if (!await ConfirmAsync($"Delete {template.Name}?")) return;
                         if (registration.MirrorTemplateDeleteAsync != null) await registration.MirrorTemplateDeleteAsync(template);
                         await store.DeleteTemplateAsync(registration.Username, template.Id);
+                        if (registration.TemplatesChangedAsync != null) await registration.TemplatesChangedAsync();
                         if (editing?.Id == template.Id) Clear();
                         await Refresh();
                     };
-                    row.Children.Add(delete);
+                    buttons.Children.Add(delete);
                 }
+                row.Children.Add(buttons);
                 list.Children.Add(row);
             }
             foreach (var source in registration.ExternalSources.Where(item => item.ManageAsync != null))
@@ -180,6 +184,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
             if (registration.MirrorTemplateSaveAsync != null)
                 template.MigrationKey = await registration.MirrorTemplateSaveAsync(template) ?? template.MigrationKey;
             await store.SaveTemplateAsync(registration.Username, template);
+            if (registration.TemplatesChangedAsync != null) await registration.TemplatesChangedAsync();
             Clear(); await Refresh();
         };
         reset.Clicked += (_, _) => Clear();
@@ -269,7 +274,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
         ClipboardFeedback.CopyAsync(page, prompt, feedback);
 
     public async Task<PromptGenerationDefinition?> PasteResponseAsync(IndexedPromptFields? fields = null,
-        string title = "Paste LLM response")
+        string title = "Paste LLM response", int? expectedCount = null)
     {
         var done = new TaskCompletionSource<string?>();
         var editor = TextEditor("Paste the completed LLM response", 250);
@@ -283,9 +288,9 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
         popup = ViewportPopup.Show(page, editor, footer, TextLabel(title, 18), 750, 680);
         string? text = await done.Task;
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var items = (fields == null ? TemplatePromptBuilder.Parse(text) :
-            PromptListTextParser.ParseIndexed(text.ReplaceLineEndings("\n"), fields)).ToList();
+        var items = PromptListTextParser.ParseDetailed(text, fields).Items.ToList();
         if (items.Count == 0) { await NoticeAsync("No prompts matched the expected response format."); return null; }
+        if (!await PromptListPreview.ShowAsync(page, items, expectedCount)) return null;
         string? migrationKey = registration.MirrorGenerationSaveAsync == null ? null :
             await registration.MirrorGenerationSaveAsync(items);
         var generation = new PromptGenerationDefinition { Kind = registration.Kind,
@@ -338,7 +343,7 @@ public sealed class TemplatePromptWorkbench(ModeThemedPage page, TemplatePromptS
         if (generations.Count == 0) body.Children.Add(TextLabel("No saved generations yet."));
         foreach (var generation in generations)
         {
-            var heading = ActionButton($"{generation.Name} Â· {generation.Items.Count} prompts");
+            var heading = ActionButton($"{generation.Name} · {generation.Items.Count} prompts");
             var prompts = new VerticalStackLayout { Spacing = 5, IsVisible = false };
             RenderPrompts(prompts, generation.Items);
             heading.Clicked += (_, _) => prompts.IsVisible = !prompts.IsVisible;

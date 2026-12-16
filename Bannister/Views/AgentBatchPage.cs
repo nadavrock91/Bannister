@@ -14,8 +14,10 @@ public sealed class AgentBatchRegistration
     public required Func<Task<IReadOnlyList<string>>> GetDoNotsAsync { get; init; }
     public IndexedPromptFields PromptFields { get; init; } =
         new("promptText", "promptTitle", "promptHook");
+    public int? ExpectedPromptCount { get; init; }
     public Func<PromptListTextFormat, string> PromptFormatName { get; init; } = format => format switch
     {
+        PromptListTextFormat.Delimited => "marked prompt list",
         PromptListTextFormat.IndexedAssignments => "indexed format",
         PromptListTextFormat.NumberedList => "numbered list",
         PromptListTextFormat.BlankLineBlocks => "blank-line blocks",
@@ -306,7 +308,11 @@ public class AgentBatchPage : ModeThemedPage
             var result = PromptListTextParser.ParseDetailed(normalized, _registration.PromptFields);
             detection.Text = result.Items.Count == 0
                 ? _registration.NoPromptsMessage
-                : $"Detected: {result.Items.Count} prompts ({_registration.PromptFormatName(result.Format)})";
+                : $"Detected: {result.Items.Count} prompts ({_registration.PromptFormatName(result.Format)})" +
+                  (_registration.ExpectedPromptCount.HasValue &&
+                   result.Items.Count != _registration.ExpectedPromptCount.Value
+                    ? $" · Expected {_registration.ExpectedPromptCount.Value}; check the preview."
+                    : "");
             addPrompts.IsVisible = true;
             addPrompts.IsEnabled = result.Items.Count > 0;
             replacePrompts.IsVisible = false;
@@ -329,6 +335,8 @@ public class AgentBatchPage : ModeThemedPage
         {
             var detected = DetectText();
             if (detected.Items.Count == 0) return;
+            if (!await PromptListPreview.ShowAsync(this, detected.Items,
+                _registration.ExpectedPromptCount, append ? "Append prompts" : "Replace prompts")) return;
             var replacement = append
                 ? promptItems.Concat(detected.Items).ToList()
                 : detected.Items.ToList();

@@ -9,6 +9,7 @@ public sealed record IndexedPromptFields(string Prompt, string? Title = null, st
 public enum PromptListTextFormat
 {
     None,
+    Delimited,
     IndexedAssignments,
     NumberedList,
     BlankLineBlocks,
@@ -26,6 +27,15 @@ public sealed record PromptListFormatExample(
 
 public static partial class PromptListTextParser
 {
+    public static string StrictFormatInstruction(int? expectedCount = null) =>
+        "Return only the final prompt list. Start every item with a marker line " +
+        "[[PROMPT 1]], [[PROMPT 2]], and so on. Inside each item write " +
+        "Title: <short title> on one line, Hook: <hook> on one line, then " +
+        "Prompt: <full prompt, which may span lines>. End every item with " +
+        "[[END PROMPT]] on its own line. Do not put commentary or code fences " +
+        "around the list." + (expectedCount.HasValue
+            ? $" Return exactly {expectedCount.Value} marked items."
+            : "");
     public static IReadOnlyList<PromptListFormatExample> GetFormatExamples(
         IndexedPromptFields indexedFields)
     {
@@ -66,6 +76,23 @@ public static partial class PromptListTextParser
     {
         string normalized = (text ?? "").ReplaceLineEndings("\n").Trim();
         if (normalized.Length == 0) return new([], PromptListTextFormat.None);
+        var fenced = Regex.Matches(normalized, @"(?s)```[^\n]*\n(.*?)\n```");
+        foreach (Match match in fenced)
+        {
+            string body = match.Groups[1].Value;
+            if (DelimitedPromptRegex().Matches(body).Count > 0 ||
+                NumberedPromptRegex().Matches(body).Count > 1 ||
+                (indexedFields != null && LooksLikeIndexedAssignments(body, indexedFields)))
+            {
+                normalized = body.Trim();
+                break;
+            }
+        }
+        normalized = string.Join("\n", normalized.Split('\n').Where(line =>
+            !Regex.IsMatch(line.Trim(), @"^```(?:[a-zA-Z0-9]*)?$"))).Trim();
+
+        var delimited = ParseDelimited(normalized);
+        if (delimited.Count > 0) return new(delimited, PromptListTextFormat.Delimited);
 
         if (indexedFields != null)
         {
@@ -76,9 +103,28 @@ public static partial class PromptListTextParser
                 return new([], PromptListTextFormat.IndexedAssignments);
         }
 
+        var inlineNumbers = InlineNumberedPromptRegex().Matches(normalized);
+        if (inlineNumbers.Count > 1 && !normalized.Contains('\n'))
+        {
+            var items = new List<PromptListItem>();
+            for (int i = 0; i < inlineNumbers.Count; i++)
+            {
+                int start = inlineNumbers[i].Index + inlineNumbers[i].Length;
+                int end = i + 1 < inlineNumbers.Count ? inlineNumbers[i + 1].Index : normalized.Length;
+                string item = normalized[start..end].Trim();
+                if (item.Length > 0) items.Add(new PromptListItem(item));
+            }
+            if (items.Count > 1) return new(items, PromptListTextFormat.NumberedList);
+        }
+
         var numbered = ParseNumbered(normalized);
         if (numbered.Count > 0)
             return new(numbered, PromptListTextFormat.NumberedList);
+
+        var headings = ParseSections(normalized, HeadingPromptRegex());
+        if (headings.Count > 0) return new(headings, PromptListTextFormat.NumberedList);
+        var bullets = ParseSections(normalized, BulletPromptRegex());
+        if (bullets.Count > 0) return new(bullets, PromptListTextFormat.NumberedList);
 
         if (BlankLineRegex().IsMatch(normalized))
             return new(BlankLineRegex().Split(normalized)
@@ -94,8 +140,60 @@ public static partial class PromptListTextParser
             .ToList(), PromptListTextFormat.Lines);
     }
 
+    private static List<PromptListItem> ParseDelimited(string text)
+    {
+        var starts = DelimitedPromptRegex().Matches(text);
+        if (starts.Count == 0) return [];
+        var items = new List<PromptListItem>();
+        for (int index = 0; index < starts.Count; index++)
+        {
+            int begin = starts[index].Index + starts[index].Length;
+            int end = index + 1 < starts.Count ? starts[index + 1].Index : text.Length;
+            string block = text[begin..end];
+            block = Regex.Split(block, @"(?im)^\s*\[\[END PROMPT\]\]\s*$")[0].Trim();
+            if (block.Length == 0) continue;
+            string title = Regex.Match(block, @"(?im)^Title:\s*(.+)$").Groups[1].Value.Trim();
+            string hook = Regex.Match(block, @"(?im)^Hook:\s*(.+)$").Groups[1].Value.Trim();
+            string prompt = Regex.Replace(block, @"(?im)^(?:Title|Hook):\s*.+\n?", "");
+            prompt = Regex.Replace(prompt, @"(?im)^Prompt:\s*", "").Trim();
+            if (prompt.Length > 0) items.Add(new PromptListItem(prompt, title, hook));
+        }
+        return items;
+    }
+
+    private static List<PromptListItem> ParseSections(string text, Regex marker)
+    {
+        var matches = marker.Matches(text);
+        if (matches.Count < 2) return [];
+        var items = new List<PromptListItem>();
+        for (int index = 0; index < matches.Count; index++)
+        {
+            int begin = matches[index].Index + matches[index].Length;
+            int end = index + 1 < matches.Count ? matches[index + 1].Index : text.Length;
+            string content = text[begin..end].Trim();
+            if (content.Length > 0) items.Add(new PromptListItem(content));
+        }
+        return items;
+    }
+
     public static IReadOnlyList<PromptListItem> ParseStored(string? text) =>
         Parse(text, new IndexedPromptFields("promptText", "promptTitle", "promptHook"));
+
+    public static string SerializeDelimited(IEnumerable<PromptListItem> items)
+    {
+        var text = new StringBuilder();
+        int number = 0;
+        foreach (var item in items)
+        {
+            number++;
+            text.Append("[[PROMPT ").Append(number).AppendLine("]]");
+            text.Append("Title: ").AppendLine(item.Title.ReplaceLineEndings(" "));
+            text.Append("Hook: ").AppendLine(item.Hook.ReplaceLineEndings(" "));
+            text.Append("Prompt: ").AppendLine(item.Prompt.ReplaceLineEndings("\n"));
+            text.AppendLine("[[END PROMPT]]");
+        }
+        return text.ToString().TrimEnd();
+    }
 
     public static string Serialize(
         IEnumerable<PromptListItem> items,
@@ -145,7 +243,7 @@ public static partial class PromptListTextParser
     {
         var values = new SortedDictionary<int, string>();
         var matches = Regex.Matches(text,
-            $"(?im)^\\s*{Regex.Escape(field)}\\s*\\[\\s*(\\d+)\\s*\\]\\s*=\\s*\"");
+            $"(?i)\\b{Regex.Escape(field)}\\s*\\[\\s*(\\d+)\\s*\\]\\s*=\\s*\"");
         foreach (Match match in matches)
         {
             if (!int.TryParse(match.Groups[1].Value, NumberStyles.None,
@@ -176,7 +274,7 @@ public static partial class PromptListTextParser
         var names = new[] { fields.Prompt, fields.Title, fields.Hook }
             .Where(name => !string.IsNullOrWhiteSpace(name));
         return names.Any(name => Regex.IsMatch(text,
-            $"(?im)^\\s*{Regex.Escape(name!)}\\s*\\[\\s*\\d+\\s*\\]"));
+            $"(?i)\\b{Regex.Escape(name!)}\\s*\\[\\s*\\d+\\s*\\]"));
     }
 
     private static List<PromptListItem> ParseNumbered(string text)
@@ -189,6 +287,14 @@ public static partial class PromptListTextParser
             int start = matches[index].Index + matches[index].Length;
             int end = index + 1 < matches.Count ? matches[index + 1].Index : text.Length;
             string prompt = text[start..end].Trim();
+            if (index == matches.Count - 1)
+            {
+                var paragraphs = BlankLineRegex().Split(prompt);
+                if (paragraphs.Length > 1 && Regex.IsMatch(paragraphs[^1].Trim(),
+                    @"^(?:Let me know|I hope|Hope this|If you|Would you|I can|Note)\b",
+                    RegexOptions.IgnoreCase))
+                    prompt = string.Join("\n\n", paragraphs[..^1]).Trim();
+            }
             if (prompt.Length > 0) items.Add(new PromptListItem(prompt));
         }
         return items;
@@ -201,8 +307,20 @@ public static partial class PromptListTextParser
                 .Replace("\"", "\\\"", StringComparison.Ordinal))
             .AppendLine("\";");
 
-    [GeneratedRegex(@"(?m)^[ \t]*(?:Prompt[ \t]+)?\d+[ \t]*(?:\.|\)|:)[ \t]*", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?m)^[ \t]*(?:#\s*\d+[ \t]*(?:\.|\)|:)?|(?:Prompt[ \t]+)?\d+[ \t]*(?:\.|\)|:))[ \t]*", RegexOptions.IgnoreCase)]
     private static partial Regex NumberedPromptRegex();
+
+    [GeneratedRegex(@"(?im)^\s*\[\[PROMPT\s+\d+\]\]\s*$")]
+    private static partial Regex DelimitedPromptRegex();
+
+    [GeneratedRegex(@"(?im)^\s*#{1,6}\s+(?:Prompt\s+\d+\s*[:.\-]?\s*)?")]
+    private static partial Regex HeadingPromptRegex();
+
+    [GeneratedRegex(@"(?m)^[ \t]*[-*•][ \t]+")]
+    private static partial Regex BulletPromptRegex();
+
+    [GeneratedRegex(@"(?<!\w)(?:#\s*)?\d+[.)][ \t]+")]
+    private static partial Regex InlineNumberedPromptRegex();
 
     [GeneratedRegex(@"\n[ \t]*\n+")]
     private static partial Regex BlankLineRegex();

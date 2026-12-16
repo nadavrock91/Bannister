@@ -24,6 +24,7 @@ public class QuickAccessActionService
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN PromptType TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN PromptText TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN IsFavorite INTEGER NOT NULL DEFAULT 0"); } catch { }
+        try { await conn.ExecuteAsync("ALTER TABLE quick_access_actions ADD COLUMN SourceKey TEXT"); } catch { }
         await conn.ExecuteAsync("UPDATE quick_access_actions SET IsFavorite = 0 WHERE IsFavorite IS NULL");
         await conn.CreateTableAsync<QuickAccessCategory>();
         await conn.CreateTableAsync<QuickAccessActionCategory>();
@@ -37,7 +38,7 @@ public class QuickAccessActionService
         {
             return await conn.QueryAsync<QuickAccessAction>(
                 "SELECT Id, Username, Title, ActionType, FilePath, PromptType, PromptText, SortOrder, " +
-                "CreatedAt, COALESCE(IsFavorite, 0) AS IsFavorite FROM quick_access_actions " +
+                "CreatedAt, COALESCE(IsFavorite, 0) AS IsFavorite, SourceKey FROM quick_access_actions " +
                 "WHERE Username = ? ORDER BY SortOrder", username);
         }
         catch (SQLiteException ex) when (_db.IsReadOnly &&
@@ -148,6 +149,42 @@ public class QuickAccessActionService
         await conn.ExecuteAsync("DELETE FROM quick_access_action_categories WHERE ActionId = ?", id);
         var rows = await conn.DeleteAsync<QuickAccessAction>(id);
         return rows > 0;
+    }
+
+    public async Task SyncTemplateActionsAsync(string username, string sourcePrefix,
+        string categoryName, IReadOnlyList<PromptTemplateDefinition> templates)
+    {
+        if (_db.IsReadOnly) return;
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        var category = (await GetCategoriesAsync(username)).FirstOrDefault(item =>
+            string.Equals(item.Name, categoryName, StringComparison.OrdinalIgnoreCase));
+        int categoryId = category?.Id ?? await CreateCategoryAsync(username, categoryName);
+        if (categoryId == 0) return;
+        var owned = (await GetAllAsync(username)).Where(item =>
+            item.SourceKey?.StartsWith(sourcePrefix, StringComparison.Ordinal) == true).ToList();
+        var wanted = templates.ToDictionary(item => sourcePrefix + item.Id, StringComparer.Ordinal);
+        foreach (var action in owned)
+        {
+            if (!wanted.TryGetValue(action.SourceKey!, out var template))
+            {
+                await DeleteAsync(action.Id);
+                continue;
+            }
+            await UpdatePromptAsync(action.Id, username, template.Name, template.Body);
+            await SetActionCategoriesAsync(username, action.Id, [categoryId]);
+        }
+        var existingKeys = owned.Select(item => item.SourceKey).ToHashSet(StringComparer.Ordinal);
+        foreach (var (key, template) in wanted)
+        {
+            if (existingKeys.Contains(key)) continue;
+            int id = await CreateAsync(username, template.Name, "copy_to_clipboard", "",
+                promptText: template.Body);
+            if (id == 0) continue;
+            await conn.ExecuteAsync("UPDATE quick_access_actions SET SourceKey = ? WHERE Id = ? AND Username = ?",
+                key, id, username);
+            await SetActionCategoriesAsync(username, id, [categoryId]);
+        }
     }
 
     public async Task<List<QuickAccessCategory>> GetCategoriesAsync(string username)
