@@ -36,9 +36,13 @@ public class QuickAccessActionService
         var conn = await _db.GetConnectionAsync();
         try
         {
+            // SourceKey is only needed by the primary's template mirror. Older
+            // secondary snapshots can show Quick Access without that column.
+            string sourceKeyColumn = _db.IsReadOnly ? "" : ", SourceKey";
             return await conn.QueryAsync<QuickAccessAction>(
                 "SELECT Id, Username, Title, ActionType, FilePath, PromptType, PromptText, SortOrder, " +
-                "CreatedAt, COALESCE(IsFavorite, 0) AS IsFavorite, SourceKey FROM quick_access_actions " +
+                "CreatedAt, COALESCE(IsFavorite, 0) AS IsFavorite" + sourceKeyColumn +
+                " FROM quick_access_actions " +
                 "WHERE Username = ? ORDER BY SortOrder", username);
         }
         catch (SQLiteException ex) when (_db.IsReadOnly &&
