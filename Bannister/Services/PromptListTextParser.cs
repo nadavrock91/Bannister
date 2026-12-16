@@ -76,6 +76,7 @@ public static partial class PromptListTextParser
     {
         string normalized = (text ?? "").ReplaceLineEndings("\n").Trim();
         if (normalized.Length == 0) return new([], PromptListTextFormat.None);
+        normalized = NormalizeDelimiterLines(normalized, out bool escapedDelimiters);
         var fenced = Regex.Matches(normalized, @"(?s)```[^\n]*\n(.*?)\n```");
         foreach (Match match in fenced)
         {
@@ -91,7 +92,7 @@ public static partial class PromptListTextParser
         normalized = string.Join("\n", normalized.Split('\n').Where(line =>
             !Regex.IsMatch(line.Trim(), @"^```(?:[a-zA-Z0-9]*)?$"))).Trim();
 
-        var delimited = ParseDelimited(normalized);
+        var delimited = ParseDelimited(normalized, escapedDelimiters);
         if (delimited.Count > 0) return new(delimited, PromptListTextFormat.Delimited);
 
         if (indexedFields != null)
@@ -140,17 +141,49 @@ public static partial class PromptListTextParser
             .ToList(), PromptListTextFormat.Lines);
     }
 
-    private static List<PromptListItem> ParseDelimited(string text)
+    private static string NormalizeDelimiterLines(string text, out bool escapedDelimiters)
+    {
+        escapedDelimiters = false;
+        var lines = text.Split('\n');
+        for (int index = 0; index < lines.Length; index++)
+        {
+            string original = lines[index].Trim();
+            string candidate = original;
+            if (candidate.EndsWith('\\')) candidate = candidate[..^1].TrimEnd();
+            candidate = candidate.Replace("\\[", "[", StringComparison.Ordinal)
+                .Replace("\\]", "]", StringComparison.Ordinal);
+            if (!Regex.IsMatch(candidate, @"^\[\[(?:PROMPT\s+\d+|END PROMPT)\]\]$",
+                    RegexOptions.IgnoreCase)) continue;
+            if (!string.Equals(candidate, original, StringComparison.Ordinal))
+                escapedDelimiters = true;
+            lines[index] = candidate;
+        }
+        return string.Join("\n", lines);
+    }
+
+    private static List<PromptListItem> ParseDelimited(string text, bool escapedDelimiters)
     {
         var starts = DelimitedPromptRegex().Matches(text);
         if (starts.Count == 0) return [];
+        var contentLines = text.Split('\n').Select(line => line.TrimEnd())
+            .Where(line => line.Length > 0 &&
+                !DelimitedPromptRegex().IsMatch(line) &&
+                !Regex.IsMatch(line, @"^\s*\[\[END PROMPT\]\]\s*$", RegexOptions.IgnoreCase))
+            .ToList();
+        int trailingCount = contentLines.Count(line => line.EndsWith('\\'));
+        bool trailingEscapeMode = trailingCount >= 2 &&
+            trailingCount * 2 >= contentLines.Count;
+        bool markdownEscapeMode = escapedDelimiters || trailingEscapeMode ||
+            contentLines.Count(line => Regex.IsMatch(line, @"\\[\[\]*_]")) >= 2;
         var items = new List<PromptListItem>();
         for (int index = 0; index < starts.Count; index++)
         {
             int begin = starts[index].Index + starts[index].Length;
             int end = index + 1 < starts.Count ? starts[index + 1].Index : text.Length;
-            string block = text[begin..end];
-            block = Regex.Split(block, @"(?im)^\s*\[\[END PROMPT\]\]\s*$")[0].Trim();
+            string block = Regex.Split(text[begin..end],
+                @"(?im)^[ \t]*\[\[END PROMPT\]\][ \t]*$")[0].Trim();
+            block = string.Join("\n", block.Split('\n').Select(line =>
+                CleanDelimitedContentLine(line, trailingEscapeMode, markdownEscapeMode))).Trim();
             if (block.Length == 0) continue;
             string title = Regex.Match(block, @"(?im)^Title:\s*(.+)$").Groups[1].Value.Trim();
             string hook = Regex.Match(block, @"(?im)^Hook:\s*(.+)$").Groups[1].Value.Trim();
@@ -159,6 +192,23 @@ public static partial class PromptListTextParser
             if (prompt.Length > 0) items.Add(new PromptListItem(prompt, title, hook));
         }
         return items;
+    }
+
+    private static string CleanDelimitedContentLine(string line, bool trailingEscapeMode,
+        bool markdownEscapeMode)
+    {
+        if (trailingEscapeMode)
+            line = Regex.Replace(line, @"\\([ \t]*)$", "$1");
+        if (!markdownEscapeMode) return line;
+        var clean = new StringBuilder(line.Length);
+        for (int index = 0; index < line.Length; index++)
+        {
+            if (line[index] == '\\' && index + 1 < line.Length &&
+                "[]*_`#>~(){}.!-+".Contains(line[index + 1]))
+                continue;
+            clean.Append(line[index]);
+        }
+        return clean.ToString();
     }
 
     private static List<PromptListItem> ParseSections(string text, Regex marker)
