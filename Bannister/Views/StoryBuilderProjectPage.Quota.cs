@@ -1,0 +1,167 @@
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public sealed partial class StoryBuilderProjectPage
+{
+    private View BuildQuotaBar()
+    {
+        var row = new HorizontalStackLayout { Spacing = 12 };
+        void AddCounter(Label label, Func<int> value, Action<int> set, bool startCounter)
+        {
+            var group = new HorizontalStackLayout { Spacing = 3, VerticalOptions = LayoutOptions.Center };
+            group.Children.Add(label);
+            foreach (int step in new[] { -1, 1 })
+            {
+                var button = MediaDialogs.Button(step < 0 ? "−" : "+", ThemeKey.NeutralButtonBackground);
+                button.FontSize = 12;
+                button.WidthRequest = 30;
+                button.HeightRequest = 32;
+                button.Padding = new Thickness(0);
+                button.Clicked += async (_, _) => await RunAsync(async () =>
+                {
+                    if (startCounter && ActiveStrip.Slots.Count > 0 && ActiveStrip.Slots[0] != null) return;
+                    set(Math.Max(0, value() + step));
+                    await SaveStripAsync();
+                });
+                group.Children.Add(button);
+            }
+            row.Children.Add(group);
+        }
+        AddCounter(_quotaStart, () => ActiveStrip.StartGridCount,
+            count => ActiveStrip.StartGridCount = count, true);
+        row.Children.Add(_quotaFrames);
+        AddCounter(_quotaAttempts, () => ActiveStrip.CurrentFrameAttempts,
+            count => ActiveStrip.CurrentFrameAttempts = count, false);
+        _quotaBar = new ScrollView { Orientation = ScrollOrientation.Horizontal,
+            HeightRequest = _compact ? 38 : 42, Content = row };
+        return _quotaBar;
+    }
+
+    private void RefreshQuotaBar()
+    {
+        var strip = ActiveStrip;
+        var preset = _project.QuotaPresets.FirstOrDefault(item => item.Id == strip.QuotaPresetId);
+        if (_quotaBar == null) return;
+        _quotaBar.IsVisible = preset != null;
+        if (preset == null) return;
+        bool startChosen = strip.Slots.Count > 0 && strip.Slots[0] != null;
+        int filled = strip.Slots.Skip(1).Count(id => id != null);
+        _quotaStart.Text = $"Grids {strip.StartGridCount} / {preset.GridsBeforeStart}" +
+            (startChosen ? " · done" : strip.StartGridCount >= preset.GridsBeforeStart ? " · choose now" : "");
+        _quotaFrames.Text = $"Frames {filled} / {preset.TotalFrames}" +
+            (filled >= preset.TotalFrames ? " · quota" : "");
+        _quotaAttempts.Text = $"Attempts {strip.CurrentFrameAttempts} / {preset.AttemptsPerFrame}" +
+            (strip.CurrentFrameAttempts >= preset.AttemptsPerFrame ? " · choose now" : "");
+        _quotaStart.ThemeColor(Label.TextColorProperty,
+            startChosen || strip.StartGridCount == preset.GridsBeforeStart ? ThemeKey.SuccessText :
+            strip.StartGridCount > preset.GridsBeforeStart ? ThemeKey.WarningText : ThemeKey.CardText2);
+        _quotaFrames.ThemeColor(Label.TextColorProperty,
+            filled == preset.TotalFrames ? ThemeKey.SuccessText :
+            filled > preset.TotalFrames ? ThemeKey.WarningText : ThemeKey.CardText2);
+        _quotaAttempts.ThemeColor(Label.TextColorProperty,
+            strip.CurrentFrameAttempts == preset.AttemptsPerFrame ? ThemeKey.SuccessText :
+            strip.CurrentFrameAttempts > preset.AttemptsPerFrame ? ThemeKey.WarningText : ThemeKey.CardText2);
+    }
+
+    private async Task ShowQuotaPresetsAsync()
+    {
+        var picker = MediaDialogs.StylePicker(new Picker { Title = "Quota preset" });
+        var name = MediaDialogs.StyleEntry(new Entry { Placeholder = "Preset name" });
+        var grids = MediaDialogs.StyleEntry(new Entry { Placeholder = "Grids before start", Keyboard = Keyboard.Numeric });
+        var frames = MediaDialogs.StyleEntry(new Entry { Placeholder = "Total frames in strip", Keyboard = Keyboard.Numeric });
+        var attempts = MediaDialogs.StyleEntry(new Entry { Placeholder = "Grid attempts per frame", Keyboard = Keyboard.Numeric });
+        var status = MediaDialogs.Label("", ThemeKey.CardText2, 12);
+        string selectedId = ActiveStrip.QuotaPresetId;
+        bool updating = false;
+        void RefreshPicker()
+        {
+            updating = true;
+            picker.ItemsSource = _project.QuotaPresets.Select(item => item.Name).ToList();
+            picker.SelectedIndex = _project.QuotaPresets.FindIndex(item => item.Id == selectedId);
+            updating = false;
+        }
+        void Fill(StoryQuotaPreset? preset)
+        {
+            name.Text = preset?.Name ?? "";
+            grids.Text = (preset?.GridsBeforeStart ?? 20).ToString();
+            frames.Text = (preset?.TotalFrames ?? 8).ToString();
+            attempts.Text = (preset?.AttemptsPerFrame ?? 5).ToString();
+        }
+        picker.SelectedIndexChanged += (_, _) =>
+        {
+            if (updating) return;
+            var preset = picker.SelectedIndex >= 0 && picker.SelectedIndex < _project.QuotaPresets.Count
+                ? _project.QuotaPresets[picker.SelectedIndex] : null;
+            selectedId = preset?.Id ?? "";
+            Fill(preset);
+        };
+        RefreshPicker();
+        Fill(_project.QuotaPresets.FirstOrDefault(item => item.Id == selectedId));
+        var body = new VerticalStackLayout { Spacing = 7,
+            Children = { MediaDialogs.Label("Choose a preset or create one", ThemeKey.CardText1),
+                picker, name, grids, frames, attempts, status } };
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        var create = MediaDialogs.Button("New", ThemeKey.NeutralButtonBackground);
+        var save = MediaDialogs.Button("Save", ThemeKey.SuccessButtonBackground);
+        var assign = MediaDialogs.Button("Assign to strip");
+        var remove = MediaDialogs.Button("Delete", ThemeKey.ErrorButtonBackground);
+        var clear = MediaDialogs.Button("No preset", ThemeKey.NeutralButtonBackground);
+        var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+        foreach (var button in new[] { create, save, assign, remove, clear, close }) footer.Children.Add(button);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        create.Clicked += (_, _) => { selectedId = ""; RefreshPicker(); Fill(null); status.Text = "Enter a new preset."; };
+        save.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            string title = (name.Text ?? "").ReplaceLineEndings(" ").Trim();
+            if (title.Length == 0 || !int.TryParse((grids.Text ?? "").ReplaceLineEndings(" "), out int gridCount) ||
+                !int.TryParse((frames.Text ?? "").ReplaceLineEndings(" "), out int frameCount) ||
+                !int.TryParse((attempts.Text ?? "").ReplaceLineEndings(" "), out int attemptCount) ||
+                gridCount < 1 || frameCount < 1 || attemptCount < 1)
+            { status.Text = "Enter a name and three positive numbers."; return; }
+            var preset = _project.QuotaPresets.FirstOrDefault(item => item.Id == selectedId);
+            if (preset == null) { preset = new StoryQuotaPreset(); _project.QuotaPresets.Add(preset); selectedId = preset.Id; }
+            preset.Name = title;
+            preset.GridsBeforeStart = gridCount;
+            preset.TotalFrames = frameCount;
+            preset.AttemptsPerFrame = attemptCount;
+            await _store.SaveAsync(_project);
+            RefreshPicker();
+            RefreshQuotaBar();
+            status.Text = "Preset saved.";
+        });
+        assign.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            if (_project.QuotaPresets.All(item => item.Id != selectedId))
+            { status.Text = "Select or save a preset first."; return; }
+            ActiveStrip.QuotaPresetId = selectedId;
+            await SaveStripAsync();
+            status.Text = "Assigned to this strip.";
+        });
+        remove.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            var preset = _project.QuotaPresets.FirstOrDefault(item => item.Id == selectedId);
+            if (preset == null) return;
+            if (!await MediaDialogs.ConfirmAsync(this, "Delete quota preset",
+                $"Delete {preset.Name}?", "Delete")) return;
+            _project.QuotaPresets.Remove(preset);
+            foreach (var strip in _project.Strips.Where(item => item.QuotaPresetId == preset.Id))
+                strip.QuotaPresetId = "";
+            selectedId = "";
+            await SaveStripAsync();
+            RefreshPicker(); Fill(null);
+            status.Text = "Preset deleted.";
+        });
+        clear.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            ActiveStrip.QuotaPresetId = "";
+            await SaveStripAsync();
+            status.Text = "No preset assigned.";
+        });
+        close.Clicked += async (_, _) => { if (popup != null) await popup.CloseAsync(); done.TrySetResult(); };
+        popup = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Quota presets", ThemeKey.CardText1, 18), 550, 620);
+        await done.Task;
+    }
+}

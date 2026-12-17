@@ -126,6 +126,11 @@ public sealed partial class StoryBuilderProjectPage
         }
         else if (slot.Value == strip.Slots.Count) strip.InsertSlot(slot.Value, frame.Id);
         else strip.Slots[slot.Value] = frame.Id;
+        if (slot.Value > 0)
+        {
+            strip.SetAttempts(slot.Value, strip.CurrentFrameAttempts);
+            strip.CurrentFrameAttempts = 0;
+        }
         _project.SelectedSlot = slot.Value;
         await SaveStripAsync();
         return slot.Value;

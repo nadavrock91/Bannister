@@ -13,6 +13,7 @@ public sealed partial class StoryBuilderProjectPage
         ViewportPopupHandle? popup = null;
         var title = MediaDialogs.Label("", ThemeKey.CardText1, 18);
         var source = MediaDialogs.Label("", ThemeKey.CardText2, 13);
+        var attemptInfo = MediaDialogs.Label("", ThemeKey.CardText2, 12);
         var blank = MediaDialogs.Label("Blank slot", ThemeKey.CardText2, 20);
         blank.HeightRequest = DeviceInfo.Idiom == DeviceIdiom.Phone ? 520 : 680;
         blank.HorizontalTextAlignment = TextAlignment.Center;
@@ -31,7 +32,7 @@ public sealed partial class StoryBuilderProjectPage
             () => NavigateAsync(1), () => NavigateAsync(-1));
         navigation.AttachSwipes(blank);
         var body = new VerticalStackLayout { Spacing = 8,
-            Children = { navigation.Image, blank, source, caption } };
+            Children = { navigation.Image, blank, source, attemptInfo, caption } };
 #if WINDOWS
         body.Children.Add(navigation.KeyboardInput);
 #endif
@@ -52,6 +53,8 @@ public sealed partial class StoryBuilderProjectPage
             _project.SelectedSlot = index;
             caption.Text = strip.CaptionAt(index);
             var frame = FrameAt(strip.Slots[index]);
+            attemptInfo.Text = index > 0 && frame != null
+                ? $"Grid attempts for this slot: {strip.AttemptsAt(index)}" : "";
             title.Text = $"Slot {index + 1} of {strip.Slots.Count} · {strip.Name}";
             string? relative = frame == null ? null : index == 0 && frame.FullResolutionFile.Length > 0
                 ? frame.FullResolutionFile : frame.ImageFile;

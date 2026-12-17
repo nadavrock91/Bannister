@@ -45,6 +45,8 @@ public class AgentBatchPage : ModeThemedPage
     private Entry? _target;
     private Editor? _template;
     private readonly List<(AgentBatchImage Image, Entry Name)> _imageEditors = [];
+    private int _imagePage;
+    private const int ImagesPerPage = 8;
 
     public AgentBatchPage(
         string username,
@@ -196,7 +198,25 @@ public class AgentBatchPage : ModeThemedPage
             body.Children.Add(CardLabel("No images yet. Originals are copied; they are never modified.", 12, FontAttributes.Italic, ThemeKey.CardText3));
         else
         {
-            foreach (var image in images)
+            int pageCount = (images.Count + ImagesPerPage - 1) / ImagesPerPage;
+            _imagePage = Math.Clamp(_imagePage, 0, pageCount - 1);
+            if (pageCount > 1)
+            {
+                var paging = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                    AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
+                var previous = Button("Previous images", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+                var next = Button("Next images", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+                previous.IsEnabled = _imagePage > 0;
+                next.IsEnabled = _imagePage + 1 < pageCount;
+                previous.Clicked += async (_, _) => await ChangeImagePageAsync(-1, editable);
+                next.Clicked += async (_, _) => await ChangeImagePageAsync(1, editable);
+                paging.Children.Add(previous);
+                paging.Children.Add(CardLabel($"Images {_imagePage * ImagesPerPage + 1}–{Math.Min(images.Count, (_imagePage + 1) * ImagesPerPage)} of {images.Count}",
+                    12, FontAttributes.None, ThemeKey.CardText2));
+                paging.Children.Add(next);
+                body.Children.Add(paging);
+            }
+            foreach (var image in images.Skip(_imagePage * ImagesPerPage).Take(ImagesPerPage))
                 body.Children.Add(BuildImageEditor(batch, image, editable));
         }
 
@@ -205,6 +225,13 @@ public class AgentBatchPage : ModeThemedPage
         export.IsVisible = editable;
         body.Children.Add(export);
         return Card(body);
+    }
+
+    private async Task ChangeImagePageAsync(int direction, bool editable)
+    {
+        if (editable && !await SaveBatchFieldsAsync()) return;
+        _imagePage += direction;
+        await RefreshAsync();
     }
 
     private View BuildImageEditor(AgentBatch batch, AgentBatchImage image, bool editable)
@@ -244,8 +271,6 @@ public class AgentBatchPage : ModeThemedPage
         if (editable) _imageEditors.Add((image, name));
         var promptItems = AgentBatchService.ParsePromptItems(image.PromptsText);
         var promptList = new VerticalStackLayout { Spacing = 6 };
-        for (int index = 0; index < promptItems.Count; index++)
-            promptList.Children.Add(BuildPromptItem(batch, image, promptItems, index, editable));
         promptList.IsVisible = false;
         if (promptItems.Count > 0)
         {
@@ -256,7 +281,12 @@ public class AgentBatchPage : ModeThemedPage
             var promptSummary = Button(SummaryText(false), ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
             promptSummary.Clicked += (_, _) =>
             {
-                promptList.IsVisible = !promptList.IsVisible;
+                bool expand = !promptList.IsVisible;
+                if (expand)
+                    for (int index = 0; index < promptItems.Count; index++)
+                        promptList.Children.Add(BuildPromptItem(batch, image, promptItems, index, editable));
+                else promptList.Children.Clear();
+                promptList.IsVisible = expand;
                 promptSummary.Text = SummaryText(promptList.IsVisible);
             };
             body.Children.Add(promptSummary);
@@ -511,6 +541,7 @@ public class AgentBatchPage : ModeThemedPage
         if (_batch == null || files.Count == 0) return;
         if (!await SaveBatchFieldsAsync()) return;
         await _store.AddFilesAsync(_batch, files);
+        _imagePage = Math.Max(0, ((await _store.GetImagesAsync(_batch)).Count - 1) / ImagesPerPage);
         await RefreshAsync();
     }
 

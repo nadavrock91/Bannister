@@ -35,6 +35,7 @@ public sealed class StoryStripProject
     public string ReferencePattern { get; set; } = "Beat{00}";
     public int LastPanelWidth { get; set; } = 520;
     public List<StoryGridPreset> Presets { get; set; } = [];
+    public List<StoryQuotaPreset> QuotaPresets { get; set; } = [];
     public List<StoryRound> Rounds { get; set; } = [];
     public List<StoryGrid> Grids { get; set; } = [];
     public List<StoryFrame> Frames { get; set; } = [];
@@ -51,6 +52,15 @@ public sealed class StoryGridPreset
     public int Gutter { get; set; }
     public bool RowsAreStrips { get; set; }
     public string AspectRatio { get; set; } = "9:16";
+}
+
+public sealed class StoryQuotaPreset
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "Quota";
+    public int GridsBeforeStart { get; set; } = 20;
+    public int TotalFrames { get; set; } = 8;
+    public int AttemptsPerFrame { get; set; } = 5;
 }
 
 public static class StoryStripPromptTemplates
@@ -140,9 +150,19 @@ public sealed class StoryStrip
     public string GeneratedFromGridId { get; set; } = "";
     public List<string?> Slots { get; set; } = [];
     public List<string> SlotCaptions { get; set; } = [];
+    public List<int> SlotAttempts { get; set; } = [];
+    public string QuotaPresetId { get; set; } = "";
+    public int StartGridCount { get; set; }
+    public int CurrentFrameAttempts { get; set; }
     public string StartImageFile { get; set; } = "";
 
     public string CaptionAt(int index) => index < SlotCaptions.Count ? SlotCaptions[index] : "";
+    public int AttemptsAt(int index) => index < SlotAttempts.Count ? SlotAttempts[index] : 0;
+    public void SetAttempts(int index, int attempts)
+    {
+        while (SlotAttempts.Count < Slots.Count) SlotAttempts.Add(0);
+        SlotAttempts[index] = Math.Max(0, attempts);
+    }
     public void SetCaption(int index, string caption)
     {
         while (SlotCaptions.Count < Slots.Count) SlotCaptions.Add("");
@@ -151,19 +171,24 @@ public sealed class StoryStrip
     public void InsertSlot(int index, string? frameId)
     {
         while (SlotCaptions.Count < Slots.Count) SlotCaptions.Add("");
+        while (SlotAttempts.Count < Slots.Count) SlotAttempts.Add(0);
         Slots.Insert(index, frameId);
         SlotCaptions.Insert(index, "");
+        SlotAttempts.Insert(index, 0);
     }
     public void RemoveSlot(int index)
     {
         Slots.RemoveAt(index);
         if (index < SlotCaptions.Count) SlotCaptions.RemoveAt(index);
+        if (index < SlotAttempts.Count) SlotAttempts.RemoveAt(index);
     }
     public void SwapSlots(int first, int second)
     {
         while (SlotCaptions.Count < Slots.Count) SlotCaptions.Add("");
+        while (SlotAttempts.Count < Slots.Count) SlotAttempts.Add(0);
         (Slots[first], Slots[second]) = (Slots[second], Slots[first]);
         (SlotCaptions[first], SlotCaptions[second]) = (SlotCaptions[second], SlotCaptions[first]);
+        (SlotAttempts[first], SlotAttempts[second]) = (SlotAttempts[second], SlotAttempts[first]);
     }
 }
 

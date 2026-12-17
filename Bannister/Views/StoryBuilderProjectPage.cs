@@ -22,6 +22,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private readonly HorizontalStackLayout _slots = new() { Spacing = 6 };
     private readonly Label _stripTitle = MediaDialogs.Label("", ThemeKey.CardText1, 14);
     private readonly Button _chooseStart = MediaDialogs.Button("Choose start frame", ThemeKey.SuccessButtonBackground);
+    private readonly Label _quotaStart = MediaDialogs.Label("", ThemeKey.CardText2, 12);
+    private readonly Label _quotaFrames = MediaDialogs.Label("", ThemeKey.CardText2, 12);
+    private readonly Label _quotaAttempts = MediaDialogs.Label("", ThemeKey.CardText2, 12);
+    private View? _quotaBar;
     private readonly HashSet<string> _selected = [];
     private ScrollView? _slotScroll;
     private List<StoryFrame> _pageFrames = [];
@@ -272,6 +276,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         body.Children.Add(_stripTitle);
         _chooseStart.Clicked += async (_, _) => await RunAsync(ChooseStartFrameAsync);
         body.Children.Add(_chooseStart);
+        body.Children.Add(BuildQuotaBar());
         _slotScroll = new ScrollView { Orientation = ScrollOrientation.Horizontal,
             HeightRequest = 135, Content = _slots };
         body.Children.Add(_slotScroll);
@@ -289,6 +294,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         Add("Duplicate strip", DuplicateStripAsync);
         Add("Rename", RenameStripAsync);
         Add("Notes", EditStripNotesAsync);
+        Add("Quota preset", ShowQuotaPresetsAsync);
         Add("Export strip", ExportStripAsync, ThemeKey.SuccessButtonBackground);
         Add("Copy video prompt", CopyVideoPromptAsync, ThemeKey.SuccessButtonBackground);
         Add("Edit video prompt template", EditVideoPromptTemplateAsync);
@@ -319,7 +325,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         var original = ActiveStrip;
         var copy = new StoryStrip { Name = original.Name + " alternative", Notes = original.Notes,
             DerivedFromStripId = original.Id, Slots = [.. original.Slots],
-            SlotCaptions = [.. original.SlotCaptions], StartImageFile = original.StartImageFile };
+            SlotCaptions = [.. original.SlotCaptions], SlotAttempts = [.. original.SlotAttempts],
+            QuotaPresetId = original.QuotaPresetId, StartGridCount = original.StartGridCount,
+            CurrentFrameAttempts = original.CurrentFrameAttempts,
+            StartImageFile = original.StartImageFile };
         _project.Strips.Add(copy); _project.ActiveStripId = copy.Id;
         await SaveRefreshAsync();
     }
@@ -358,6 +367,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         };
         _stripTitle.GestureRecognizers.Add(toggle);
         body.Children.Add(_stripTitle);
+        body.Children.Add(BuildQuotaBar());
         _slotScroll = new ScrollView { Orientation = ScrollOrientation.Horizontal,
             HeightRequest = 82, Content = _slots };
         body.Children.Add(_slotScroll);
@@ -389,6 +399,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             ("Duplicate strip", DuplicateStripAsync),
             ("Rename", RenameStripAsync),
             ("Notes", EditStripNotesAsync),
+            ("Quota preset", ShowQuotaPresetsAsync),
             ("Edit video prompt template", EditVideoPromptTemplateAsync)
         };
         if (_chooseStart.IsVisible) items.Insert(1, ("Choose start frame", ChooseStartFrameAsync));
@@ -464,6 +475,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             : $"{strip.Name} · from {_project.Strips.FirstOrDefault(other => other.Id == strip.DerivedFromStripId)?.Name ?? "another strip"} · {strip.Slots.Count} slots";
         if (_compact) _stripTitle.Text += _stripCollapsed ? " ▾" : " ▴";
         _chooseStart.IsVisible = strip.Slots.Count == 0 || strip.Slots[0] == null;
+        RefreshQuotaBar();
         _slots.Children.Clear();
         for (int i = 0; i < strip.Slots.Count; i++)
         {
@@ -482,6 +494,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                     frame.ThumbnailFile)), Aspect = Aspect.AspectFit }, 0, 0);
             content.Add(MediaDialogs.Label(i == 0 ? "Start" : $"{i + 1}{(frame == null ? " · blank" : "")}",
                 ThemeKey.CardText1, 11), 0, 1);
+            if (strip.AttemptsAt(i) > 0 && content.Children.OfType<Label>().FirstOrDefault() is { } attemptsLabel)
+                attemptsLabel.Text += $" · {strip.AttemptsAt(i)} tries";
             if (strip.CaptionAt(i).Length > 0 && content.Children.OfType<Label>().FirstOrDefault() is { } slotLabel)
                 slotLabel.Text += " · ✎";
             slot.Content = content;
