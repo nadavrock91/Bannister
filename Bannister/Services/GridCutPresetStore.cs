@@ -21,6 +21,19 @@ public sealed class GridCutPreset
 
 public sealed class GridCutPresetStore(CropPresetService legacy)
 {
+    private const string DefaultColumnsKey = "grid_cut_default_columns";
+    private const string DefaultRowsKey = "grid_cut_default_rows";
+
+    public (int Columns, int Rows) GetDefaultGridSize() =>
+        (Math.Clamp(Preferences.Default.Get(DefaultColumnsKey, 4), 1, 30),
+         Math.Clamp(Preferences.Default.Get(DefaultRowsKey, 4), 1, 30));
+
+    public void SetDefaultGridSize(int columns, int rows)
+    {
+        Preferences.Default.Set(DefaultColumnsKey, Math.Clamp(columns, 1, 30));
+        Preferences.Default.Set(DefaultRowsKey, Math.Clamp(rows, 1, 30));
+    }
+
     public sealed class Catalog
     {
         public List<GridCutPreset> Presets { get; set; } = [];

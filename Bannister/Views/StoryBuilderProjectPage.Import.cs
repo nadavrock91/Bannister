@@ -69,8 +69,6 @@ public sealed partial class StoryBuilderProjectPage
         {
             Title = "Import grids",
             Username = _project.Username,
-            InitialRows = Math.Clamp(last.Rows, 1, 30),
-            InitialColumns = Math.Clamp(last.Columns, 1, 30),
             MinimumRows = 1,
             MinimumColumns = 1,
             MaximumRows = 30,
@@ -89,7 +87,6 @@ public sealed partial class StoryBuilderProjectPage
                 ? _files.DeletePickedImagesAsync : null,
             SourceFolderPlatform = _files,
             ImportedPresets = projectPresets,
-            InitialPreset = initial,
             InitializeAsync = async () =>
             {
                 if (alsoSave.IsToggled) await prefix.InitializeAsync();

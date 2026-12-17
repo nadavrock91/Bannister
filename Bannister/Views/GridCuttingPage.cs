@@ -10,12 +10,10 @@ public sealed class GridCuttingOptions
 {
     public string Title { get; init; } = "Grid cutting";
     public string Username { get; init; } = "";
-    public int InitialRows { get; init; } = 5;
-    public int InitialColumns { get; init; } = 4;
-    public int MaximumRows { get; init; } = 10;
-    public int MaximumColumns { get; init; } = 8;
-    public int MinimumRows { get; init; } = 2;
-    public int MinimumColumns { get; init; } = 2;
+    public int MaximumRows { get; init; } = 30;
+    public int MaximumColumns { get; init; } = 30;
+    public int MinimumRows { get; init; } = 1;
+    public int MinimumColumns { get; init; } = 1;
     public bool SelectAllInitially { get; init; }
     public bool ShowSuccessAlert { get; init; } = true;
     public bool CloseAfterLastSource { get; init; }
@@ -134,8 +132,9 @@ public class GridCuttingPage : ModeThemedPage
         _options = options;
         _username = options.Username;
         _presetService = presetService;
-        _rows = options.InitialRows;
-        _cols = options.InitialColumns;
+        var defaultSize = presetService.GetDefaultGridSize();
+        _rows = Math.Clamp(defaultSize.Rows, options.MinimumRows, options.MaximumRows);
+        _cols = Math.Clamp(defaultSize.Columns, options.MinimumColumns, options.MaximumColumns);
         _hasSavedCellDefault = Preferences.Default.ContainsKey("grid_cut_default_width") &&
             Preferences.Default.ContainsKey("grid_cut_default_height");
         if (_hasSavedCellDefault)
@@ -233,7 +232,7 @@ public class GridCuttingPage : ModeThemedPage
         stack.Children.Add((new Label { Text = _options.Title, FontSize = 22, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
         _descLabel = (new Label
         {
-            Text = "Pick a 4×5 grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.",
+            Text = $"Pick a {_cols}×{_rows} grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.",
             FontSize = 14,
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true);
@@ -304,17 +303,42 @@ public class GridCuttingPage : ModeThemedPage
             _descLabel.Text = $"Pick a {_cols}×{_rows} grid image. Set cell size with the sliders, then tap the grid preview to fine-tune each line. Tap Crop to save selected panels.";
         };
 
-        return new HorizontalStackLayout
-        {
-            Spacing = 8,
+        var columns = new HorizontalStackLayout { Spacing = 6, Margin = new Thickness(0, 0, 8, 0),
             Children =
             {
-                (new Label { Text = "Cols:", VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
-                _colsPicker,
-                (new Label { Text = "Rows:", VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
+                (new Label { Text = "Cols:", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
+                _colsPicker
+            } };
+        var rows = new HorizontalStackLayout { Spacing = 6, Margin = new Thickness(0, 0, 8, 0),
+            Children =
+            {
+                (new Label { Text = "Rows:", VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1),
                 _rowsPicker
-            }
+            } };
+        var saveDefault = (new Button { Text = "Set as default", MinimumHeightRequest = 40,
+            FontSize = 12 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        var feedback = (new Label { IsVisible = false, FontSize = 12 })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1);
+        saveDefault.Clicked += async (_, _) =>
+        {
+            _presetService.SetDefaultGridSize(_cols, _rows);
+            string message = $"Default saved: {_cols} columns × {_rows} rows";
+            feedback.Text = message;
+            feedback.IsVisible = true;
+            await Task.Delay(1800);
+            if (feedback.Text == message) feedback.IsVisible = false;
         };
+        return new VerticalStackLayout { Spacing = 4, Children =
+        {
+            new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+                AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+                Children = { columns, rows, saveDefault } },
+            feedback
+        } };
     }
 
     private View BuildSpacingRow()
