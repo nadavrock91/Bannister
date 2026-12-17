@@ -18,12 +18,37 @@ internal static class QuickAccessActionManager
 
     public static async Task ShowAsync(ModeThemedPage page, QuickAccessActionService service, string username)
     {
+        string sortPreferenceKey = "quick_access_manage_sort_" + username;
+        string filterPreferenceKey = "quick_access_manage_category_" + username;
+        int sortMode = Math.Clamp(Preferences.Default.Get(sortPreferenceKey, 0), 0, 2);
+        int selectedCategoryId = Preferences.Default.Get(filterPreferenceKey, -1);
+        var filterIds = new List<int>();
+        bool updatingFilter = false;
+        var sortPicker = (new Picker { Title = "Sort actions", WidthRequest = 155,
+            ItemsSource = new[] { "A → Z", "Z → A", "Custom order" },
+            SelectedIndex = sortMode })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
+        var filterPicker = (new Picker { Title = "Category", WidthRequest = 180 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
+        var viewControls = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+            Children =
+            {
+                new HorizontalStackLayout { Spacing = 5, Margin = new Thickness(0, 0, 12, 0),
+                    Children = { TextLabel("Sort"), sortPicker } },
+                new HorizontalStackLayout { Spacing = 5,
+                    Children = { TextLabel("Category"), filterPicker } }
+            } };
         var list = new VerticalStackLayout { Spacing = 7 };
         var categoryList = new VerticalStackLayout { Spacing = 6 };
         var addCategory = ActionButton("+ Category", ThemeKey.SuccessButtonBackground);
         var body = new VerticalStackLayout { Spacing = 8,
             Children = { TextLabel("Quick Access categories" , 16), addCategory,
-                categoryList, TextLabel("Actions", 16), list } };
+                categoryList, TextLabel("Actions", 16), viewControls, list } };
         if (service.IsReadOnly) body.Children.Insert(0,
             TextLabel("View only on this device. Copy actions from the Quick Access menu."));
         var done = new TaskCompletionSource();
@@ -37,33 +62,55 @@ internal static class QuickAccessActionManager
             categoryList.Children.Clear();
             var categories = await service.GetCategoriesAsync(username);
             var links = await service.GetCategoryLinksAsync(username);
+            updatingFilter = true;
+            filterIds.Clear();
+            filterIds.Add(-1);
+            filterIds.AddRange(categories.Select(category => category.Id));
+            filterIds.Add(0);
+            filterPicker.ItemsSource = new[] { "All" }
+                .Concat(categories.Select(category => category.Name))
+                .Append("Uncategorised").ToList();
+            if (!filterIds.Contains(selectedCategoryId))
+            {
+                selectedCategoryId = -1;
+                Preferences.Default.Set(filterPreferenceKey, selectedCategoryId);
+            }
+            filterPicker.SelectedIndex = filterIds.IndexOf(selectedCategoryId);
+            updatingFilter = false;
             for (int categoryIndex = 0; categoryIndex < categories.Count; categoryIndex++)
             {
                 var category = categories[categoryIndex];
-                var row = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-                row.Children.Add(TextLabel(category.Name, 14));
+                var row = new VerticalStackLayout { Spacing = 3 };
+                var categoryName = TextLabel(category.Name, 14);
+                categoryName.LineBreakMode = LineBreakMode.CharacterWrap;
+                row.Children.Add(categoryName);
                 if (!service.IsReadOnly)
                 {
+                    var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
                     var rename = ActionButton("Rename");
+                    rename.WidthRequest = 88;
+                    rename.Margin = new Thickness(0, 0, 4, 4);
                     rename.Clicked += async (_, _) =>
                     {
                         string? name = await MediaDialogs.TextAsync(page, "Rename category", category.Name);
                         if (name != null) { await service.RenameCategoryAsync(username, category.Id, name); await RefreshAsync(); }
                     };
-                    row.Children.Add(rename);
-                    if (categoryIndex > 0)
-                    {
-                        var up = ActionButton("↑");
-                        up.Clicked += async (_, _) => { await service.MoveCategoryAsync(username, category.Id, -1); await RefreshAsync(); };
-                        row.Children.Add(up);
-                    }
-                    if (categoryIndex < categories.Count - 1)
-                    {
-                        var down = ActionButton("↓");
-                        down.Clicked += async (_, _) => { await service.MoveCategoryAsync(username, category.Id, 1); await RefreshAsync(); };
-                        row.Children.Add(down);
-                    }
+                    buttons.Children.Add(rename);
+                    var up = ActionButton("↑");
+                    up.WidthRequest = 44;
+                    up.Margin = new Thickness(0, 0, 4, 4);
+                    up.IsEnabled = categoryIndex > 0;
+                    up.Clicked += async (_, _) => { await service.MoveCategoryAsync(username, category.Id, -1); await RefreshAsync(); };
+                    buttons.Children.Add(up);
+                    var down = ActionButton("↓");
+                    down.WidthRequest = 44;
+                    down.Margin = new Thickness(0, 0, 4, 4);
+                    down.IsEnabled = categoryIndex < categories.Count - 1;
+                    down.Clicked += async (_, _) => { await service.MoveCategoryAsync(username, category.Id, 1); await RefreshAsync(); };
+                    buttons.Children.Add(down);
                     var deleteCategory = ActionButton("Delete", ThemeKey.ErrorButtonBackground);
+                    deleteCategory.WidthRequest = 76;
+                    deleteCategory.Margin = new Thickness(0, 0, 4, 4);
                     deleteCategory.Clicked += async (_, _) =>
                     {
                         if (!await MediaDialogs.ConfirmAsync(page, "Delete category",
@@ -71,21 +118,41 @@ internal static class QuickAccessActionManager
                         await service.DeleteCategoryAsync(username, category.Id);
                         await RefreshAsync();
                     };
-                    row.Children.Add(deleteCategory);
+                    buttons.Children.Add(deleteCategory);
+                    row.Children.Add(buttons);
                 }
                 categoryList.Children.Add(row);
             }
             if (categories.Count == 0) categoryList.Children.Add(TextLabel("No categories yet."));
             var actions = await service.GetAllAsync(username);
-            if (actions.Count == 0) list.Children.Add(TextLabel("No Quick Access actions yet."));
-            for (int index = 0; index < actions.Count; index++)
+            IEnumerable<QuickAccessAction> visible = selectedCategoryId switch
             {
-                var action = actions[index];
+                0 => actions.Where(action => links.GetValueOrDefault(action.Id)?.Count is null or 0),
+                > 0 => actions.Where(action =>
+                    links.GetValueOrDefault(action.Id)?.Contains(selectedCategoryId) == true),
+                _ => actions
+            };
+            visible = sortMode switch
+            {
+                0 => visible.OrderBy(action => action.Title, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(action => action.SortOrder),
+                1 => visible.OrderByDescending(action => action.Title, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(action => action.SortOrder),
+                _ => visible
+            };
+            var displayed = visible.ToList();
+            if (displayed.Count == 0) list.Children.Add(TextLabel(
+                actions.Count == 0 ? "No Quick Access actions yet." : "No actions in this category."));
+            foreach (var action in displayed)
+            {
+                int customIndex = actions.FindIndex(item => item.Id == action.Id);
                 var row = (new Frame { Padding = 8, CornerRadius = 8, HasShadow = false })
                     .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
                     .ThemeColor(Frame.BorderColorProperty, ThemeKey.Separator);
                 var contents = new VerticalStackLayout { Spacing = 5 };
-                contents.Children.Add(TextLabel($"{action.Title} ({action.ActionType})", 14));
+                var actionName = TextLabel($"{action.Title} ({action.ActionType})", 14);
+                actionName.LineBreakMode = LineBreakMode.CharacterWrap;
+                contents.Children.Add(actionName);
                 var names = categories.Where(category =>
                     links.GetValueOrDefault(action.Id)?.Contains(category.Id) == true)
                     .Select(category => category.Name).ToList();
@@ -134,13 +201,13 @@ internal static class QuickAccessActionManager
                         await RefreshAsync();
                     };
                     buttons.Children.Add(duplicate);
-                    if (index > 0)
+                    if (sortMode == 2 && customIndex > 0)
                     {
                         var up = ActionButton("Move up");
                         up.Clicked += async (_, _) => { await service.MoveUpAsync(action.Id); await RefreshAsync(); };
                         buttons.Children.Add(up);
                     }
-                    if (index < actions.Count - 1)
+                    if (sortMode == 2 && customIndex < actions.Count - 1)
                     {
                         var down = ActionButton("Move down");
                         down.Clicked += async (_, _) => { await service.MoveDownAsync(action.Id); await RefreshAsync(); };
@@ -161,6 +228,21 @@ internal static class QuickAccessActionManager
             }
         }
 
+        sortPicker.SelectedIndexChanged += async (_, _) =>
+        {
+            if (sortPicker.SelectedIndex < 0) return;
+            sortMode = sortPicker.SelectedIndex;
+            Preferences.Default.Set(sortPreferenceKey, sortMode);
+            await RefreshAsync();
+        };
+        filterPicker.SelectedIndexChanged += async (_, _) =>
+        {
+            if (updatingFilter || filterPicker.SelectedIndex < 0 ||
+                filterPicker.SelectedIndex >= filterIds.Count) return;
+            selectedCategoryId = filterIds[filterPicker.SelectedIndex];
+            Preferences.Default.Set(filterPreferenceKey, selectedCategoryId);
+            await RefreshAsync();
+        };
         addCategory.IsVisible = !service.IsReadOnly;
         addCategory.Clicked += async (_, _) =>
         {

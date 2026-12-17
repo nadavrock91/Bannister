@@ -173,22 +173,35 @@ internal static class QuickAccessMenuButton
         }
         Grid ActionRow(QuickAccessAction action, Action refresh)
         {
-            var row = new Grid { ColumnDefinitions =
+            var row = new Grid { RowDefinitions = { new RowDefinition(GridLength.Auto) },
+                ColumnDefinitions =
             {
                 new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto)
+                new ColumnDefinition(new GridLength(48)),
+                new ColumnDefinition(new GridLength(72))
             }, ColumnSpacing = 6 };
-            var run = Button(action.Title);
-            run.HorizontalOptions = LayoutOptions.Fill;
-            run.Clicked += async (_, _) =>
+            var title = Label(action.Title);
+            title.LineBreakMode = LineBreakMode.CharacterWrap;
+            title.HorizontalTextAlignment = TextAlignment.Center;
+            title.VerticalTextAlignment = TextAlignment.Center;
+            var run = (new Frame { Padding = new Thickness(10, 8),
+                MinimumHeightRequest = 40, CornerRadius = 8, HasShadow = false,
+                HorizontalOptions = LayoutOptions.Fill, Content = title })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Frame.BorderColorProperty, ThemeKey.SecondaryButtonBackground);
+            title.ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty,
+                ThemeKey.ButtonPrimaryText);
+            var runTap = new TapGestureRecognizer();
+            runTap.Tapped += async (_, _) =>
             {
                 if (popup != null) await popup.CloseAsync();
                 done.TrySetResult(() => ExecuteAsync(page, service, action));
             };
+            run.GestureRecognizers.Add(runTap);
             row.Children.Add(run);
             var star = Button(action.IsFavorite ? "★" : "☆", ThemeKey.NeutralButtonBackground);
             star.IsEnabled = !service.IsReadOnly;
+            star.WidthRequest = 48;
             star.Padding = new Thickness(8, 0);
             star.Clicked += async (_, _) =>
             {
@@ -207,6 +220,8 @@ internal static class QuickAccessMenuButton
             int count = links.GetValueOrDefault(action.Id)?.Count ?? 0;
             var tag = Button(count == 0 ? "\U0001F3F7 \u2013" : $"\U0001F3F7 {count}",
                 ThemeKey.NeutralButtonBackground);
+            tag.WidthRequest = 72;
+            tag.FontSize = 13;
             tag.Padding = new Thickness(8, 0);
             tag.Clicked += async (_, _) =>
             {
