@@ -106,6 +106,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 _stripPicker.SelectedIndex >= _project.Strips.Count) return;
             _project.ActiveStripId = _project.Strips[_stripPicker.SelectedIndex].Id;
             _project.SelectedSlot = -1;
+            _store.ApplyLastQuotaChoice(_project, ActiveStrip);
             SelectCurrentFrameFolder();
             await _store.SaveAsync(_project);
             RefreshStrip(); RefreshFrames();
@@ -160,6 +161,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 _stripPicker.SelectedIndex >= _project.Strips.Count) return;
             _project.ActiveStripId = _project.Strips[_stripPicker.SelectedIndex].Id;
             _project.SelectedSlot = -1;
+            _store.ApplyLastQuotaChoice(_project, ActiveStrip);
             SelectCurrentFrameFolder();
             await _store.SaveAsync(_project);
             RefreshStrip(); RefreshFrames();
@@ -359,7 +361,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private async Task AddStripAsync()
     {
-        var strip = new StoryStrip { Name = $"Story {_project.Strips.Count + 1}" };
+        var strip = _store.NewStripWithLastQuotaChoice(_project,
+            $"Story {_project.Strips.Count + 1}");
         _project.Strips.Add(strip);
         _project.ActiveStripId = strip.Id;
         _project.SelectedSlot = -1;
@@ -372,11 +375,15 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         var copy = new StoryStrip { Name = original.Name + " alternative", Notes = original.Notes,
             DerivedFromStripId = original.Id, Slots = [.. original.Slots],
             SlotCaptions = [.. original.SlotCaptions], SlotAttempts = [.. original.SlotAttempts],
-            QuotaPresetId = original.QuotaPresetId, StartGridCount = original.StartGridCount,
+            StartGridCount = original.StartGridCount,
             CurrentFrameAttempts = original.CurrentFrameAttempts,
             FrameGridAttempts = new Dictionary<int, int>(original.FrameGridAttempts),
-            BlockPlacingUntilQuota = original.BlockPlacingUntilQuota,
             StartImageFile = original.StartImageFile };
+        var defaults = _store.LastQuotaChoice(_project.Username);
+        copy.QuotaPresetId = _project.QuotaPresets.Any(item => item.Id == defaults.PresetId)
+            ? defaults.PresetId : "";
+        copy.BlockPlacingUntilQuota = defaults.BlockPlacing;
+        copy.HasQuotaChoice = true;
         _project.Strips.Add(copy); _project.ActiveStripId = copy.Id;
         await SaveRefreshAsync();
     }

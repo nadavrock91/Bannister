@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using Bannister.Models;
 using SkiaSharp;
 
@@ -161,6 +162,7 @@ public sealed class StoryStrip
     public List<string> SlotCaptions { get; set; } = [];
     public List<int> SlotAttempts { get; set; } = [];
     public string QuotaPresetId { get; set; } = "";
+    public bool HasQuotaChoice { get; set; }
     public int StartGridCount { get; set; }
     public int CurrentFrameAttempts { get; set; }
     public Dictionary<int, int> FrameGridAttempts { get; set; } = [];
@@ -210,6 +212,111 @@ public sealed class StoryStripStore
     private static string Root => Path.Combine(FileSystem.AppDataDirectory, "StoryStrips");
     private static string Folder(string id) => Path.Combine(Root, id);
     private static string Document(string id) => Path.Combine(Folder(id), "project.json");
+    private sealed class QuotaCatalog
+    {
+        public QuotaCatalog() { }
+        public List<StoryQuotaPreset> Presets { get; set; } = [];
+        public HashSet<string> DeletedIds { get; set; } = [];
+        public string LastPresetId { get; set; } = "";
+        public bool LastBlockPlacing { get; set; }
+    }
+
+    private static string CatalogKey(string username) => "story_quota_catalog_v1_" +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(username.ToLowerInvariant())));
+
+    private static QuotaCatalog ReadQuotaCatalog(string username)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<QuotaCatalog>(
+                Preferences.Default.Get(CatalogKey(username), ""), Json) ?? new();
+        }
+        catch (JsonException) { return new(); }
+    }
+
+    private static void WriteQuotaCatalog(string username, QuotaCatalog catalog) =>
+        Preferences.Default.Set(CatalogKey(username), JsonSerializer.Serialize(catalog, Json));
+
+    private static StoryQuotaPreset CopyQuotaPreset(StoryQuotaPreset item) => new()
+    {
+        Id = item.Id, Name = item.Name, GridsBeforeStart = item.GridsBeforeStart,
+        TotalFrames = item.TotalFrames, AttemptsPerFrame = item.AttemptsPerFrame
+    };
+
+    private static void ApplyQuotaCatalog(StoryStripProject project)
+    {
+        var catalog = ReadQuotaCatalog(project.Username);
+        bool changed = false;
+        foreach (var preset in project.QuotaPresets)
+        {
+            if (catalog.DeletedIds.Contains(preset.Id) ||
+                catalog.Presets.Any(item => item.Id == preset.Id)) continue;
+            catalog.Presets.Add(CopyQuotaPreset(preset));
+            changed = true;
+        }
+        if (changed) WriteQuotaCatalog(project.Username, catalog);
+        project.QuotaPresets = catalog.Presets.Select(CopyQuotaPreset).ToList();
+        foreach (var strip in project.Strips.Where(item => catalog.DeletedIds.Contains(item.QuotaPresetId)))
+        {
+            strip.QuotaPresetId = "";
+            strip.HasQuotaChoice = true;
+        }
+    }
+
+    public void SaveQuotaPreset(StoryStripProject project, StoryQuotaPreset preset)
+    {
+        var catalog = ReadQuotaCatalog(project.Username);
+        catalog.DeletedIds.Remove(preset.Id);
+        int index = catalog.Presets.FindIndex(item => item.Id == preset.Id);
+        if (index < 0) catalog.Presets.Add(CopyQuotaPreset(preset));
+        else catalog.Presets[index] = CopyQuotaPreset(preset);
+        WriteQuotaCatalog(project.Username, catalog);
+    }
+
+    public void DeleteQuotaPreset(StoryStripProject project, string presetId)
+    {
+        var catalog = ReadQuotaCatalog(project.Username);
+        catalog.Presets.RemoveAll(item => item.Id == presetId);
+        catalog.DeletedIds.Add(presetId);
+        if (catalog.LastPresetId == presetId) catalog.LastPresetId = "";
+        WriteQuotaCatalog(project.Username, catalog);
+    }
+
+    public (string PresetId, bool BlockPlacing) LastQuotaChoice(string username)
+    {
+        var catalog = ReadQuotaCatalog(username);
+        string id = catalog.Presets.Any(item => item.Id == catalog.LastPresetId)
+            ? catalog.LastPresetId : "";
+        return (id, catalog.LastBlockPlacing);
+    }
+
+    public void RememberQuotaChoice(StoryStripProject project, StoryStrip strip)
+    {
+        var catalog = ReadQuotaCatalog(project.Username);
+        catalog.LastPresetId = catalog.Presets.Any(item => item.Id == strip.QuotaPresetId)
+            ? strip.QuotaPresetId : "";
+        catalog.LastBlockPlacing = strip.BlockPlacingUntilQuota;
+        strip.HasQuotaChoice = true;
+        WriteQuotaCatalog(project.Username, catalog);
+    }
+
+    public bool ApplyLastQuotaChoice(StoryStripProject project, StoryStrip strip)
+    {
+        if (strip.HasQuotaChoice || strip.QuotaPresetId.Length > 0) return false;
+        var (id, block) = LastQuotaChoice(project.Username);
+        strip.QuotaPresetId = project.QuotaPresets.Any(item => item.Id == id) ? id : "";
+        if (!strip.BlockPlacingUntilQuota) strip.BlockPlacingUntilQuota = block;
+        strip.HasQuotaChoice = true;
+        return true;
+    }
+
+    public StoryStrip NewStripWithLastQuotaChoice(StoryStripProject project, string name)
+    {
+        var (id, block) = LastQuotaChoice(project.Username);
+        return new StoryStrip { Name = name,
+            QuotaPresetId = project.QuotaPresets.Any(item => item.Id == id) ? id : "",
+            BlockPlacingUntilQuota = block, HasQuotaChoice = true };
+    }
     public string ImagePath(StoryStripProject project, string relative) => Path.Combine(Folder(project.Id), relative);
 
     public async Task<List<StoryStripProject>> ListAsync(string username)
@@ -219,18 +326,30 @@ public sealed class StoryStripStore
         foreach (var dir in Directory.EnumerateDirectories(Root))
         {
             var project = await ReadAtAsync(Path.Combine(dir, "project.json"));
-            if (project?.Username == username) result.Add(project);
+            if (project?.Username == username)
+            {
+                ApplyQuotaCatalog(project);
+                result.Add(project);
+            }
         }
+        foreach (var project in result) ApplyQuotaCatalog(project);
         return result.OrderByDescending(p => p.UpdatedUtc).ToList();
     }
 
-    public Task<StoryStripProject?> LoadAsync(string id) => ReadAtAsync(Document(id));
+    public async Task<StoryStripProject?> LoadAsync(string id)
+    {
+        var project = await ReadAtAsync(Document(id));
+        if (project != null) ApplyQuotaCatalog(project);
+        return project;
+    }
 
     public async Task<StoryStripProject> CreateAsync(string username, string name)
     {
         var project = new StoryStripProject { Username = username, Name = name.Trim() };
         var round = new StoryRound { Name = "Round 1" };
-        var strip = new StoryStrip { Name = "Story A" };
+        var catalog = ReadQuotaCatalog(username);
+        project.QuotaPresets = catalog.Presets.Select(CopyQuotaPreset).ToList();
+        var strip = NewStripWithLastQuotaChoice(project, "Story A");
         project.Rounds.Add(round); project.Strips.Add(strip);
         project.ActiveRoundId = round.Id; project.ActiveStripId = strip.Id;
         project.Presets.Add(new StoryGridPreset { Name = "4 × 4 frames" });

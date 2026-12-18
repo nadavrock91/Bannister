@@ -51,9 +51,14 @@ public sealed class StoryBuilderProjectsPage : ModeThemedPage
         await OpenAsync(project);
     }
 
-    private Task OpenAsync(StoryStripProject project) => Navigation.PushAsync(
-        new StoryBuilderProjectPage(project, _store, _presets, _files, _panelSaver,
-            _prefixes, _database, _quickAccess));
+    private async Task OpenAsync(StoryStripProject project)
+    {
+        var active = project.Strips.FirstOrDefault(strip => strip.Id == project.ActiveStripId);
+        if (active != null && _store.ApplyLastQuotaChoice(project, active))
+            await _store.SaveAsync(project);
+        await Navigation.PushAsync(new StoryBuilderProjectPage(project, _store, _presets,
+            _files, _panelSaver, _prefixes, _database, _quickAccess));
+    }
 
     private async Task RefreshAsync()
     {

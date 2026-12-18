@@ -108,6 +108,7 @@ public sealed partial class StoryBuilderProjectPage
         block.Toggled += async (_, _) => await RunAsync(async () =>
         {
             ActiveStrip.BlockPlacingUntilQuota = block.IsToggled;
+            _store.RememberQuotaChoice(_project, ActiveStrip);
             await SaveStripAsync();
             status.Text = block.IsToggled ? "Placing is locked until quota." : "Placing is unlocked.";
         });
@@ -136,6 +137,7 @@ public sealed partial class StoryBuilderProjectPage
             preset.GridsBeforeStart = gridCount;
             preset.TotalFrames = frameCount;
             preset.AttemptsPerFrame = attemptCount;
+            _store.SaveQuotaPreset(_project, preset);
             await _store.SaveAsync(_project);
             RefreshPicker();
             RefreshQuotaBar();
@@ -146,6 +148,7 @@ public sealed partial class StoryBuilderProjectPage
             if (_project.QuotaPresets.All(item => item.Id != selectedId))
             { status.Text = "Select or save a preset first."; return; }
             ActiveStrip.QuotaPresetId = selectedId;
+            _store.RememberQuotaChoice(_project, ActiveStrip);
             await SaveStripAsync();
             status.Text = "Assigned to this strip.";
         });
@@ -156,8 +159,12 @@ public sealed partial class StoryBuilderProjectPage
             if (!await MediaDialogs.ConfirmAsync(this, "Delete quota preset",
                 $"Delete {preset.Name}?", "Delete")) return;
             _project.QuotaPresets.Remove(preset);
+            _store.DeleteQuotaPreset(_project, preset.Id);
             foreach (var strip in _project.Strips.Where(item => item.QuotaPresetId == preset.Id))
+            {
                 strip.QuotaPresetId = "";
+                strip.HasQuotaChoice = true;
+            }
             selectedId = "";
             await SaveStripAsync();
             RefreshPicker(); Fill(null);
@@ -166,6 +173,7 @@ public sealed partial class StoryBuilderProjectPage
         clear.Clicked += async (_, _) => await RunAsync(async () =>
         {
             ActiveStrip.QuotaPresetId = "";
+            _store.RememberQuotaChoice(_project, ActiveStrip);
             await SaveStripAsync();
             status.Text = "No preset assigned.";
         });
