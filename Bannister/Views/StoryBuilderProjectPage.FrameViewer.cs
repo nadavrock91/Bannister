@@ -48,15 +48,22 @@ public sealed partial class StoryBuilderProjectPage
             info.Text = $"{index + 1} of {page.Count} · {round?.Name ?? "Frame"} · row {frame.Row + 1}, column {frame.Column + 1}";
             status.Text = "";
             select.Text = _selected.Contains(frame.Id) ? "Selected" : "Select";
-            candidate.Text = IsCandidate(frame, CurrentTargetPosition) ? "★ Candidate" : "☆ Candidate";
+            candidate.Text = IsCandidate(frame, CandidateActionPositionFor(frame)) ? "★ Candidate" : "☆ Candidate";
             placeEnd.IsVisible = !PlacingBlocked();
             placeChoice.IsVisible = !PlacingBlocked();
             navigation.SetBounds(index, page.Count);
         }
         candidate.Clicked += async (_, _) => await RunAsync(async () =>
         {
-            await ToggleCandidateAsync(page[index]);
-            candidate.Text = IsCandidate(page[index], CurrentTargetPosition) ? "★ Candidate" : "☆ Candidate";
+            var frame = page[index];
+            status.Text = await ToggleCandidateAsync(frame);
+            if (!_project.Frames.Contains(frame))
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult();
+                return;
+            }
+            candidate.Text = IsCandidate(frame, CandidateActionPositionFor(frame)) ? "★ Candidate" : "☆ Candidate";
         });
         select.Clicked += (_, _) =>
         {

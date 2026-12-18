@@ -18,6 +18,12 @@ public sealed partial class StoryBuilderProjectPage
     private static string CandidateKey(string stripId, int position) =>
         $"{stripId}:{position}";
 
+    private int CandidateActionPositionFor(StoryFrame frame) =>
+        _project.ReviewTargetStripId == ActiveStrip.Id && _project.ReviewTargetPosition >= 0
+            ? _project.ReviewTargetPosition
+            : frame.TargetStripId == ActiveStrip.Id && frame.TargetPosition >= 0
+                ? frame.TargetPosition : CurrentTargetPosition;
+
     private bool IsCandidate(StoryFrame frame, int position) =>
         frame.CandidateTargets.Contains(CandidateKey(ActiveStrip.Id, position));
 
@@ -41,11 +47,28 @@ public sealed partial class StoryBuilderProjectPage
             TargetAttempts(target) < preset.AttemptsPerFrame;
     }
 
-    private async Task ToggleCandidateAsync(StoryFrame frame)
+    private async Task<string> ToggleCandidateAsync(StoryFrame frame)
     {
-        string key = CandidateKey(ActiveStrip.Id, CurrentTargetPosition);
-        if (!frame.CandidateTargets.Remove(key)) frame.CandidateTargets.Add(key);
-        await SaveFramesAsync();
+        int position = CandidateActionPositionFor(frame);
+        bool marked = IsCandidate(frame, position);
+        if (marked) await _store.RemoveCandidateAsync(_project, frame, ActiveStrip.Id, position);
+        else await _store.AddCandidateAsync(_project, frame, ActiveStrip.Id, position);
+        RefreshFrames();
+        string name = position == 0 ? "Start frame" : $"Frame {position + 1}";
+        string message = marked ? $"Removed from {name} candidates" :
+            $"Added to {name} candidates";
+        _candidateStatus.Text = message;
+        _ = ClearCandidateStatusAsync(message);
+        return message;
+    }
+
+    private async Task ClearCandidateStatusAsync(string message)
+    {
+        await Task.Delay(2500);
+        await MainThread.InvokeOnMainThreadAsync(() =>
+        {
+            if (_candidateStatus.Text == message) _candidateStatus.Text = "";
+        });
     }
 
     private async Task<StoryRound> GetImportRoundAsync(int position)
@@ -161,7 +184,8 @@ public sealed partial class StoryBuilderProjectPage
         }
         var strip = ActiveStrip;
         var round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId);
-        int suggested = IsCandidate(frame, CurrentTargetPosition) ? CurrentTargetPosition :
+        int suggested = frame.IsCandidateCopy && frame.TargetStripId == strip.Id
+            ? frame.TargetPosition : IsCandidate(frame, CurrentTargetPosition) ? CurrentTargetPosition :
             round?.TargetStripId == strip.Id && round.TargetPosition >= 0
             ? round.TargetPosition : _project.SelectedSlot >= 0
                 ? _project.SelectedSlot : NextEmptyPosition(strip);

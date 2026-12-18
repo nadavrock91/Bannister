@@ -140,6 +140,8 @@ public sealed class StoryFrame
     public string TargetStripId { get; set; } = "";
     public int TargetPosition { get; set; } = -1;
     public List<string> CandidateTargets { get; set; } = [];
+    public bool IsCandidateCopy { get; set; }
+    public string CandidateSourceFrameId { get; set; } = "";
     public string ImageFile { get; set; } = "";
     public string ThumbnailFile { get; set; } = "";
     public string FullResolutionFile { get; set; } = "";
@@ -318,6 +320,100 @@ public sealed class StoryStripStore
             BlockPlacingUntilQuota = block, HasQuotaChoice = true };
     }
     public string ImagePath(StoryStripProject project, string relative) => Path.Combine(Folder(project.Id), relative);
+
+    private StoryFrame CreateCandidateCopy(StoryStripProject project, StoryFrame source,
+        string stripId, int position)
+    {
+        string key = $"{stripId}:{position}";
+        string sourceId = source.IsCandidateCopy ? source.CandidateSourceFrameId : source.Id;
+        var existing = project.Frames.FirstOrDefault(frame => frame.IsCandidateCopy &&
+            frame.CandidateSourceFrameId == sourceId && frame.CandidateTargets.Contains(key));
+        if (existing != null) return existing;
+        var copy = new StoryFrame
+        {
+            IsCandidateCopy = true, CandidateSourceFrameId = sourceId,
+            CandidateTargets = [key], TargetStripId = stripId, TargetPosition = position,
+            Row = source.Row, Column = source.Column, ImportedUtc = DateTime.UtcNow,
+            Review = "Candidate"
+        };
+        string candidateFolder = Path.Combine(Folder(project.Id), "candidates");
+        Directory.CreateDirectory(candidateFolder);
+        string CopyFile(string relative, string suffix)
+        {
+            string original = ImagePath(project, relative);
+            if (!File.Exists(original)) throw new FileNotFoundException("Candidate source image is missing.", original);
+            string extension = Path.GetExtension(relative);
+            if (extension.Length == 0) extension = ".png";
+            string destination = $"candidates/{copy.Id}_{suffix}{extension}";
+            File.Copy(original, ImagePath(project, destination));
+            return destination;
+        }
+        copy.ImageFile = CopyFile(source.ImageFile, "image");
+        copy.ThumbnailFile = source.ThumbnailFile.Length > 0 &&
+            File.Exists(ImagePath(project, source.ThumbnailFile))
+            ? CopyFile(source.ThumbnailFile, "thumb") : copy.ImageFile;
+        if (source.FullResolutionFile.Length > 0 &&
+            File.Exists(ImagePath(project, source.FullResolutionFile)))
+            copy.FullResolutionFile = CopyFile(source.FullResolutionFile, "full");
+        project.Frames.Add(copy);
+        if (!source.IsCandidateCopy && !source.CandidateTargets.Contains(key))
+            source.CandidateTargets.Add(key);
+        return copy;
+    }
+
+    public async Task AddCandidateAsync(StoryStripProject project, StoryFrame source,
+        string stripId, int position)
+    {
+        CreateCandidateCopy(project, source, stripId, position);
+        await SaveAsync(project);
+    }
+
+    public async Task RemoveCandidateAsync(StoryStripProject project, StoryFrame frame,
+        string stripId, int position)
+    {
+        string key = $"{stripId}:{position}";
+        string sourceId = frame.IsCandidateCopy ? frame.CandidateSourceFrameId : frame.Id;
+        project.Frames.FirstOrDefault(item => item.Id == sourceId)?.CandidateTargets.Remove(key);
+        var copies = project.Frames.Where(item => item.IsCandidateCopy &&
+            item.CandidateSourceFrameId == sourceId && item.CandidateTargets.Contains(key)).ToList();
+        var obsoleteFiles = new List<string>();
+        foreach (var copy in copies)
+        {
+            copy.CandidateTargets.Remove(key);
+            if (project.Strips.Any(strip => strip.Slots.Contains(copy.Id)))
+            {
+                copy.IsCandidateCopy = false;
+                continue;
+            }
+            project.Frames.Remove(copy);
+            obsoleteFiles.AddRange(new[] { copy.ImageFile, copy.ThumbnailFile, copy.FullResolutionFile }
+                .Where(path => path.StartsWith("candidates/", StringComparison.Ordinal) && path.Length > 0));
+        }
+        await SaveAsync(project);
+        foreach (string relative in obsoleteFiles.Distinct())
+        {
+            string path = ImagePath(project, relative);
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    public async Task EnsureCandidateCopiesAsync(StoryStripProject project)
+    {
+        bool changed = false;
+        foreach (var source in project.Frames.Where(frame => !frame.IsCandidateCopy).ToList())
+            foreach (string key in source.CandidateTargets.ToList())
+            {
+                int separator = key.LastIndexOf(':');
+                if (separator <= 0 || !int.TryParse(key[(separator + 1)..], out int position)) continue;
+                string stripId = key[..separator];
+                if (project.Frames.Any(frame => frame.IsCandidateCopy &&
+                    frame.CandidateSourceFrameId == source.Id && frame.CandidateTargets.Contains(key))) continue;
+                if (source.ImageFile.Length == 0 || !File.Exists(ImagePath(project, source.ImageFile))) continue;
+                CreateCandidateCopy(project, source, stripId, position);
+                changed = true;
+            }
+        if (changed) await SaveAsync(project);
+    }
 
     public async Task<List<StoryStripProject>> ListAsync(string username)
     {
