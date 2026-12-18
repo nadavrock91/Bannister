@@ -46,7 +46,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _compact = DeviceInfo.Idiom == DeviceIdiom.Phone ||
             DeviceDisplay.MainDisplayInfo.Width / DeviceDisplay.MainDisplayInfo.Density < 600;
         Title = project.Name;
-        if (_project.Strips.Count == 0) _project.Strips.Add(new StoryStrip { Name = "Story A" });
+        if (_project.Strips.Count == 0)
+            _project.Strips.Add(_store.NewStripWithLastQuotaChoice(_project, "Story A"));
         if (_project.Rounds.Count == 0) _project.Rounds.Add(new StoryRound { Name = "Round 1" });
         if (_project.Strips.All(strip => strip.Id != _project.ActiveStripId))
             _project.ActiveStripId = _project.Strips[0].Id;

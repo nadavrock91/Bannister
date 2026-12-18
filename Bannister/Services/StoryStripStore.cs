@@ -464,11 +464,13 @@ public sealed class StoryStripStore
         project.Grids.Add(grid);
         if (configuration.RowsAreStrips)
             foreach (var pair in rowFrames.OrderBy(item => item.Key))
-                project.Strips.Add(new StoryStrip
-                {
-                    Name = round.Name + " · " + output.Source.Name + " · row " + (pair.Key + 1),
-                    GeneratedFromGridId = grid.Id, Slots = pair.Value
-                });
+            {
+                var strip = NewStripWithLastQuotaChoice(project,
+                    round.Name + " · " + output.Source.Name + " · row " + (pair.Key + 1));
+                strip.GeneratedFromGridId = grid.Id;
+                strip.Slots = pair.Value;
+                project.Strips.Add(strip);
+            }
         await SaveAsync(project);
     }
 
