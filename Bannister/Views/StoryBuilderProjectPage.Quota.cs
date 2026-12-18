@@ -31,8 +31,8 @@ public sealed partial class StoryBuilderProjectPage
         AddCounter(_quotaStart, () => ActiveStrip.StartGridCount,
             count => ActiveStrip.StartGridCount = count, true);
         row.Children.Add(_quotaFrames);
-        AddCounter(_quotaAttempts, () => ActiveStrip.CurrentFrameAttempts,
-            count => ActiveStrip.CurrentFrameAttempts = count, false);
+        AddCounter(_quotaAttempts, () => TargetAttempts(CurrentTargetPosition),
+            count => SetTargetAttempts(CurrentTargetPosition, count), false);
         _quotaBar = new ScrollView { Orientation = ScrollOrientation.Horizontal,
             HeightRequest = _compact ? 38 : 42, Content = row };
         return _quotaBar;
@@ -51,8 +51,9 @@ public sealed partial class StoryBuilderProjectPage
             (startChosen ? " · done" : strip.StartGridCount >= preset.GridsBeforeStart ? " · choose now" : "");
         _quotaFrames.Text = $"Frames {filled} / {preset.TotalFrames}" +
             (filled >= preset.TotalFrames ? " · quota" : "");
-        _quotaAttempts.Text = $"Attempts {strip.CurrentFrameAttempts} / {preset.AttemptsPerFrame}" +
-            (strip.CurrentFrameAttempts >= preset.AttemptsPerFrame ? " · choose now" : "");
+        int currentAttempts = TargetAttempts(CurrentTargetPosition);
+        _quotaAttempts.Text = $"Attempts {currentAttempts} / {preset.AttemptsPerFrame}" +
+            (currentAttempts >= preset.AttemptsPerFrame ? " · choose now" : "");
         _quotaStart.ThemeColor(Label.TextColorProperty,
             startChosen || strip.StartGridCount == preset.GridsBeforeStart ? ThemeKey.SuccessText :
             strip.StartGridCount > preset.GridsBeforeStart ? ThemeKey.WarningText : ThemeKey.CardText2);
@@ -60,8 +61,8 @@ public sealed partial class StoryBuilderProjectPage
             filled == preset.TotalFrames ? ThemeKey.SuccessText :
             filled > preset.TotalFrames ? ThemeKey.WarningText : ThemeKey.CardText2);
         _quotaAttempts.ThemeColor(Label.TextColorProperty,
-            strip.CurrentFrameAttempts == preset.AttemptsPerFrame ? ThemeKey.SuccessText :
-            strip.CurrentFrameAttempts > preset.AttemptsPerFrame ? ThemeKey.WarningText : ThemeKey.CardText2);
+            currentAttempts == preset.AttemptsPerFrame ? ThemeKey.SuccessText :
+            currentAttempts > preset.AttemptsPerFrame ? ThemeKey.WarningText : ThemeKey.CardText2);
     }
 
     private async Task ShowQuotaPresetsAsync()
@@ -71,6 +72,7 @@ public sealed partial class StoryBuilderProjectPage
         var grids = MediaDialogs.StyleEntry(new Entry { Placeholder = "Grids before start", Keyboard = Keyboard.Numeric });
         var frames = MediaDialogs.StyleEntry(new Entry { Placeholder = "Total frames in strip", Keyboard = Keyboard.Numeric });
         var attempts = MediaDialogs.StyleEntry(new Entry { Placeholder = "Grid attempts per frame", Keyboard = Keyboard.Numeric });
+        var block = new Switch { IsToggled = ActiveStrip.BlockPlacingUntilQuota };
         var status = MediaDialogs.Label("", ThemeKey.CardText2, 12);
         string selectedId = ActiveStrip.QuotaPresetId;
         bool updating = false;
@@ -100,7 +102,15 @@ public sealed partial class StoryBuilderProjectPage
         Fill(_project.QuotaPresets.FirstOrDefault(item => item.Id == selectedId));
         var body = new VerticalStackLayout { Spacing = 7,
             Children = { MediaDialogs.Label("Choose a preset or create one", ThemeKey.CardText1),
-                picker, name, grids, frames, attempts, status } };
+                picker, name, grids, frames, attempts,
+                new HorizontalStackLayout { Spacing = 8, Children =
+                { block, MediaDialogs.Label("Block placing until the grid quota is reached") } }, status } };
+        block.Toggled += async (_, _) => await RunAsync(async () =>
+        {
+            ActiveStrip.BlockPlacingUntilQuota = block.IsToggled;
+            await SaveStripAsync();
+            status.Text = block.IsToggled ? "Placing is locked until quota." : "Placing is unlocked.";
+        });
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         var create = MediaDialogs.Button("New", ThemeKey.NeutralButtonBackground);
         var save = MediaDialogs.Button("Save", ThemeKey.SuccessButtonBackground);

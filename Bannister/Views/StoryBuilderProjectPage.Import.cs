@@ -46,6 +46,16 @@ public sealed partial class StoryBuilderProjectPage
             Placeholder = "e.g. batch alternative strips"
         });
         var extra = new VerticalStackLayout { Spacing = 8 };
+        string targetStripId = ActiveStrip.Id;
+        int defaultTarget = CurrentTargetPosition;
+        int maxTarget = Math.Max(30, Math.Max(ActiveStrip.Slots.Count + 1,
+            _project.QuotaPresets.FirstOrDefault(item => item.Id == ActiveStrip.QuotaPresetId)?.TotalFrames ?? 0));
+        var targetPicker = MediaDialogs.StylePicker(new Picker { Title = "Grid target",
+            ItemsSource = Enumerable.Range(0, maxTarget).Select(index =>
+                index == 0 ? "Start frame" : $"Frame {index + 1}").ToList(),
+            SelectedIndex = Math.Clamp(defaultTarget, 0, maxTarget - 1) });
+        extra.Children.Add(MediaDialogs.Label("This grid is for", ThemeKey.CardText1));
+        extra.Children.Add(targetPicker);
         var rowModeControl = _compact
             ? (Layout)new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap }
             : new HorizontalStackLayout { Spacing = 8 };
@@ -107,6 +117,8 @@ public sealed partial class StoryBuilderProjectPage
             OutputAsync = async output =>
             {
                 panelSave = null;
+                int targetPosition = Math.Max(0, targetPicker.SelectedIndex);
+                var targetStrip = _project.Strips.First(item => item.Id == targetStripId);
                 var configuration = new StoryGridPreset
                 {
                     Name = selected.Name,
@@ -117,9 +129,22 @@ public sealed partial class StoryBuilderProjectPage
                     RowsAreStrips = rowMode.IsToggled,
                     AspectRatio = selected.AspectRatio
                 };
-                var pool = await GetImportRoundAsync();
+                var pool = await GetImportRoundAsync(targetPosition);
                 await _store.ImportCutAsync(_project, pool, output, configuration,
-                    (generatedWith.Text ?? "").ReplaceLineEndings("\n"));
+                    (generatedWith.Text ?? "").ReplaceLineEndings("\n"),
+                    targetStripId, targetPosition);
+                if (targetPosition == 0) targetStrip.StartGridCount++;
+                else
+                {
+                    int attempts = targetStrip.FrameGridAttempts.GetValueOrDefault(targetPosition,
+                        targetPosition == CurrentTargetPosition ? targetStrip.CurrentFrameAttempts : 0) + 1;
+                    targetStrip.FrameGridAttempts[targetPosition] = attempts;
+                    if (targetPosition == CurrentTargetPosition) targetStrip.CurrentFrameAttempts = attempts;
+                }
+                _project.ReviewTargetStripId = targetStripId;
+                _project.ReviewTargetPosition = targetPosition;
+                _project.ReviewCandidatesOnly = false;
+                _project.ReviewPage = 1;
                 _project.LastGridConfiguration = configuration;
                 var matchingProjectPreset = _project.Presets.FirstOrDefault(p =>
                     selected.MigrationKey == $"story:{_project.Id}:{p.Id}");

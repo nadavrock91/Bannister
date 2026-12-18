@@ -11,9 +11,45 @@ public sealed partial class StoryBuilderProjectPage
         return Math.Max(1, strip.Slots.Count);
     }
 
-    private async Task<StoryRound> GetImportRoundAsync()
+    private int CurrentTargetPosition =>
+        ActiveStrip.Slots.Count == 0 || ActiveStrip.Slots[0] == null
+            ? 0 : NextEmptyPosition(ActiveStrip);
+
+    private static string CandidateKey(string stripId, int position) =>
+        $"{stripId}:{position}";
+
+    private bool IsCandidate(StoryFrame frame, int position) =>
+        frame.CandidateTargets.Contains(CandidateKey(ActiveStrip.Id, position));
+
+    private int TargetAttempts(int position) =>
+        ActiveStrip.FrameGridAttempts.TryGetValue(position, out int count) ? count :
+            position == CurrentTargetPosition ? ActiveStrip.CurrentFrameAttempts : 0;
+
+    private void SetTargetAttempts(int position, int count)
     {
-        int position = NextEmptyPosition(ActiveStrip);
+        ActiveStrip.FrameGridAttempts[position] = Math.Max(0, count);
+        if (position == CurrentTargetPosition) ActiveStrip.CurrentFrameAttempts = Math.Max(0, count);
+    }
+
+    private bool PlacingBlocked()
+    {
+        if (!ActiveStrip.BlockPlacingUntilQuota) return false;
+        var preset = _project.QuotaPresets.FirstOrDefault(item => item.Id == ActiveStrip.QuotaPresetId);
+        if (preset == null) return false;
+        int target = CurrentTargetPosition;
+        return target == 0 ? ActiveStrip.StartGridCount < preset.GridsBeforeStart :
+            TargetAttempts(target) < preset.AttemptsPerFrame;
+    }
+
+    private async Task ToggleCandidateAsync(StoryFrame frame)
+    {
+        string key = CandidateKey(ActiveStrip.Id, CurrentTargetPosition);
+        if (!frame.CandidateTargets.Remove(key)) frame.CandidateTargets.Add(key);
+        await SaveFramesAsync();
+    }
+
+    private async Task<StoryRound> GetImportRoundAsync(int position)
+    {
         var round = _project.Rounds.FirstOrDefault(item =>
             item.TargetStripId == ActiveStrip.Id && item.TargetPosition == position);
         if (round == null)
@@ -30,6 +66,12 @@ public sealed partial class StoryBuilderProjectPage
 
     private async Task ChooseStartFrameAsync()
     {
+        if (CurrentTargetPosition == 0 && PlacingBlocked())
+        {
+            await MediaDialogs.NoticeAsync(this, "Start frame locked",
+                "Reach the start-frame grid quota before choosing a frame.");
+            return;
+        }
         string? choice = await MediaDialogs.ChooseAsync(this, "Choose start frame",
             "Choose a full-resolution image or an existing frame in this project.",
             "Pick image file", "Pick existing frame");
@@ -42,8 +84,11 @@ public sealed partial class StoryBuilderProjectPage
         }
         else if (choice == "Pick existing frame") frame = await PickExistingFrameAsync();
         if (frame == null) return;
+        bool followedCurrentFolder = _project.ReviewTargetStripId == ActiveStrip.Id &&
+            _project.ReviewTargetPosition == CurrentTargetPosition;
         if (ActiveStrip.Slots.Count == 0) ActiveStrip.InsertSlot(0, frame.Id);
         else ActiveStrip.Slots[0] = frame.Id;
+        if (followedCurrentFolder) SelectCurrentFrameFolder();
         _project.SelectedSlot = 0;
         await SaveStripAsync();
         RefreshFrames();
@@ -108,13 +153,26 @@ public sealed partial class StoryBuilderProjectPage
 
     private async Task<int?> PlaceAsync(StoryFrame frame, int? forcedSlot = null)
     {
+        if (PlacingBlocked())
+        {
+            await MediaDialogs.NoticeAsync(this, "Frame locked",
+                "Reach this target's grid quota before placing a frame.");
+            return null;
+        }
         var strip = ActiveStrip;
         var round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId);
-        int suggested = round?.TargetStripId == strip.Id && round.TargetPosition >= 0
+        int suggested = IsCandidate(frame, CurrentTargetPosition) ? CurrentTargetPosition :
+            round?.TargetStripId == strip.Id && round.TargetPosition >= 0
             ? round.TargetPosition : _project.SelectedSlot >= 0
                 ? _project.SelectedSlot : NextEmptyPosition(strip);
         int? slot = forcedSlot ?? await PickSlotAsync(strip, suggested);
         if (slot == null) return null;
+        int previousTarget = CurrentTargetPosition;
+        int previousAttempts = previousTarget > 0 ? TargetAttempts(previousTarget) : 0;
+        bool followedCurrentFolder = _project.ReviewTargetStripId == strip.Id &&
+            _project.ReviewTargetPosition == previousTarget;
+        if (previousTarget > 0) strip.FrameGridAttempts.TryAdd(previousTarget, previousAttempts);
+        int attemptsForSlot = slot.Value > 0 ? TargetAttempts(slot.Value) : 0;
         while (strip.Slots.Count < slot.Value) strip.InsertSlot(strip.Slots.Count, null);
         if (slot.Value < strip.Slots.Count && strip.Slots[slot.Value] != null)
         {
@@ -128,9 +186,12 @@ public sealed partial class StoryBuilderProjectPage
         else strip.Slots[slot.Value] = frame.Id;
         if (slot.Value > 0)
         {
-            strip.SetAttempts(slot.Value, strip.CurrentFrameAttempts);
-            strip.CurrentFrameAttempts = 0;
+            strip.SetAttempts(slot.Value, attemptsForSlot);
+            strip.FrameGridAttempts[slot.Value] = 0;
+            strip.CurrentFrameAttempts = strip.FrameGridAttempts.GetValueOrDefault(CurrentTargetPosition);
         }
+        else strip.CurrentFrameAttempts = strip.FrameGridAttempts.GetValueOrDefault(CurrentTargetPosition);
+        if (followedCurrentFolder) SelectCurrentFrameFolder();
         _project.SelectedSlot = slot.Value;
         await SaveStripAsync();
         return slot.Value;

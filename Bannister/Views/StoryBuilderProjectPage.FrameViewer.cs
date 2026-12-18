@@ -13,6 +13,9 @@ public sealed partial class StoryBuilderProjectPage
         var info = MediaDialogs.Label("", ThemeKey.CardText2, 13);
         var status = MediaDialogs.Label("", ThemeKey.SuccessText, 13);
         var select = MediaDialogs.Button("Select");
+        var placeEnd = MediaDialogs.Button("Place at end", ThemeKey.SuccessButtonBackground);
+        var placeChoice = MediaDialogs.Button("Place…", ThemeKey.SuccessButtonBackground);
+        var candidate = MediaDialogs.Button("☆ Candidate");
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
             () => { index = Math.Max(0, index - 1); Display(); return Task.CompletedTask; },
@@ -28,16 +31,13 @@ public sealed partial class StoryBuilderProjectPage
         footer.Children.Add(close);
         footer.Children.Add(navigation.PreviousButton);
         footer.Children.Add(navigation.NextButton);
-        var placeEnd = MediaDialogs.Button("Place at end", ThemeKey.SuccessButtonBackground);
-        var placeChoice = MediaDialogs.Button("Place…", ThemeKey.SuccessButtonBackground);
         if (_compact)
         {
-            foreach (var button in new[] { select, placeEnd, placeChoice })
+            foreach (var button in new[] { select, placeEnd, placeChoice, candidate })
             { button.FontSize = 12; button.Padding = new Thickness(7, 0); }
-            footer.Children.Add(select);
-            footer.Children.Add(placeEnd);
-            footer.Children.Add(placeChoice);
         }
+        foreach (var button in new[] { select, placeEnd, placeChoice, candidate })
+            footer.Children.Add(button);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
         void Display()
@@ -48,8 +48,16 @@ public sealed partial class StoryBuilderProjectPage
             info.Text = $"{index + 1} of {page.Count} · {round?.Name ?? "Frame"} · row {frame.Row + 1}, column {frame.Column + 1}";
             status.Text = "";
             select.Text = _selected.Contains(frame.Id) ? "Selected" : "Select";
+            candidate.Text = IsCandidate(frame, CurrentTargetPosition) ? "★ Candidate" : "☆ Candidate";
+            placeEnd.IsVisible = !PlacingBlocked();
+            placeChoice.IsVisible = !PlacingBlocked();
             navigation.SetBounds(index, page.Count);
         }
+        candidate.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            await ToggleCandidateAsync(page[index]);
+            candidate.Text = IsCandidate(page[index], CurrentTargetPosition) ? "★ Candidate" : "☆ Candidate";
+        });
         select.Clicked += (_, _) =>
         {
             var frame = page[index];
@@ -59,12 +67,22 @@ public sealed partial class StoryBuilderProjectPage
         placeEnd.Clicked += async (_, _) => await RunAsync(async () =>
         {
             int? slot = await PlaceAsync(page[index], ActiveStrip.Slots.Count);
-            if (slot != null) status.Text = $"Placed in slot {slot.Value + 1}";
+            if (slot != null)
+            {
+                status.Text = $"Placed in slot {slot.Value + 1}";
+                placeEnd.IsVisible = !PlacingBlocked();
+                placeChoice.IsVisible = !PlacingBlocked();
+            }
         });
         placeChoice.Clicked += async (_, _) => await RunAsync(async () =>
         {
             int? slot = await PlaceAsync(page[index]);
-            if (slot != null) status.Text = $"Placed in slot {slot.Value + 1}";
+            if (slot != null)
+            {
+                status.Text = $"Placed in slot {slot.Value + 1}";
+                placeEnd.IsVisible = !PlacingBlocked();
+                placeChoice.IsVisible = !PlacingBlocked();
+            }
         });
         close.Clicked += async (_, _) =>
         {

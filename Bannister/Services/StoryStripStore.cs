@@ -19,6 +19,10 @@ public sealed class StoryStripProject
     public string ReviewFilter { get; set; } = "Unreviewed";
     public int ReviewPage { get; set; } = 1;
     public int ReviewPageSize { get; set; } = 24;
+    public string ReviewTargetStripId { get; set; } = "";
+    public int ReviewTargetPosition { get; set; } = -1;
+    public bool ReviewCandidatesOnly { get; set; }
+    public bool ReviewFolderInitialized { get; set; }
     public string ActiveView { get; set; } = "Grid";
     public int SelectedSlot { get; set; } = -1;
     public string LastPresetId { get; set; } = "";
@@ -111,6 +115,8 @@ public sealed class StoryGrid
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string RoundId { get; set; } = "";
+    public string TargetStripId { get; set; } = "";
+    public int TargetPosition { get; set; } = -1;
     public string OriginalName { get; set; } = "";
     public string ImageFile { get; set; } = "";
     public StoryGridPreset Configuration { get; set; } = new();
@@ -130,6 +136,9 @@ public sealed class StoryFrame
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string RoundId { get; set; } = "";
     public string GridId { get; set; } = "";
+    public string TargetStripId { get; set; } = "";
+    public int TargetPosition { get; set; } = -1;
+    public List<string> CandidateTargets { get; set; } = [];
     public string ImageFile { get; set; } = "";
     public string ThumbnailFile { get; set; } = "";
     public string FullResolutionFile { get; set; } = "";
@@ -154,6 +163,8 @@ public sealed class StoryStrip
     public string QuotaPresetId { get; set; } = "";
     public int StartGridCount { get; set; }
     public int CurrentFrameAttempts { get; set; }
+    public Dictionary<int, int> FrameGridAttempts { get; set; } = [];
+    public bool BlockPlacingUntilQuota { get; set; }
     public string StartImageFile { get; set; } = "";
 
     public string CaptionAt(int index) => index < SlotCaptions.Count ? SlotCaptions[index] : "";
@@ -284,7 +295,8 @@ public sealed class StoryStripStore
     }
 
     public async Task ImportCutAsync(StoryStripProject project, StoryRound round,
-        GridCuttingResult output, StoryGridPreset configuration, string generatedWith)
+        GridCuttingResult output, StoryGridPreset configuration, string generatedWith,
+        string targetStripId, int targetPosition)
     {
         string mediaDir = Path.Combine(Folder(project.Id), "media");
         Directory.CreateDirectory(mediaDir);
@@ -293,6 +305,7 @@ public sealed class StoryStripStore
         var grid = new StoryGrid
         {
             RoundId = round.Id, OriginalName = output.Source.Name,
+            TargetStripId = targetStripId, TargetPosition = targetPosition,
             Configuration = ClonePreset(configuration),
             Width = bitmap.Width, Height = bitmap.Height,
             AspectRatio = (double)bitmap.Width / bitmap.Height,
@@ -310,6 +323,7 @@ public sealed class StoryStripStore
             var frame = new StoryFrame
             {
                 RoundId = round.Id, GridId = grid.Id,
+                TargetStripId = targetStripId, TargetPosition = targetPosition,
                 ImportedUtc = grid.ImportedUtc,
                 Row = panel.Row, Column = panel.Column,
                 StripIndex = configuration.RowsAreStrips ? panel.Row : -1,
