@@ -55,6 +55,12 @@ public enum ThemeKey
     BrandFacebook,
     BrandTikTok,
     BrandYouTube,
+    RecentActionBackground,
+    RecentActionText,
+    FavoriteActionBackground,
+    FavoriteActionText,
+    CategoryNavigationBackground,
+    CategoryNavigationText,
 }
 
 public sealed record ThemeColorDefinition(ThemeKey Key, string Group, string Hex, bool Fixed = false, string Description = "")

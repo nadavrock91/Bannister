@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Bannister.Models;
 using Bannister.Services;
 
@@ -6,11 +7,34 @@ namespace Bannister.Views;
 // Reusable Quick Access entry point. Its caller supplies only the hosting page and user.
 internal static class QuickAccessMenuButton
 {
-    private static Button Button(string text, ThemeKey color = ThemeKey.SecondaryButtonBackground) =>
+    private const int RecentLimit = 10;
+    private static string RecentKey(string username) => $"quick_access_recent_{username}";
+
+    private static List<int> RecentIds(string username)
+    {
+        try
+        {
+            return (JsonSerializer.Deserialize<List<int>>(Preferences.Default.Get(RecentKey(username), "[]")) ?? [])
+                .Where(id => id > 0).Distinct().Take(RecentLimit).ToList();
+        }
+        catch (JsonException) { return []; }
+    }
+
+    private static void RecordUsage(QuickAccessAction action)
+    {
+        var recent = RecentIds(action.Username);
+        recent.Remove(action.Id);
+        recent.Insert(0, action.Id);
+        Preferences.Default.Set(RecentKey(action.Username),
+            JsonSerializer.Serialize(recent.Take(RecentLimit).ToList()));
+    }
+
+    private static Button Button(string text, ThemeKey color = ThemeKey.SecondaryButtonBackground,
+        ThemeKey? textColor = null) =>
         (new Button { Text = text, MinimumHeightRequest = 40 })
         .ThemeColor(VisualElement.BackgroundColorProperty, color)
         .ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty,
-            color == ThemeKey.NeutralButtonBackground ? ThemeKey.NeutralButtonText : ThemeKey.ButtonPrimaryText);
+            textColor ?? (color == ThemeKey.NeutralButtonBackground ? ThemeKey.NeutralButtonText : ThemeKey.ButtonPrimaryText));
 
     private static Label Label(string text) =>
         (new Label { Text = text, LineBreakMode = LineBreakMode.WordWrap })
@@ -36,6 +60,10 @@ internal static class QuickAccessMenuButton
     private static async Task ShowAsync(ModeThemedPage page, QuickAccessActionService service, string username)
     {
         var actions = await service.GetAllAsync(username);
+        var recentIds = RecentIds(username);
+        var validRecentIds = recentIds.Where(id => actions.Any(action => action.Id == id)).ToList();
+        if (validRecentIds.Count != recentIds.Count)
+            Preferences.Default.Set(RecentKey(username), JsonSerializer.Serialize(validRecentIds));
         var categories = await service.GetCategoriesAsync(username);
         var links = await service.GetCategoryLinksAsync(username);
         var list = new VerticalStackLayout { Spacing = 6 };
@@ -171,7 +199,9 @@ internal static class QuickAccessMenuButton
             categories = await service.GetCategoriesAsync(username);
             links = await service.GetCategoryLinksAsync(username);
         }
-        Grid ActionRow(QuickAccessAction action, Action refresh)
+        Grid ActionRow(QuickAccessAction action, Action refresh,
+            ThemeKey background = ThemeKey.SecondaryButtonBackground,
+            ThemeKey textColor = ThemeKey.ButtonPrimaryText)
         {
             var row = new Grid { RowDefinitions = { new RowDefinition(GridLength.Auto) },
                 ColumnDefinitions =
@@ -187,15 +217,20 @@ internal static class QuickAccessMenuButton
             var run = (new Frame { Padding = new Thickness(10, 8),
                 MinimumHeightRequest = 40, CornerRadius = 8, HasShadow = false,
                 HorizontalOptions = LayoutOptions.Fill, Content = title })
-                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
-                .ThemeColor(Frame.BorderColorProperty, ThemeKey.SecondaryButtonBackground);
+                .ThemeColor(VisualElement.BackgroundColorProperty, background)
+                .ThemeColor(Frame.BorderColorProperty, background);
             title.ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty,
-                ThemeKey.ButtonPrimaryText);
+                textColor);
             var runTap = new TapGestureRecognizer();
             runTap.Tapped += async (_, _) =>
             {
                 if (popup != null) await popup.CloseAsync();
-                done.TrySetResult(() => ExecuteAsync(page, service, action));
+                done.TrySetResult(async () =>
+                {
+                    try { RecordUsage(action); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Quick Access recent history: {ex}"); }
+                    await ExecuteAsync(page, service, action);
+                });
             };
             run.GestureRecognizers.Add(runTap);
             row.Children.Add(run);
@@ -266,39 +301,71 @@ internal static class QuickAccessMenuButton
         void ShowCategories()
         {
             list.Children.Clear();
-            AddAction(list, "➕ Add new quick access action", () => AddAsync(page, service, username));
-            AddAction(list, "⚙️ Manage actions and categories",
-                () => QuickAccessActionManager.ShowAsync(page, service, username));
+            var back = Button("← Back", ThemeKey.NeutralButtonBackground);
+            back.Clicked += (_, _) => ShowTopLevel();
+            list.Children.Add(back);
             foreach (var category in categories)
             {
                 int id = category.Id;
                 int count = actions.Count(action =>
                     (action.ActionType is "copy_to_clipboard" or "prompt_wrap") &&
                     links.GetValueOrDefault(action.Id)?.Contains(id) == true);
-                var button = Button($"{category.Name} · {count} prompts");
+                var button = Button($"{category.Name} · {count} prompts",
+                    ThemeKey.CategoryNavigationBackground, ThemeKey.CategoryNavigationText);
                 button.Clicked += (_, _) => ShowActions(id, category.Name);
                 list.Children.Add(button);
             }
             int uncategorized = actions.Count(action => !links.ContainsKey(action.Id));
             if (uncategorized > 0)
             {
-                var button = Button($"Uncategorized · {uncategorized}");
+                var button = Button($"Uncategorized · {uncategorized}",
+                    ThemeKey.CategoryNavigationBackground, ThemeKey.CategoryNavigationText);
                 button.Clicked += (_, _) => ShowActions(0, "Uncategorized");
                 list.Children.Add(button);
             }
-            var all = Button($"All · {actions.Count}");
+            var all = Button($"All · {actions.Count}",
+                ThemeKey.CategoryNavigationBackground, ThemeKey.CategoryNavigationText);
             all.Clicked += (_, _) => ShowActions(null, "All actions");
             list.Children.Add(all);
-            var favorites = actions.Where(action => action.IsFavorite &&
-                (action.ActionType is "copy_to_clipboard" or "prompt_wrap")).ToList();
-            if (favorites.Count > 0)
-            {
-                list.Children.Add(Label("Favorites"));
-                foreach (var action in favorites)
-                    list.Children.Add(ActionRow(action, ShowCategories));
-            }
         }
-        ShowCategories();
+        void ShowFavorites()
+        {
+            list.Children.Clear();
+            var back = Button("← Back", ThemeKey.NeutralButtonBackground);
+            back.Clicked += (_, _) => ShowTopLevel();
+            list.Children.Add(back);
+            var favorites = actions.Where(action => action.IsFavorite).ToList();
+            if (favorites.Count == 0) list.Children.Add(Label("No favorite actions yet."));
+            foreach (var action in favorites)
+                list.Children.Add(ActionRow(action, ShowFavorites,
+                    ThemeKey.FavoriteActionBackground, ThemeKey.FavoriteActionText));
+        }
+        void ShowTopLevel()
+        {
+            list.Children.Clear();
+            AddAction(list, "➕ Add new quick access action", () => AddAsync(page, service, username));
+            AddAction(list, "⚙️ Manage actions and categories",
+                () => QuickAccessActionManager.ShowAsync(page, service, username));
+            if (validRecentIds.Count > 0)
+            {
+                list.Children.Add(Label("Recent"));
+                foreach (int id in validRecentIds)
+                {
+                    var action = actions.First(item => item.Id == id);
+                    list.Children.Add(ActionRow(action, ShowTopLevel,
+                        ThemeKey.RecentActionBackground, ThemeKey.RecentActionText));
+                }
+            }
+            var favoriteButton = Button($"Favorites · {actions.Count(action => action.IsFavorite)}",
+                ThemeKey.CategoryNavigationBackground, ThemeKey.CategoryNavigationText);
+            favoriteButton.Clicked += (_, _) => ShowFavorites();
+            list.Children.Add(favoriteButton);
+            var categoriesButton = Button($"Categories · {categories.Count}",
+                ThemeKey.CategoryNavigationBackground, ThemeKey.CategoryNavigationText);
+            categoriesButton.Clicked += (_, _) => ShowCategories();
+            list.Children.Add(categoriesButton);
+        }
+        ShowTopLevel();
         var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
         cancel.Clicked += async (_, _) =>
         {

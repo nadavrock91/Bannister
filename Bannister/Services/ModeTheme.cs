@@ -107,6 +107,12 @@ public static class ModeTheme
         new(ThemeKey.NeutralButtonText, "Buttons", "#37474F", false, "Text on light neutral buttons."),
         new(ThemeKey.DisabledButtonBackground, "Buttons", "#9E9E9E", false, "Unavailable buttons and controls."),
         new(ThemeKey.NeutralDarkButton, "Buttons", "#455A64", false, "Dark neutral actions, editor panels, and strong borders."),
+        new(ThemeKey.RecentActionBackground, "Action lists", "#5B63EE", false, "Recent action row background."),
+        new(ThemeKey.RecentActionText, "Action lists", "#FFFFFF", false, "Recent action row text."),
+        new(ThemeKey.FavoriteActionBackground, "Action lists", "#4A148C", false, "Favorite action row background."),
+        new(ThemeKey.FavoriteActionText, "Action lists", "#FFFFFF", false, "Favorite action row text."),
+        new(ThemeKey.CategoryNavigationBackground, "Action lists", "#00838F", false, "Category navigation button background."),
+        new(ThemeKey.CategoryNavigationText, "Action lists", "#FFFFFF", false, "Category navigation button text."),
         new(ThemeKey.SuccessText, "Status", "#2E7D32", false, "Success messages, green emphasis, and dark success surfaces."),
         new(ThemeKey.SuccessBackground, "Status", "#E8F5E9", false, "Pale success badges and panels."),
         new(ThemeKey.SuccessButtonBackground, "Status", "#4CAF50", false, "Success actions and green indicators."),
@@ -191,8 +197,21 @@ public static class ModeTheme
         var prefix = StoragePrefix(mode);
         await settings.MigrateThemeOverridesAsync(username);
         var stored = ThemePaletteMigration.Plan(await settings.GetByPrefixAsync(username, prefix)).Values;
-        Color Read(string token) => stored.TryGetValue(prefix + token, out var value) && TryNormalizeHex(value, out var hex)
-            ? ParseStoredHex(hex) : defaults.Tokens[token];
+        Color Read(string token)
+        {
+            if (stored.TryGetValue(prefix + token, out var value) && TryNormalizeHex(value, out var hex))
+                return ParseStoredHex(hex);
+            string? source = token switch
+            {
+                nameof(ThemeKey.RecentActionBackground) => nameof(ThemeKey.SecondaryButtonBackground),
+                nameof(ThemeKey.FavoriteActionBackground) => nameof(ThemeKey.HighlightVioletText),
+                nameof(ThemeKey.CategoryNavigationBackground) => nameof(ThemeKey.HighlightTealText),
+                nameof(ThemeKey.RecentActionText) or nameof(ThemeKey.FavoriteActionText) or
+                    nameof(ThemeKey.CategoryNavigationText) => nameof(ThemeKey.ButtonPrimaryText),
+                _ => null
+            };
+            return source == null ? defaults.Tokens[token] : Read(source);
+        }
         var colors = new ModeThemeColors(Read("PageBackground"), Read("PageText1"), Read("PageText2"), Read("PageText3"), Read("Accent"),
             Read("CardBackground"), Read("CardText1"), Read("CardText2"), Read("InputBackground"), Read("InputText"),
             Read("ButtonPrimaryBackground"), Read("ButtonPrimaryText"))
