@@ -10,6 +10,8 @@ public sealed class OpeningClipFilteredBatch
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
     public List<PromptListItem> Items { get; set; } = [];
+    public string? ImageFileName { get; set; }
+    public string? OriginalImageFileName { get; set; }
 }
 
 // Device-local files work on primary and read-only secondary devices alike.
@@ -26,11 +28,74 @@ public sealed class OpeningClipFilteredBatchStore
         return Path.Combine(FileSystem.AppDataDirectory, "OpeningClipFilteredBatches", key + ".json");
     }
 
-    private static async Task<List<OpeningClipFilteredBatch>> ReadAsync(string path) =>
-        File.Exists(path)
-            ? JsonSerializer.Deserialize<List<OpeningClipFilteredBatch>>(
-                await File.ReadAllTextAsync(path), Json) ?? []
-            : [];
+    private static string ImageFolderFor(string username) =>
+        Path.Combine(Path.GetDirectoryName(PathFor(username))!,
+            Path.GetFileNameWithoutExtension(PathFor(username)) + "_images");
+
+    public string? GetImagePath(string username, OpeningClipFilteredBatch batch)
+    {
+        if (string.IsNullOrWhiteSpace(batch.ImageFileName) ||
+            Path.GetFileName(batch.ImageFileName) != batch.ImageFileName) return null;
+        string path = Path.Combine(ImageFolderFor(username), batch.ImageFileName);
+        return File.Exists(path) ? path : null;
+    }
+
+    public async Task SetImageAsync(string username, string id, AgentBatchInputFile input)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            string path = PathFor(username);
+            var batches = await ReadAsync(path);
+            var batch = batches.FirstOrDefault(item => item.Id == id) ??
+                throw new InvalidOperationException("The filtered batch was not found.");
+            string folder = ImageFolderFor(username);
+            Directory.CreateDirectory(folder);
+            string extension = Path.GetExtension(input.FileName);
+            if (extension.Length == 0 || extension.Length > 10) extension = ".img";
+            string fileName = $"{batch.Id}_{Guid.NewGuid():N}{extension}";
+            string destination = Path.Combine(folder, fileName);
+            await using (var source = await input.OpenReadAsync())
+            await using (var output = File.Create(destination))
+                await source.CopyToAsync(output);
+            string? previous = GetImagePath(username, batch);
+            batch.ImageFileName = fileName;
+            batch.OriginalImageFileName = input.FileName;
+            try { await WriteAsync(path, batches); }
+            catch { File.Delete(destination); throw; }
+            if (previous != null) File.Delete(previous);
+        }
+        finally { Gate.Release(); }
+    }
+
+    public async Task RemoveImageAsync(string username, string id)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            string path = PathFor(username);
+            var batches = await ReadAsync(path);
+            var batch = batches.FirstOrDefault(item => item.Id == id);
+            if (batch == null) return;
+            string? previous = GetImagePath(username, batch);
+            batch.ImageFileName = null;
+            batch.OriginalImageFileName = null;
+            await WriteAsync(path, batches);
+            if (previous != null) File.Delete(previous);
+        }
+        finally { Gate.Release(); }
+    }
+
+    private static async Task<List<OpeningClipFilteredBatch>> ReadAsync(string path)
+    {
+        if (!File.Exists(path)) return [];
+        var batches = JsonSerializer.Deserialize<List<OpeningClipFilteredBatch>>(
+            await File.ReadAllTextAsync(path), Json) ?? [];
+        foreach (var batch in batches)
+            batch.Items = batch.Items.Select(PromptListTextParser.WithoutDoNotMetadata)
+                .Where(item => item.Prompt.Length > 0).ToList();
+        return batches;
+    }
 
     private static async Task WriteAsync(string path, List<OpeningClipFilteredBatch> batches)
     {
@@ -67,8 +132,11 @@ public sealed class OpeningClipFilteredBatchStore
         {
             string path = PathFor(username);
             var batches = await ReadAsync(path);
+            var removed = batches.Where(batch => batch.Id == id)
+                .Select(batch => GetImagePath(username, batch)).Where(value => value != null).ToList();
             batches.RemoveAll(batch => batch.Id == id);
             await WriteAsync(path, batches);
+            foreach (string? image in removed) File.Delete(image!);
         }
         finally { Gate.Release(); }
     }
@@ -76,7 +144,14 @@ public sealed class OpeningClipFilteredBatchStore
     public async Task ClearAsync(string username)
     {
         await Gate.WaitAsync();
-        try { await WriteAsync(PathFor(username), []); }
+        try
+        {
+            var batches = await ReadAsync(PathFor(username));
+            var images = batches.Select(batch => GetImagePath(username, batch))
+                .Where(value => value != null).ToList();
+            await WriteAsync(PathFor(username), []);
+            foreach (string? image in images) File.Delete(image!);
+        }
         finally { Gate.Release(); }
     }
 }

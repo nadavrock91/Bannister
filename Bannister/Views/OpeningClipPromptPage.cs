@@ -1,6 +1,7 @@
 using Bannister.Models;
 using Bannister.Services;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 
 namespace Bannister.Views;
 
@@ -16,13 +17,15 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
     private Picker? _templatePicker;
     private List<PromptTemplateDefinition> _availableTemplates = [];
     private readonly OpeningClipFilteredBatchStore _filteredBatches = new();
-    private readonly List<PromptListItem> _generatedCandidates = [];
+    private readonly List<PromptListItem> _combinedFilteredItems = [];
     private int _requestedPromptCount = 30;
     private string _selectedTemplateExtraDoNots = "";
+    private List<string> _lastDoNotReferences = [];
     private VerticalStackLayout _filteredBatchList = null!;
+    private Button _copyCombinedButton = null!;
+    private Button _sendCombinedButton = null!;
     private Label _filterStatus = null!;
     private Editor _generatedListEditor = null!;
-    private Editor _filteredListEditor = null!;
     private ClipPromptTemplateService? _templateService;
     private OpeningClipImageSessionService? _imageSessionService;
     private OpeningClipPromptGenerationService? _generationService;
@@ -31,6 +34,7 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
 
     private const string Area = "OpeningClipPrompts";
     private const string FoundationStorageKey_Prefix = "opening_clip_foundation_";
+    private const string DoNotTagReferenceKeyPrefix = "opening_clip_tag_references_";
     private const string DefaultFoundation = "foe + movement";
 
     // Stage 1 — core foundation
@@ -252,8 +256,6 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         _templatePicker = result.Picker;
         _availableTemplates = result.Templates;
         _templatePickerHost.Children.Clear();
-        _templatePickerHost.Children.Add((new Label { Text = "Prompt template" })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
         _templatePickerHost.Children.Add(_templatePicker);
     }
 
@@ -401,7 +403,7 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         var v = new VerticalStackLayout { Spacing = 8 };
         v.Children.Add((new Label
         {
-            Text = "Paste a generated list, copy the exclusion filter prompt, then paste and save the filtered result. Repeat for more batches.",
+            Text = "Paste a generated list, review Do Not tags, and save the items you keep. Repeat for more batches.",
             FontSize = 12,
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
@@ -412,7 +414,7 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         v.Children.Add(_generatedListEditor);
         _pasteResponseButton = (new Button
         {
-            Text = "Parse generated list",
+            Text = "Review and save batch",
             CornerRadius = 8,
             FontSize = 14,
             HeightRequest = 44
@@ -420,21 +422,6 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         _pasteResponseButton.Clicked += async (_, _) =>
             await PasteLLMResponseAsync();
         v.Children.Add(_pasteResponseButton);
-        var copyFilter = (new Button { Text = "Copy filter prompt", MinimumHeightRequest = 42 })
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
-            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        copyFilter.Clicked += async (_, _) => await CopyFilterPromptAsync();
-        v.Children.Add(copyFilter);
-        _filteredListEditor = (new Editor { Placeholder = "Paste filtered list",
-            MinimumHeightRequest = 140, AutoSize = EditorAutoSizeOption.TextChanges })
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
-        v.Children.Add(_filteredListEditor);
-        var saveBatch = (new Button { Text = "Save filtered batch", MinimumHeightRequest = 42 })
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
-            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        saveBatch.Clicked += async (_, _) => await SaveFilteredBatchAsync();
-        v.Children.Add(saveBatch);
         _filterStatus = (new Label { LineBreakMode = LineBreakMode.WordWrap })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
         v.Children.Add(_filterStatus);
@@ -445,6 +432,20 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         combine.Clicked += async (_, _) => await CombineFilteredBatchesAsync();
         v.Children.Add(combine);
+        _copyCombinedButton = (new Button { Text = "Copy combined list", MinimumHeightRequest = 42,
+            IsVisible = false })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _copyCombinedButton.Clicked += async (_, _) =>
+            await CopyFilteredItemsAsync(_combinedFilteredItems, "Combined list copied.");
+        v.Children.Add(_copyCombinedButton);
+        _sendCombinedButton = (new Button { Text = "Send combined list to agent batch",
+            MinimumHeightRequest = 42, IsVisible = false })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _sendCombinedButton.Clicked += async (_, _) =>
+            await SendFilteredItemsToAgentBatchAsync(_combinedFilteredItems, null);
+        v.Children.Add(_sendCombinedButton);
         return v;
     }
 
@@ -624,7 +625,19 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
         if (requested.Count > 0 && int.TryParse(requested[requested.Count - 1].Groups[1].Value,
             out int count)
             && count > 0) _requestedPromptCount = count;
-        prompt += "\n\n" + PromptListTextParser.StrictFormatInstruction(_requestedPromptCount);
+        _lastDoNotReferences = CurrentDoNotReferences();
+        Preferences.Default.Set(DoNotTagReferenceKeyPrefix + _auth.CurrentUsername,
+            JsonSerializer.Serialize(_lastDoNotReferences));
+        prompt += "\n\nOUTPUT FORMAT AND AFTER-GENERATION TAGS\n" +
+            PromptListTextParser.StrictFormatInstruction(_requestedPromptCount) +
+            "\nGenerate the ideas freely. Only after each item is written, inspect it against " +
+            "the numbered references below. These references are tags to report, not constraints " +
+            "on what ideas to generate. Inside every marked item, after its Prompt and before " +
+            "[[END PROMPT]], add exactly one metadata line: DoNots: [3, 7] with the numbers " +
+            "of every matching reference, or DoNots: [] if none match. Do not put this metadata " +
+            "inside the video prompt text.\n\nNumbered tag references (report only):\n" +
+            (_lastDoNotReferences.Count == 0 ? "(none)" :
+                string.Join("\n", _lastDoNotReferences.Select((item, index) => $"{index + 1}. {item}")));
         if (!await workbench.CopyBuiltAsync(prompt, "Opening clip prompt copied.")) return;
 
         _outputStatusLabel.Text =
@@ -908,12 +921,16 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             (result.Items.Count == _requestedPromptCount ? "." :
                 $"; expected {_requestedPromptCount}. Check the preview.");
         if (!await PromptListPreview.ShowAsync(this, result.Items, _requestedPromptCount,
-            "Use generated list")) return;
-        _generatedCandidates.Clear();
-        _generatedCandidates.AddRange(result.Items);
+            "Review Do Not tags")) return;
+        var filtered = await ReviewTaggedItemsAsync(result);
+        if (filtered == null) return;
+        await _filteredBatches.AddAsync(_auth.CurrentUsername, filtered);
+        _generatedListEditor.Text = "";
+        await RefreshFilteredBatchesAsync();
+        _filterStatus.Text = $"Saved {filtered.Count} of {result.Items.Count} parsed items as a filtered batch.";
     }
 
-    private async Task OpenAgentBatchesAsync()
+    private async Task OpenAgentBatchesAsync(AgentBatch? selectedBatch = null)
     {
         _generationService ??= Handler?.MauiContext?.Services
             .GetService<OpeningClipPromptGenerationService>();
@@ -969,7 +986,8 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             _auth.CurrentUsername,
             _batchStores.Current,
             _batchFiles,
-            registration));
+            registration,
+            selectedBatch));
     }
 
     private void RenderParsedPrompts()

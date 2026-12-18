@@ -241,6 +241,16 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
         return files?.Select(ToInput).ToList() ?? [];
     }
 
+    public async Task<AgentBatchInputFile?> PickSingleImageAsync()
+    {
+        var file = await FilePicker.Default.PickAsync(new PickOptions
+        {
+            PickerTitle = "Choose batch image",
+            FileTypes = FilePickerFileType.Images
+        });
+        return file == null ? null : ToInput(file);
+    }
+
     public async Task<IReadOnlyList<GridCuttingSource>> PickDeletableImagesAsync()
     {
         var activity = Platform.CurrentActivity as MainActivity

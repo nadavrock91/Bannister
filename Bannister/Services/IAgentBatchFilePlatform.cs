@@ -5,6 +5,7 @@ public interface IAgentBatchFilePlatform
     bool SupportsImageFolder { get; }
     bool CanOpenLastSavedFolder { get; }
     bool CanOpenSavedFileLocation { get; }
+    Task<AgentBatchInputFile?> PickSingleImageAsync();
     Task<IReadOnlyList<AgentBatchInputFile>> PickImagesAsync();
     Task<IReadOnlyList<GridCuttingSource>> PickDeletableImagesAsync();
     Task<IReadOnlyList<GridSourceDeleteResult>> DeletePickedImagesAsync(

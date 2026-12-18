@@ -1,47 +1,123 @@
 using Bannister.Models;
 using Bannister.Services;
+using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bannister.Views;
 
 public partial class OpeningClipPromptPage
 {
-    private async Task CopyFilterPromptAsync()
+    private List<string> CurrentDoNotReferences() =>
+        _doNotItems.Select(item => item.Text.ReplaceLineEndings(" ").Trim())
+            .Concat(_selectedTemplateExtraDoNots.ReplaceLineEndings("\n")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(item => item.Trim()))
+            .Where(item => item.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    private IReadOnlyList<string> ReviewDoNotReferences()
     {
-        if (_generatedCandidates.Count == 0)
+        if (_lastDoNotReferences.Count > 0) return _lastDoNotReferences;
+        try
         {
-            await PasteLLMResponseAsync();
-            if (_generatedCandidates.Count == 0) return;
+            var saved = System.Text.Json.JsonSerializer.Deserialize<List<string>>(
+                Preferences.Default.Get(DoNotTagReferenceKeyPrefix + _auth.CurrentUsername, "[]"));
+            if (saved is { Count: > 0 }) return _lastDoNotReferences = saved;
         }
-        var exclusions = _doNotItems.Select(item => item.Text.ReplaceLineEndings("\n").Trim())
-            .Concat(_selectedTemplateExtraDoNots.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Select(item => item.Trim()))
-            .Where(text => text.Length > 0).ToList();
-        string prompt = "Filter the list below. Remove every item that violates any exclusion, " +
-            "including partial violations. Keep each surviving item completely unchanged, " +
-            "in its original order and marked format, preserving the original marker numbers. " +
-            "Return only survivors; do not rewrite, " +
-            "renumber inside an item, add commentary, or add new ideas. " +
-            PromptListTextParser.StrictFormatInstruction() + "\n\n" +
-            "EXCLUSIONS\n" + (exclusions.Count == 0 ? "(none)" :
-                string.Join("\n", exclusions.Select(item => "- " + item))) +
-            "\nEND EXCLUSIONS\n\nLIST\n" +
-            PromptListTextParser.SerializeDelimited(_generatedCandidates) + "\nEND LIST";
-        await ClipboardFeedback.CopyAsync(this, prompt, "Filter prompt copied.");
+        catch (System.Text.Json.JsonException) { }
+        return CurrentDoNotReferences();
     }
 
-    private async Task SaveFilteredBatchAsync()
+    private async Task<List<PromptListItem>?> ReviewTaggedItemsAsync(PromptListParseResult parsed)
     {
-        var result = PromptListTextParser.ParseDetailed(
-            (_filteredListEditor.Text ?? "").ReplaceLineEndings("\n"),
-            new IndexedPromptFields("clipPrompts", "clipTitle", "clipHook"));
-        _filterStatus.Text = $"Parsed {result.Items.Count} filtered items.";
-        if (result.Items.Count == 0) return;
-        if (!await PromptListPreview.ShowAsync(this, result.Items, action: "Save batch")) return;
-        await _filteredBatches.AddAsync(_auth.CurrentUsername, result.Items);
-        _filteredListEditor.Text = "";
-        _generatedListEditor.Text = "";
-        _generatedCandidates.Clear();
-        await RefreshFilteredBatchesAsync();
+        var references = ReviewDoNotReferences();
+        var flagged = Enumerable.Range(0, parsed.Items.Count)
+            .Where(index => parsed.TagAt(index).Values.Count > 0).ToList();
+        var untagged = Enumerable.Range(0, parsed.Items.Count)
+            .Where(index => !parsed.TagAt(index).HasLine).ToList();
+        var keep = Enumerable.Range(0, parsed.Items.Count)
+            .Select(index => !flagged.Contains(index)).ToArray();
+        var body = new VerticalStackLayout { Spacing = 8 };
+        var summary = MediaDialogs.Label("", ThemeKey.CardText1, 14);
+        body.Children.Add(summary);
+        var decisions = new Dictionary<int, Label>();
+        static string NormalizeName(string value) => System.Text.RegularExpressions.Regex
+            .Replace(value.ReplaceLineEndings(" "), @"[^\p{L}\p{N}]+", " ").Trim();
+        string NameFor(string raw)
+        {
+            string value = raw.Trim().Trim('"', '\'', '*', '_', '[', ']', ' ');
+            var number = System.Text.RegularExpressions.Regex.Match(value, @"^#?\s*(\d+)\b");
+            if (number.Success && int.TryParse(number.Groups[1].Value, out int index))
+                return index >= 1 && index <= references.Count
+                    ? references[index - 1] : $"#{index} (unknown reference)";
+            var match = references.FirstOrDefault(item =>
+                string.Equals(NormalizeName(item), NormalizeName(value), StringComparison.OrdinalIgnoreCase));
+            return match ?? $"{value} (unmatched reference)";
+        }
+        void Update()
+        {
+            summary.Text = $"Parsed {parsed.Items.Count} items · {flagged.Count} flagged · " +
+                $"{untagged.Count} untagged · {keep.Count(value => value)} to save";
+            foreach (var pair in decisions)
+                pair.Value.Text = keep[pair.Key] ? "Keep" : "Remove";
+        }
+        void AddReviewRow(int index, string detail)
+        {
+            var item = parsed.Items[index];
+            var card = new VerticalStackLayout { Spacing = 4 };
+            card.Children.Add(MediaDialogs.Label($"{index + 1}. " +
+                (item.Title.Length > 0 ? item.Title : item.Prompt.Split('\n')[0]), ThemeKey.CardText1));
+            card.Children.Add(MediaDialogs.Label(detail, ThemeKey.CardText2, 12));
+            var decision = MediaDialogs.Label("", ThemeKey.CardText1, 12);
+            decisions[index] = decision;
+            var controls = new HorizontalStackLayout { Spacing = 6 };
+            var remove = MediaDialogs.Button("Remove", ThemeKey.ErrorButtonBackground);
+            var retain = MediaDialogs.Button("Keep", ThemeKey.SuccessButtonBackground);
+            remove.Clicked += (_, _) => { keep[index] = false; Update(); };
+            retain.Clicked += (_, _) => { keep[index] = true; Update(); };
+            controls.Children.Add(remove); controls.Children.Add(retain); controls.Children.Add(decision);
+            card.Children.Add(controls);
+            body.Children.Add(card);
+        }
+        if (flagged.Count > 0)
+        {
+            body.Children.Add(MediaDialogs.Label("Flagged items", ThemeKey.CardText1, 16));
+            foreach (int index in flagged)
+                AddReviewRow(index, "Matched Do Nots: " + string.Join("; ",
+                    parsed.TagAt(index).Values.Select(NameFor).Distinct(StringComparer.OrdinalIgnoreCase)));
+        }
+        if (untagged.Count > 0)
+        {
+            body.Children.Add(MediaDialogs.Label("Untagged items · check these manually", ThemeKey.WarningText, 16));
+            foreach (int index in untagged) AddReviewRow(index, "No DoNots line was found.");
+        }
+        if (flagged.Count == 0 && untagged.Count == 0)
+            body.Children.Add(MediaDialogs.Label("All items have an empty DoNots tag.", ThemeKey.CardText2));
+        Update();
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        var removeFlagged = MediaDialogs.Button("Remove all flagged", ThemeKey.ErrorButtonBackground);
+        var keepAll = MediaDialogs.Button("Keep all", ThemeKey.SuccessButtonBackground);
+        var save = MediaDialogs.Button("Save filtered batch", ThemeKey.SuccessButtonBackground);
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        foreach (var button in new[] { removeFlagged, keepAll, save, cancel }) footer.Children.Add(button);
+        removeFlagged.Clicked += (_, _) => { foreach (int index in flagged) keep[index] = false; Update(); };
+        keepAll.Clicked += (_, _) => { Array.Fill(keep, true); Update(); };
+        var done = new TaskCompletionSource<List<PromptListItem>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        save.Clicked += async (_, _) =>
+        {
+            var accepted = parsed.Items.Where((_, index) => keep[index]).ToList();
+            if (accepted.Count == 0) { summary.Text = "No items kept. Keep at least one item to save."; return; }
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(accepted);
+        };
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        popup = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Review Do Not tags", ThemeKey.CardText1, 18), 760, 720);
+        return await done.Task;
     }
 
     private async Task RefreshFilteredBatchesAsync()
@@ -55,8 +131,30 @@ public partial class OpeningClipPromptPage
             var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
             var view = FilterButton($"View {batch.Items.Count} · {batch.CreatedUtc.ToLocalTime():g}");
             view.Clicked += async (_, _) =>
-                await PromptListPreview.ShowAsync(this, batch.Items, action: "Close");
+                await PromptListPreview.ShowAsync(this, batch.Items, action: "Close",
+                    copyText: items => PromptListTextParser.SerializeDelimited(items),
+                    copyFeedback: "Batch copied.");
             buttons.Children.Add(view);
+            var copy = FilterButton("Copy", ThemeKey.InfoButtonBackground);
+            copy.Clicked += async (_, _) =>
+                await CopyFilteredItemsAsync(batch.Items, "Batch copied.");
+            buttons.Children.Add(copy);
+            string? imagePath = _filteredBatches.GetImagePath(_auth.CurrentUsername, batch);
+            if (imagePath != null)
+            {
+                buttons.Children.Add(new Image
+                {
+                    Source = ImageSource.FromFile(imagePath), WidthRequest = 44,
+                    HeightRequest = 44, Aspect = Aspect.AspectFill
+                });
+            }
+            var image = FilterButton("Image", ThemeKey.InfoButtonBackground);
+            image.Clicked += async (_, _) => await ChangeFilteredBatchImageAsync(batch);
+            buttons.Children.Add(image);
+            var send = FilterButton("Send to agent batch");
+            send.Clicked += async (_, _) =>
+                await SendFilteredItemsToAgentBatchAsync(batch.Items, batch);
+            buttons.Children.Add(send);
             var delete = FilterButton("Delete batch", ThemeKey.ErrorButtonBackground);
             delete.Clicked += async (_, _) =>
             {
@@ -86,6 +184,12 @@ public partial class OpeningClipPromptPage
         .ThemeColor(VisualElement.BackgroundColorProperty, background)
         .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
 
+    private async Task CopyFilteredItemsAsync(IReadOnlyList<PromptListItem> items, string feedback)
+    {
+        if (items.Count == 0) return;
+        await ClipboardFeedback.CopyAsync(this, PromptListTextParser.SerializeDelimited(items), feedback);
+    }
+
     private async Task<List<PromptListItem>> GetCombinedFilteredItemsAsync()
     {
         var batches = await _filteredBatches.GetAsync(_auth.CurrentUsername);
@@ -98,9 +202,16 @@ public partial class OpeningClipPromptPage
         var combined = await GetCombinedFilteredItemsAsync();
         if (combined.Count == 0)
         {
+            _combinedFilteredItems.Clear();
+            _copyCombinedButton.IsVisible = false;
+            _sendCombinedButton.IsVisible = false;
             _filterStatus.Text = "No filtered batches to combine.";
             return;
         }
+        _combinedFilteredItems.Clear();
+        _combinedFilteredItems.AddRange(combined);
+        _copyCombinedButton.IsVisible = true;
+        _sendCombinedButton.IsVisible = true;
         await PrepareImageSessionForPasteAsync();
         _parsedPrompts.Clear();
         _parsedPrompts.AddRange(combined.Select(item => item.Prompt));
@@ -111,5 +222,152 @@ public partial class OpeningClipPromptPage
         _parsedHooks.AddRange(combined.Select(item => item.Hook));
         RenderParsedPrompts();
         _filterStatus.Text = $"Combined {combined.Count} unique items into Stage 5.";
+    }
+
+    private async Task ChangeFilteredBatchImageAsync(OpeningClipFilteredBatch batch)
+    {
+        _batchFiles ??= Handler?.MauiContext?.Services.GetService<IAgentBatchFilePlatform>();
+        if (_batchFiles == null) return;
+        bool hasImage = _filteredBatches.GetImagePath(_auth.CurrentUsername, batch) != null;
+        if (hasImage)
+        {
+            string? action = await MediaDialogs.ChooseAsync(this, "Batch image",
+                "Choose what to do with this batch image.", "Replace image", "Remove image");
+            if (action == null) return;
+            if (action == "Remove image")
+            {
+                await _filteredBatches.RemoveImageAsync(_auth.CurrentUsername, batch.Id);
+                await RefreshFilteredBatchesAsync();
+                return;
+            }
+        }
+        var picked = await _batchFiles.PickSingleImageAsync();
+        if (picked == null) return;
+        try
+        {
+            await _filteredBatches.SetImageAsync(_auth.CurrentUsername, batch.Id, picked);
+            await RefreshFilteredBatchesAsync();
+        }
+        catch (Exception ex)
+        {
+            await MediaDialogs.NoticeAsync(this, "Image unavailable", ex.Message);
+        }
+    }
+
+    private async Task SendFilteredItemsToAgentBatchAsync(
+        IReadOnlyList<PromptListItem> items, OpeningClipFilteredBatch? savedBatch)
+    {
+        if (items.Count == 0) return;
+        _batchStores ??= Handler?.MauiContext?.Services.GetService<AgentBatchStoreSelector>();
+        _batchFiles ??= Handler?.MauiContext?.Services.GetService<IAgentBatchFilePlatform>();
+        if (_batchStores == null || _batchFiles == null)
+        {
+            await MediaDialogs.NoticeAsync(this, "Agent batch unavailable",
+                "Agent batch services are unavailable on this device.");
+            return;
+        }
+        if (savedBatch != null && _filteredBatches.GetImagePath(_auth.CurrentUsername, savedBatch) == null)
+        {
+            await MediaDialogs.NoticeAsync(this, "Choose an image",
+                "Choose an image for this filtered batch before sending it.");
+            await ChangeFilteredBatchImageAsync(savedBatch);
+            savedBatch = (await _filteredBatches.GetAsync(_auth.CurrentUsername))
+                .FirstOrDefault(batch => batch.Id == savedBatch.Id);
+            if (savedBatch == null || _filteredBatches.GetImagePath(_auth.CurrentUsername, savedBatch) == null)
+                return;
+        }
+        AgentBatchInputFile? input;
+        if (savedBatch == null)
+            input = await _batchFiles.PickSingleImageAsync();
+        else
+        {
+            string path = _filteredBatches.GetImagePath(_auth.CurrentUsername, savedBatch)!;
+            input = new AgentBatchInputFile(savedBatch.OriginalImageFileName ?? Path.GetFileName(path),
+                () => Task.FromResult<Stream>(File.OpenRead(path)));
+        }
+        if (input == null) return;
+        try
+        {
+            var store = _batchStores.Current;
+            var batches = await store.GetBatchesAsync(_auth.CurrentUsername, Area);
+            string[] choices = batches.Select((batch, index) =>
+                $"{index + 1}. {batch.Name}" +
+                (store.CanEdit(batch) ? "" : " (copy to this device)")).ToArray();
+            string? choice = await MediaDialogs.ChooseAsync(this, "Send to agent batch",
+                "Choose a destination for this image and its prompts.",
+                ["New agent batch", .. choices]);
+            if (choice == null) return;
+            AgentBatch target;
+            if (choice == "New agent batch")
+            {
+                string? name = await MediaDialogs.TextAsync(this, "New agent batch",
+                    $"Opening clip batch {DateTime.Now:yyyy-MM-dd HH-mm}");
+                if (name == null) return;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    await MediaDialogs.NoticeAsync(this, "Name needed", "Enter a batch name.");
+                    return;
+                }
+                target = await store.CreateBatchAsync(_auth.CurrentUsername, Area, name,
+                    "10-second 9:16 480p clips", 10);
+            }
+            else
+            {
+                int index = Array.IndexOf(choices, choice);
+                if (index < 0) return;
+                target = batches[index];
+                if (!store.CanEdit(target)) target = await store.CopyToDeviceAsync(target);
+            }
+            var existing = await store.GetImagesAsync(target);
+            await using var source = await input.OpenReadAsync();
+            byte[] sourceHash = await SHA256.HashDataAsync(source);
+            AgentBatchImage? duplicate = null;
+            foreach (var candidate in existing.Where(store.ImageFileExists))
+            {
+                await using var candidateStream = File.OpenRead(store.GetImagePath(candidate));
+                if (sourceHash.SequenceEqual(await SHA256.HashDataAsync(candidateStream)))
+                {
+                    duplicate = candidate;
+                    break;
+                }
+            }
+            string promptsText = PromptListTextParser.Serialize(
+                items.Select(PromptListTextParser.WithoutDoNotMetadata));
+            if (duplicate != null)
+            {
+                string? duplicateAction = await MediaDialogs.ChooseAsync(this, "Image already in batch",
+                    "This image is already in the agent batch. Replace its prompts or add it again?",
+                    "Replace prompts", "Add again");
+                if (duplicateAction == null) return;
+                if (duplicateAction == "Replace prompts")
+                {
+                    duplicate.PromptsText = promptsText;
+                    await store.UpdateImageAsync(target, duplicate);
+                    await ConfirmAgentBatchSendAsync(target, items.Count);
+                    return;
+                }
+            }
+            await store.AddFilesAsync(target, [input]);
+            var after = await store.GetImagesAsync(target);
+            var added = after.FirstOrDefault(image => existing.All(old => old.Id != image.Id)) ??
+                after.FirstOrDefault(image => existing.Any(old => old.Id == image.Id &&
+                    !store.ImageFileExists(old) && store.ImageFileExists(image) &&
+                    string.Equals(old.OriginalFileName, input.FileName, StringComparison.OrdinalIgnoreCase)));
+            if (added == null) throw new InvalidOperationException("The added image could not be found.");
+            added.PromptsText = promptsText;
+            await store.UpdateImageAsync(target, added);
+            await ConfirmAgentBatchSendAsync(target, items.Count);
+        }
+        catch (Exception ex)
+        {
+            await MediaDialogs.NoticeAsync(this, "Could not send to agent batch", ex.Message);
+        }
+    }
+
+    private async Task ConfirmAgentBatchSendAsync(AgentBatch target, int count)
+    {
+        string? choice = await MediaDialogs.ChooseAsync(this, "Sent to agent batch",
+            $"Added {count} prompts to {target.Name}.", "Open agent batch", "Done");
+        if (choice == "Open agent batch") await OpenAgentBatchesAsync(target);
     }
 }

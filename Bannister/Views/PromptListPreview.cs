@@ -6,8 +6,12 @@ namespace Bannister.Views;
 public static class PromptListPreview
 {
     public static async Task<bool> ShowAsync(ModeThemedPage page, IReadOnlyList<PromptListItem> items,
-        int? expectedCount = null, string action = "Accept list")
+        int? expectedCount = null, string action = "Accept list",
+        Func<IReadOnlyList<PromptListItem>, string>? copyText = null,
+        string copyFeedback = "List copied.")
     {
+        items = items.Select(PromptListTextParser.WithoutDoNotMetadata)
+            .Where(item => item.Prompt.Length > 0).ToList();
         var content = new VerticalStackLayout { Spacing = 8 };
         string count = $"Parsed {items.Count} items";
         if (expectedCount.HasValue && expectedCount.Value != items.Count)
@@ -30,6 +34,15 @@ public static class PromptListPreview
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
         footer.Children.Add(accept);
+        if (copyText != null)
+        {
+            var copy = (new Button { Text = "Copy", MinimumHeightRequest = 42 })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            copy.Clicked += async (_, _) =>
+                await ClipboardFeedback.CopyAsync(page, copyText(items), copyFeedback);
+            footer.Children.Add(copy);
+        }
         footer.Children.Add(cancel);
         var done = new TaskCompletionSource<bool>();
         ViewportPopupHandle? popup = null;

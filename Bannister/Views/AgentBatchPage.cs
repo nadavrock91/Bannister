@@ -52,12 +52,14 @@ public class AgentBatchPage : ModeThemedPage
         string username,
         IAgentBatchStore store,
         IAgentBatchFilePlatform files,
-        AgentBatchRegistration registration)
+        AgentBatchRegistration registration,
+        AgentBatch? initialBatch = null)
     {
         _username = username;
         _store = store;
         _files = files;
         _registration = registration;
+        _batch = initialBatch;
         Title = registration.Title;
         _scroll.Content = _content;
         Content = _scroll;

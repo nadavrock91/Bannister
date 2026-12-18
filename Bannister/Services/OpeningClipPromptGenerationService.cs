@@ -87,6 +87,8 @@ public class OpeningClipPromptGenerationService
         return prompts.Select((prompt, index) => new PromptListItem(
             prompt,
             index < titles.Count ? titles[index] : "",
-            index < hooks.Count ? hooks[index] : "")).ToList();
+            index < hooks.Count ? hooks[index] : ""))
+            .Select(PromptListTextParser.WithoutDoNotMetadata)
+            .Where(item => item.Prompt.Length > 0).ToList();
     }
 }
