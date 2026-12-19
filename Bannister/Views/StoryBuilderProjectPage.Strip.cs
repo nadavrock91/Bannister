@@ -6,8 +6,7 @@ public sealed partial class StoryBuilderProjectPage
 {
     private static int NextEmptyPosition(StoryStrip strip)
     {
-        for (int index = 1; index < strip.Slots.Count; index++)
-            if (strip.Slots[index] == null) return index;
+        // Existing blank slots are replacements; quota tracks the next new slot.
         return Math.Max(1, strip.Slots.Count);
     }
 
@@ -53,7 +52,10 @@ public sealed partial class StoryBuilderProjectPage
         bool marked = IsCandidate(frame, position);
         if (marked) await _store.RemoveCandidateAsync(_project, frame, ActiveStrip.Id, position);
         else await _store.AddCandidateAsync(_project, frame, ActiveStrip.Id, position);
-        RefreshFrames();
+        RefreshFrameFolders(preserveSelection: true);
+        if (!_project.Frames.Contains(frame) || _project.ReviewCandidatesOnly &&
+            !IsCandidate(frame, _project.ReviewTargetPosition)) RemoveVisibleTile(frame);
+        else RefreshVisibleTile(frame);
         string name = position == 0 ? "Start frame" : $"Frame {position + 1}";
         string message = marked ? $"Removed from {name} candidates" :
             $"Added to {name} candidates";
@@ -89,7 +91,7 @@ public sealed partial class StoryBuilderProjectPage
 
     private async Task ChooseStartFrameAsync()
     {
-        if (CurrentTargetPosition == 0 && PlacingBlocked())
+        if (CurrentTargetPosition == 0 && ActiveStrip.Slots.Count == 0 && PlacingBlocked())
         {
             await MediaDialogs.NoticeAsync(this, "Start frame locked",
                 "Reach the start-frame grid quota before choosing a frame.");
@@ -174,14 +176,9 @@ public sealed partial class StoryBuilderProjectPage
         return await done.Task;
     }
 
-    private async Task<int?> PlaceAsync(StoryFrame frame, int? forcedSlot = null)
+    private async Task<int?> PlaceAsync(StoryFrame frame, int? forcedSlot = null,
+        bool replaceOnly = false)
     {
-        if (PlacingBlocked())
-        {
-            await MediaDialogs.NoticeAsync(this, "Frame locked",
-                "Reach this target's grid quota before placing a frame.");
-            return null;
-        }
         var strip = ActiveStrip;
         var round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId);
         int suggested = frame.IsCandidateCopy && frame.TargetStripId == strip.Id
@@ -189,41 +186,60 @@ public sealed partial class StoryBuilderProjectPage
             round?.TargetStripId == strip.Id && round.TargetPosition >= 0
             ? round.TargetPosition : _project.SelectedSlot >= 0
                 ? _project.SelectedSlot : NextEmptyPosition(strip);
-        int? slot = forcedSlot ?? await PickSlotAsync(strip, suggested);
+        int? slot = forcedSlot ?? await PickSlotAsync(strip, suggested, replaceOnly);
         if (slot == null) return null;
-        int previousTarget = CurrentTargetPosition;
-        int previousAttempts = previousTarget > 0 ? TargetAttempts(previousTarget) : 0;
-        bool followedCurrentFolder = _project.ReviewTargetStripId == strip.Id &&
-            _project.ReviewTargetPosition == previousTarget;
-        if (previousTarget > 0) strip.FrameGridAttempts.TryAdd(previousTarget, previousAttempts);
-        int attemptsForSlot = slot.Value > 0 ? TargetAttempts(slot.Value) : 0;
-        while (strip.Slots.Count < slot.Value) strip.InsertSlot(strip.Slots.Count, null);
-        if (slot.Value < strip.Slots.Count && strip.Slots[slot.Value] != null)
+        if (replaceOnly && slot.Value >= strip.Slots.Count) return null;
+        bool insertBefore = false;
+        if (!replaceOnly && slot.Value < strip.Slots.Count && strip.Slots[slot.Value] != null)
         {
             string? choice = await MediaDialogs.ChooseAsync(this, $"Slot {slot.Value + 1} is occupied",
                 "Replace its frame or insert before it?", "Replace", "Insert before");
             if (choice == null) return null;
-            if (choice == "Insert before") strip.InsertSlot(slot.Value, frame.Id);
-            else strip.Slots[slot.Value] = frame.Id;
+            insertBefore = choice == "Insert before";
         }
-        else if (slot.Value == strip.Slots.Count) strip.InsertSlot(slot.Value, frame.Id);
-        else strip.Slots[slot.Value] = frame.Id;
-        if (slot.Value > 0)
+        bool createsSlot = insertBefore || slot.Value >= strip.Slots.Count;
+        if (createsSlot && PlacingBlocked())
         {
-            strip.SetAttempts(slot.Value, attemptsForSlot);
-            strip.FrameGridAttempts[slot.Value] = 0;
+            await MediaDialogs.NoticeAsync(this, "Frame locked",
+                "Reach the next-frame grid quota before adding a new slot. Use Replace for an existing slot.");
+            return null;
+        }
+        int previousTarget = CurrentTargetPosition;
+        int previousAttempts = previousTarget > 0 ? TargetAttempts(previousTarget) : 0;
+        bool followedCurrentFolder = _project.ReviewTargetStripId == strip.Id &&
+            _project.ReviewTargetPosition == previousTarget;
+        if (createsSlot)
+        {
+            if (previousTarget > 0) strip.FrameGridAttempts.Remove(previousTarget);
+            if (insertBefore)
+            {
+                foreach (int position in strip.FrameGridAttempts.Keys
+                    .Where(position => position >= slot.Value).OrderByDescending(position => position).ToList())
+                {
+                    strip.FrameGridAttempts[position + 1] = strip.FrameGridAttempts[position];
+                    strip.FrameGridAttempts.Remove(position);
+                }
+            }
+            while (strip.Slots.Count < slot.Value) strip.InsertSlot(strip.Slots.Count, null);
+            strip.InsertSlot(slot.Value, frame.Id);
+            if (slot.Value > 0) strip.SetAttempts(slot.Value, previousAttempts);
             strip.CurrentFrameAttempts = strip.FrameGridAttempts.GetValueOrDefault(CurrentTargetPosition);
         }
-        else strip.CurrentFrameAttempts = strip.FrameGridAttempts.GetValueOrDefault(CurrentTargetPosition);
+        else strip.Slots[slot.Value] = frame.Id; // Keep this slot's attempt history.
         if (followedCurrentFolder) SelectCurrentFrameFolder();
         _project.SelectedSlot = slot.Value;
         await SaveStripAsync();
         return slot.Value;
     }
 
-    private async Task<int?> PickSlotAsync(StoryStrip strip, int suggested)
+    private async Task<int?> PickSlotAsync(StoryStrip strip, int suggested, bool existingOnly = false)
     {
-        int count = Math.Max(strip.Slots.Count, suggested) + 1;
+        if (existingOnly && strip.Slots.Count == 0)
+        {
+            await MediaDialogs.NoticeAsync(this, "No slot to replace", "Add a frame first.");
+            return null;
+        }
+        int count = existingOnly ? strip.Slots.Count : Math.Max(strip.Slots.Count, suggested) + 1;
         var picker = MediaDialogs.StylePicker(new Picker { Title = "Strip slot",
             ItemsSource = Enumerable.Range(1, count).Select(number =>
                 $"Slot {number}: {(number <= strip.Slots.Count && strip.Slots[number - 1] != null ? "occupied" : "empty")}").ToList(),
@@ -231,7 +247,8 @@ public sealed partial class StoryBuilderProjectPage
         var done = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var footer = new HorizontalStackLayout { Spacing = 8 };
         var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
-        var place = MediaDialogs.Button("Place", ThemeKey.SuccessButtonBackground);
+        var place = MediaDialogs.Button(existingOnly ? "Replace" : "Place",
+            ThemeKey.SuccessButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(place);
         ViewportPopupHandle? popup = null;
         cancel.Clicked += async (_, _) =>
@@ -246,7 +263,8 @@ public sealed partial class StoryBuilderProjectPage
             done.TrySetResult(index < 0 ? null : index);
         };
         popup = ViewportPopup.Show(this, picker, footer,
-            MediaDialogs.Label($"Place in {strip.Name}", ThemeKey.CardText1, 18), 580, 360);
+            MediaDialogs.Label($"{(existingOnly ? "Replace in" : "Place in")} {strip.Name}",
+                ThemeKey.CardText1, 18), 580, 360);
         return await done.Task;
     }
 
@@ -255,12 +273,13 @@ public sealed partial class StoryBuilderProjectPage
         var strip = ActiveStrip;
         int index = _project.SelectedSlot;
         if (index < 0 || index >= strip.Slots.Count) return;
-        string message = index == 0
-            ? "Remove the start frame? The next slot becomes the start. The frame stays in the project."
-            : $"Remove slot {index + 1}? Its frame stays in the project.";
+        string message = strip.Slots[index] == null
+            ? $"Remove blank slot {index + 1}?"
+            : $"Clear slot {index + 1}? Its frame and attempt history stay in the project.";
         if (!await MediaDialogs.ConfirmAsync(this, index == 0 ? "Remove start" : "Remove slot",
             message, "Remove")) return;
-        strip.RemoveSlot(index);
+        if (strip.Slots[index] == null) strip.RemoveSlot(index);
+        else strip.Slots[index] = null;
         _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : Math.Min(index, strip.Slots.Count - 1);
         await SaveStripAsync();
     }

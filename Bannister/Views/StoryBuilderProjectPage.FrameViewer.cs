@@ -15,6 +15,7 @@ public sealed partial class StoryBuilderProjectPage
         var select = MediaDialogs.Button("Select");
         var placeEnd = MediaDialogs.Button("Place at end", ThemeKey.SuccessButtonBackground);
         var placeChoice = MediaDialogs.Button("Place…", ThemeKey.SuccessButtonBackground);
+        var replace = MediaDialogs.Button("Replace…", ThemeKey.InfoButtonBackground);
         var candidate = MediaDialogs.Button("☆ Candidate");
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
@@ -33,10 +34,10 @@ public sealed partial class StoryBuilderProjectPage
         footer.Children.Add(navigation.NextButton);
         if (_compact)
         {
-            foreach (var button in new[] { select, placeEnd, placeChoice, candidate })
+            foreach (var button in new[] { select, placeEnd, placeChoice, replace, candidate })
             { button.FontSize = 12; button.Padding = new Thickness(7, 0); }
         }
-        foreach (var button in new[] { select, placeEnd, placeChoice, candidate })
+        foreach (var button in new[] { select, placeEnd, placeChoice, replace, candidate })
             footer.Children.Add(button);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
@@ -51,6 +52,7 @@ public sealed partial class StoryBuilderProjectPage
             candidate.Text = IsCandidate(frame, CandidateActionPositionFor(frame)) ? "★ Candidate" : "☆ Candidate";
             placeEnd.IsVisible = !PlacingBlocked();
             placeChoice.IsVisible = !PlacingBlocked();
+            replace.IsVisible = ActiveStrip.Slots.Count > 0;
             navigation.SetBounds(index, page.Count);
         }
         candidate.Clicked += async (_, _) => await RunAsync(async () =>
@@ -70,6 +72,7 @@ public sealed partial class StoryBuilderProjectPage
             var frame = page[index];
             if (!_selected.Add(frame.Id)) _selected.Remove(frame.Id);
             select.Text = _selected.Contains(frame.Id) ? "Selected" : "Select";
+            RefreshVisibleTile(frame);
         };
         placeEnd.Clicked += async (_, _) => await RunAsync(async () =>
         {
@@ -91,10 +94,14 @@ public sealed partial class StoryBuilderProjectPage
                 placeChoice.IsVisible = !PlacingBlocked();
             }
         });
+        replace.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            int? slot = await PlaceAsync(page[index], replaceOnly: true);
+            if (slot != null) status.Text = $"Replaced slot {slot.Value + 1}";
+        });
         close.Clicked += async (_, _) =>
         {
             if (popup != null) await popup.CloseAsync();
-            RefreshFrames();
             done.TrySetResult();
         };
         Display();

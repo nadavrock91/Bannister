@@ -124,12 +124,13 @@ public sealed partial class StoryBuilderProjectPage
         async Task RemoveAsync()
         {
             strip.SetCaption(index, (caption.Text ?? "").ReplaceLineEndings(" ").Trim());
-            string message = index == 0
-                ? "Remove the start frame? The next slot becomes the start. The frame remains in its pool."
-                : $"Remove slot {index + 1} from this strip? The frame remains in its pool.";
+            string message = strip.Slots[index] == null
+                ? $"Remove blank slot {index + 1}?"
+                : $"Clear slot {index + 1}? Its frame remains in the project and its attempts stay with the slot.";
             if (!await MediaDialogs.ConfirmAsync(this,
                 index == 0 ? "Remove start frame" : "Remove slot", message, "Remove")) return;
-            strip.RemoveSlot(index);
+            if (strip.Slots[index] == null) strip.RemoveSlot(index);
+            else strip.Slots[index] = null;
             if (strip.Slots.Count > 0) index = Math.Min(index, strip.Slots.Count - 1);
             _project.SelectedSlot = strip.Slots.Count == 0 ? -1 : index;
             await SaveStripAsync();

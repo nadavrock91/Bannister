@@ -1,4 +1,5 @@
 using Bannister.Services;
+using System.Collections.ObjectModel;
 
 namespace Bannister.Views;
 
@@ -20,7 +21,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         { Placeholder = "Page", Keyboard = Keyboard.Numeric, WidthRequest = 65 });
     private readonly CollectionView _frames;
     private readonly HorizontalStackLayout _folderChips = new() { Spacing = 5 };
-    private readonly Label _candidateStatus = MediaDialogs.Label("", ThemeKey.SuccessText, 12);
+    private readonly Label _candidateStatus = (new Label { Text = "", FontSize = 12,
+        HeightRequest = 18 }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText);
     private readonly HorizontalStackLayout _slots = new() { Spacing = 6 };
     private readonly Label _stripTitle = MediaDialogs.Label("", ThemeKey.CardText1, 14);
     private readonly Button _chooseStart = MediaDialogs.Button("Choose start frame", ThemeKey.SuccessButtonBackground);
@@ -31,6 +33,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private readonly HashSet<string> _selected = [];
     private ScrollView? _slotScroll;
     private List<StoryFrame> _pageFrames = [];
+    private ObservableCollection<FrameTile> _visibleTiles = [];
+    private int _visibleFrameCount;
     private bool _updatingPicker;
     private bool _stripCollapsed;
     private int _pageCount = 1;
@@ -269,10 +273,13 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         if (_compact) { source.MaxLines = 2; source.LineBreakMode = LineBreakMode.TailTruncation; }
         source.SetBinding(Label.TextProperty, nameof(FrameTile.Source));
         tile.Add(source, 0, 1);
-        var buttons = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
+        var buttons = new Grid { RowSpacing = 3,
+            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) },
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
             new ColumnDefinition(GridLength.Star), new ColumnDefinition(new GridLength(38)) },
             ColumnSpacing = 3 };
         var select = MediaDialogs.Button("Select");
+        if (_compact) select.FontSize = 12;
         select.BindingContextChanged += (_, _) =>
         {
             if (select.BindingContext is FrameTile item)
@@ -286,27 +293,40 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         };
         buttons.Add(select, 0, 0);
         var place = MediaDialogs.Button("Place", ThemeKey.SuccessButtonBackground);
+        if (_compact) place.FontSize = 12;
         var candidate = MediaDialogs.Button("☆", ThemeKey.SecondaryButtonBackground);
+        var replace = MediaDialogs.Button("Replace…", ThemeKey.InfoButtonBackground);
+        if (_compact) { replace.FontSize = 12; replace.HeightRequest = 36; }
         candidate.Padding = new Thickness(0);
         candidate.FontSize = 17;
-        void UpdateCandidateButtons(FrameTile item)
+        void UpdateTileVisual(FrameTile item)
         {
+            select.Text = _selected.Contains(item.Frame.Id) ? "Selected" : "Select";
             bool marked = IsCandidate(item.Frame, CandidateActionPositionFor(item.Frame));
             bool blocked = PlacingBlocked();
             place.Text = blocked ? (marked ? "★ Candidate" : "☆ Candidate") : "Place";
             candidate.Text = marked ? "★" : "☆";
             candidate.IsVisible = !blocked;
+            Grid.SetColumnSpan(place, blocked ? 2 : 1);
+            replace.IsEnabled = ActiveStrip.Slots.Count > 0;
             badge.IsVisible = marked;
             surround.ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty,
                 marked ? ThemeKey.WarningText : ThemeKey.Separator);
         }
         surround.BindingContextChanged += (_, _) =>
         {
-            if (surround.BindingContext is FrameTile item) UpdateCandidateButtons(item);
+            if (surround.BindingContext is FrameTile item)
+            {
+                item.RefreshVisual = () =>
+                {
+                    if (ReferenceEquals(surround.BindingContext, item)) UpdateTileVisual(item);
+                };
+                UpdateTileVisual(item);
+            }
         };
         place.BindingContextChanged += (_, _) =>
         {
-            if (place.BindingContext is FrameTile item) UpdateCandidateButtons(item);
+            if (place.BindingContext is FrameTile item) UpdateTileVisual(item);
         };
         place.Clicked += async (sender, _) =>
         {
@@ -315,12 +335,12 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 {
                     if (PlacingBlocked()) await ToggleCandidateAsync(item.Frame);
                     else await PlaceAsync(item.Frame);
-                    UpdateCandidateButtons(item);
+                    item.RefreshVisual?.Invoke();
                 });
         };
         candidate.BindingContextChanged += (_, _) =>
         {
-            if (candidate.BindingContext is FrameTile item) UpdateCandidateButtons(item);
+            if (candidate.BindingContext is FrameTile item) UpdateTileVisual(item);
         };
         candidate.Clicked += async (sender, _) =>
         {
@@ -328,11 +348,18 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 await RunAsync(async () =>
                 {
                     await ToggleCandidateAsync(item.Frame);
-                    UpdateCandidateButtons(item);
+                    item.RefreshVisual?.Invoke();
                 });
+        };
+        replace.Clicked += async (sender, _) =>
+        {
+            if ((sender as Button)?.BindingContext is FrameTile item)
+                await RunAsync(async () => { await PlaceAsync(item.Frame, replaceOnly: true); });
         };
         buttons.Add(place, 1, 0);
         buttons.Add(candidate, 2, 0);
+        buttons.Add(replace, 0, 1);
+        Grid.SetColumnSpan(replace, 3);
         tile.Add(buttons, 0, 2);
         return surround;
     }
@@ -542,10 +569,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         int pages = Math.Max(1, (frames.Count + size - 1) / size);
         _pageCount = pages;
         _project.ReviewPage = Math.Clamp(_project.ReviewPage, 1, pages);
-        _pageLabel.Text = _compact ? $"{_project.ReviewPage}/{pages} · {frames.Count}" :
-            $"Page {_project.ReviewPage} of {pages} · {frames.Count} frames";
+        _visibleFrameCount = frames.Count;
+        UpdatePageLabel();
         _pageFrames = frames.Skip((_project.ReviewPage - 1) * size).Take(size).ToList();
-        _frames.ItemsSource = _pageFrames.Select(frame =>
+        _visibleTiles = new ObservableCollection<FrameTile>(_pageFrames.Select(frame =>
         {
             string round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId)?.Name
                 ?? "Imported frame";
@@ -553,7 +580,26 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             string source = grid == null ? round :
                 $"{round} · {grid.OriginalName} · R{frame.Row + 1} C{frame.Column + 1}";
             return new FrameTile(frame, _store.ImagePath(_project, frame.ThumbnailFile), source);
-        }).ToList();
+        }));
+        _frames.ItemsSource = _visibleTiles;
+    }
+
+    private void UpdatePageLabel() =>
+        _pageLabel.Text = _compact
+            ? $"{_project.ReviewPage}/{_pageCount} · {_visibleFrameCount}"
+            : $"Page {_project.ReviewPage} of {_pageCount} · {_visibleFrameCount} frames";
+
+    private void RefreshVisibleTile(StoryFrame frame) =>
+        _visibleTiles.FirstOrDefault(item => item.Frame.Id == frame.Id)?.RefreshVisual?.Invoke();
+
+    private void RemoveVisibleTile(StoryFrame frame)
+    {
+        var tile = _visibleTiles.FirstOrDefault(item => item.Frame.Id == frame.Id);
+        if (tile == null) return;
+        _visibleTiles.Remove(tile);
+        _pageFrames.RemoveAll(item => item.Id == frame.Id);
+        _visibleFrameCount = Math.Max(0, _visibleFrameCount - 1);
+        UpdatePageLabel();
     }
 
     private void SelectCurrentFrameFolder()
@@ -564,7 +610,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _project.ReviewPage = 1;
     }
 
-    private void RefreshFrameFolders()
+    private void RefreshFrameFolders(bool preserveSelection = false)
     {
         var liveSourceIds = _project.Frames.Where(frame => !frame.IsCandidateCopy)
             .Select(frame => frame.Id).ToHashSet();
@@ -572,6 +618,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 frame.TargetStripId == ActiveStrip.Id && frame.TargetPosition >= 0 &&
                 (!frame.IsCandidateCopy || !liveSourceIds.Contains(frame.CandidateSourceFrameId)))
             .Select(frame => frame.TargetPosition).Distinct().OrderBy(position => position).ToList();
+        if (preserveSelection && _project.ReviewTargetStripId == ActiveStrip.Id &&
+            _project.ReviewTargetPosition >= 0 &&
+            !positions.Contains(_project.ReviewTargetPosition))
+            positions.Add(_project.ReviewTargetPosition);
         var candidateCounts = _project.Frames.Where(frame => frame.IsCandidateCopy &&
                 frame.Review != "Rejected" && frame.TargetStripId == ActiveStrip.Id &&
                 frame.TargetPosition >= 0 && IsCandidate(frame, frame.TargetPosition))
@@ -687,5 +737,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Story Builder", ex.Message); }
     }
 
-    private sealed record FrameTile(StoryFrame Frame, string Thumbnail, string Source);
+    private sealed record FrameTile(StoryFrame Frame, string Thumbnail, string Source)
+    {
+        public Action? RefreshVisual { get; set; }
+    }
 }

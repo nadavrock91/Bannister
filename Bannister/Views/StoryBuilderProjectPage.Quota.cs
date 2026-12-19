@@ -26,6 +26,23 @@ public sealed partial class StoryBuilderProjectPage
                 });
                 group.Children.Add(button);
             }
+            var max = MediaDialogs.Button("Max", ThemeKey.NeutralButtonBackground);
+            max.FontSize = 12;
+            max.WidthRequest = 42;
+            max.HeightRequest = 32;
+            max.Padding = new Thickness(0);
+            max.Clicked += async (_, _) => await RunAsync(async () =>
+            {
+                var preset = _project.QuotaPresets.FirstOrDefault(item =>
+                    item.Id == ActiveStrip.QuotaPresetId);
+                if (preset == null || startCounter && ActiveStrip.Slots.Count > 0 &&
+                    ActiveStrip.Slots[0] != null) return;
+                int quota = startCounter ? preset.GridsBeforeStart : preset.AttemptsPerFrame;
+                if (value() >= quota) return;
+                set(quota);
+                await SaveStripAsync();
+            });
+            group.Children.Add(max);
             row.Children.Add(group);
         }
         AddCounter(_quotaStart, () => ActiveStrip.StartGridCount,
