@@ -291,9 +291,7 @@ public sealed class EscalationCapService(
     {
         var caps = await GetCapsAsync(username, gameId);
         var conn = await _db.GetConnectionAsync();
-        int totalExp = (await conn.Table<ExpState>()
-            .Where(state => state.Username == username && state.Game == gameId)
-            .FirstOrDefaultAsync())?.TotalExp ?? 0;
+        int totalExp = await new ExpService(_db).GetTotalExpAsync(username, gameId);
         List<LevelCapPeriod> periods;
         try
         {

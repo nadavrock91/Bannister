@@ -13,6 +13,7 @@ public class ExpOverTimeChartsPage : Bannister.Views.ModeThemedPage
     private readonly AuthService _auth;
     private readonly GameService _games;
     private readonly DatabaseService _db;
+    private readonly ExpService _exp;
 
     private FlexLayout _chartsGrid;
 
@@ -21,6 +22,7 @@ public class ExpOverTimeChartsPage : Bannister.Views.ModeThemedPage
         _auth = auth;
         _games = games;
         _db = db;
+        _exp = new ExpService(db);
 
         Title = "EXP Over Time";
 
@@ -144,9 +146,11 @@ public class ExpOverTimeChartsPage : Bannister.Views.ModeThemedPage
         {
             // Calculate cumulative EXP data points
             var chartData = CalculateExpChartData(logs);
+            int effectiveExp = await _exp.GetTotalExpAsync(_auth.CurrentUsername, game.GameId);
+            chartData.Add(new ChartDataPoint { Date = DateTime.UtcNow, Value = effectiveExp });
             
             // Total EXP
-            int totalExp = chartData.Count > 0 ? chartData.Last().Value : 0;
+            int totalExp = effectiveExp;
 
             stack.Children.Add((new Label
             {

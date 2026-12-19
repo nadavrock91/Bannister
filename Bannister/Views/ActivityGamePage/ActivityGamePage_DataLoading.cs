@@ -495,9 +495,6 @@ public partial class ActivityGamePage
         {
             var logs = await _db.GetExpLogsForGameAsync(_auth.CurrentUsername, _game.GameId);
 
-            if (logs.Count == 0)
-                return;
-
             logs = logs.OrderBy(l => l.LoggedAt).ToList();
 
             // Build EXP chart data
@@ -521,6 +518,16 @@ public partial class ActivityGamePage
                     Value = log.LevelAfter
                 });
             }
+
+            // Keep the log history intact and append the current effective state.
+            int effectiveExp = await _exp.GetTotalExpAsync(_auth.CurrentUsername, _game.GameId);
+            DateTime now = DateTime.UtcNow;
+            _expChartData.Add(new ChartDataPoint { Date = now, Value = effectiveExp });
+            _levelChartData.Add(new ChartDataPoint
+            {
+                Date = now,
+                Value = ExpEngine.GetLevelFromTotalExp(effectiveExp)
+            });
 
             _expChartView?.Invalidate();
             _levelChartView?.Invalidate();

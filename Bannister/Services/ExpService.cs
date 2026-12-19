@@ -35,6 +35,11 @@ namespace Bannister.Services
         }
     }
 
+    public sealed record ExpTotals(int StoredExp, int EffectiveExp)
+    {
+        public int HeldExp => Math.Max(0, StoredExp - EffectiveExp);
+    }
+
     public class ExpService
     {
         private readonly DatabaseService _db;
@@ -73,7 +78,7 @@ namespace Bannister.Services
             }
         }
 
-        public async Task<int> GetTotalExpAsync(string username, string game)
+        public async Task<int> GetStoredTotalExpAsync(string username, string game)
         {
             var conn = await _db.GetConnectionAsync();
             var state = await conn.Table<ExpState>()
@@ -81,6 +86,26 @@ namespace Bannister.Services
                 .FirstOrDefaultAsync();
             return state?.TotalExp ?? 0;
         }
+
+        public async Task<ExpTotals> GetExpTotalsAsync(string username, string game)
+        {
+            var conn = await _db.GetConnectionAsync();
+            int stored = await GetStoredTotalExpAsync(username, game);
+            try
+            {
+                var db = conn.GetConnection();
+                using (db.Lock())
+                    return new(stored, EffectiveTotalExp(db, username, game, stored));
+            }
+            catch (SQLite.SQLiteException ex) when (_db.IsReadOnly && EscalationCapService.IsMissingSchema(ex))
+            {
+                throw new InvalidOperationException(
+                    "This secondary device needs a fresh sync before capped EXP can be shown.", ex);
+            }
+        }
+
+        public async Task<int> GetTotalExpAsync(string username, string game) =>
+            (await GetExpTotalsAsync(username, game)).EffectiveExp;
 
         public async Task<(int level, int expIntoLevel, int expNeeded)> GetProgressAsync(string username, string game)
         {
@@ -94,7 +119,7 @@ namespace Bannister.Services
                 return new(LevelCapState.Inactive, false);
             if (activity.DisplayDayStreak >= activity.LevelCapStreakRequired)
                 return new(LevelCapState.Satisfied, false);
-            if (totalExp >= CapCeilingExp(activity.LevelCapAt, currentLevel))
+            if (totalExp >= CapCeilingExp(activity.LevelCapAt))
                 return new(LevelCapState.Blocking, true);
             return new(LevelCapState.WillBlock, false);
         }
@@ -107,20 +132,19 @@ namespace Bannister.Services
             if (cap.LiftedAt.HasValue ||
                 cap.RequirementType != LevelCapRequirementType.NotSetUp && currentAmount >= cap.RequiredAmount)
                 return new(LevelCapState.Satisfied, false);
-            if (totalExp >= CapCeilingExp(cap.Level, currentLevel))
+            if (totalExp >= CapCeilingExp(cap.Level))
                 return new(LevelCapState.Blocking, true);
             return new(LevelCapState.WillBlock, false);
         }
 
-        // An existing player at or above the guarded level keeps all earned EXP.
-        // Their next level is held instead of moving their state backwards.
-        public static int CapCeilingExp(int capLevel, int currentLevel) =>
-            ExpEngine.CumulativeExpForLevel(Math.Max(capLevel, currentLevel + 1)) - 1;
+        // The stored total is retained; only the effective total is limited.
+        public static int CapCeilingExp(int capLevel) =>
+            Math.Max(0, ExpEngine.CumulativeExpForLevel(capLevel) - 1);
 
         public static string CapStatusText(int capLevel, int totalExp)
         {
             int level = ExpEngine.GetLevelFromTotalExp(totalExp);
-            int remaining = Math.Max(0, CapCeilingExp(capLevel, level) - totalExp);
+            int remaining = Math.Max(0, CapCeilingExp(capLevel) - totalExp);
             return remaining == 0
                 ? $"Blocked · Lv {Math.Max(capLevel, level + 1)} locked until requirement met"
                 : $"Holding · Lv {Math.Max(capLevel, level + 1)} locked · {remaining:N0} EXP until blocked";
@@ -191,7 +215,7 @@ namespace Bannister.Services
                 ? Legacy.HasLevelCap && Legacy.IsActive && Legacy.DisplayDayStreak < Legacy.LevelCapStreakRequired
                 : Enabled && !Escalation!.LiftedAt.HasValue &&
                   (Escalation.RequirementType == LevelCapRequirementType.NotSetUp || Amount < Escalation.RequiredAmount);
-            public int CeilingAt(int totalExp) => CapCeilingExp(Level, ExpEngine.GetLevelFromTotalExp(totalExp));
+            public int Ceiling => CapCeilingExp(Level);
         }
 
         private static List<CapSnapshot> LoadCaps(SQLite.SQLiteConnection db, string username, string game)
@@ -226,6 +250,15 @@ namespace Bannister.Services
             return caps;
         }
 
+        internal static int EffectiveTotalExp(SQLite.SQLiteConnection db, string username,
+            string game, int storedExp)
+        {
+            int effective = storedExp;
+            foreach (var cap in LoadCaps(db, username, game).Where(cap => cap.IsUnmet))
+                effective = Math.Min(effective, cap.Ceiling);
+            return effective;
+        }
+
         private static List<LevelCapPeriod> OpenPeriods(SQLite.SQLiteConnection db, string username, string game) =>
             db.Query<LevelCapPeriod>(@"SELECT Id, Username, GameId, IsEscalation, CapId, Level,
                 CappedSinceUtc, EndedAtUtc, IsEstimated FROM level_cap_periods
@@ -234,7 +267,10 @@ namespace Bannister.Services
         private static List<LevelCapPeriod> TrackCaps(SQLite.SQLiteConnection db, string username, string game,
             int totalExp, List<CapSnapshot> caps, DateTime now, bool backfill = false)
         {
-            var blocking = caps.Where(c => c.TimingAt(totalExp).IsBlocking).ToDictionary(c => c.Key);
+            int effectiveExp = totalExp;
+            foreach (var cap in caps.Where(cap => cap.IsUnmet))
+                effectiveExp = Math.Min(effectiveExp, cap.Ceiling);
+            var blocking = caps.Where(c => c.TimingAt(effectiveExp).IsBlocking).ToDictionary(c => c.Key);
             var periods = OpenPeriods(db, username, game);
             foreach (var period in periods)
             {
@@ -267,18 +303,16 @@ namespace Bannister.Services
         }
 
         // Insertion order follows state changes even when catch-up awards are backdated.
-        // Walk back only through the current stay at this ceiling. Reaching the level
-        // itself is insufficient. A marked capped award can cover a missing total.
+        // Walk back through stored totals to the award that first reached this ceiling.
+        // A marked capped award can cover a missing total.
         private static DateTime EstimateStart(List<ExpLog> logs, CapSnapshot cap, int totalExp, DateTime now)
         {
-            int level = ExpEngine.GetLevelFromTotalExp(totalExp);
-            int ceiling = cap.CeilingAt(totalExp);
+            int ceiling = cap.Ceiling;
             DateTime start = now;
             foreach (var log in logs)
             {
                 bool cappedAward = log.ActivityName?.Contains("[CAPPED:", StringComparison.OrdinalIgnoreCase) == true;
                 if (log.LevelAfter <= 0 && log.TotalExp == 0 && log.DeltaExp == 0 && !cappedAward) continue;
-                if (log.LevelAfter > 0 && log.LevelAfter != level) break;
                 if (log.TotalExp < ceiling && !(cappedAward && log.TotalExp == 0)) break;
                 if (log.LoggedAt > DateTime.MinValue && log.LoggedAt <= now)
                     start = DateTime.SpecifyKind(log.LoggedAt, DateTimeKind.Utc);
@@ -316,11 +350,14 @@ namespace Bannister.Services
             var result = new List<LevelCapStatus>();
             void Read(SQLite.SQLiteConnection db, bool readOnly)
             {
-                int totalExp = CurrentTotalExp(db, username, gameId);
+                int storedExp = CurrentTotalExp(db, username, gameId);
                 var caps = LoadCaps(db, username, gameId);
+                int totalExp = storedExp;
+                foreach (var cap in caps.Where(cap => cap.IsUnmet))
+                    totalExp = Math.Min(totalExp, cap.Ceiling);
                 var now = DateTime.UtcNow;
                 var periods = readOnly ? OpenPeriods(db, username, gameId)
-                    : TrackCaps(db, username, gameId, totalExp, caps, now);
+                    : TrackCaps(db, username, gameId, storedExp, caps, now);
                 var closed = db.Query<LevelCapPeriod>(@"SELECT * FROM level_cap_periods WHERE Id IN (
                     SELECT MAX(Id) FROM level_cap_periods
                     WHERE Username = ? AND GameId = ? AND EndedAtUtc IS NOT NULL
@@ -399,7 +436,6 @@ namespace Bannister.Services
                     .FirstOrDefault();
 
                 int currentExp = state?.TotalExp ?? 0;
-                var (currentLevel, _, _) = ExpEngine.GetProgress(currentExp);
 
                 // Check for level cap blocking (only for positive EXP)
                 int actualDeltaExp = deltaExp;
@@ -408,7 +444,7 @@ namespace Bannister.Services
                 var caps = LoadCaps(db, username, game);
                 if (deltaExp > 0)
                 {
-                    var unmetCaps = caps.Where(c => c.IsUnmet).OrderBy(c => c.CeilingAt(currentExp)).ToList();
+                    var unmetCaps = caps.Where(c => c.IsUnmet).OrderBy(c => c.Ceiling).ToList();
                     var limitingCap = unmetCaps.FirstOrDefault();
                     var blockingActivity = limitingCap?.Legacy;
                     var blocking = limitingCap?.Escalation != null ? limitingCap : null;
@@ -418,10 +454,10 @@ namespace Bannister.Services
 
                     if (unmetCaps.Count > 0)
                     {
-                        int maxAllowedExp = unmetCaps[0].CeilingAt(currentExp);
-                        if (currentExp + deltaExp > maxAllowedExp)
+                        int maxAllowedExp = unmetCaps[0].Ceiling;
+                        if ((long)currentExp + deltaExp > maxAllowedExp)
                         {
-                            actualDeltaExp = Math.Max(0, maxAllowedExp - currentExp);
+                            actualDeltaExp = (int)Math.Max(0, (long)maxAllowedExp - currentExp);
 
                             if (blockingActivity != null)
                             {
@@ -445,9 +481,17 @@ namespace Bannister.Services
 
                 int newTotal = currentExp + actualDeltaExp;
 
-                // Calculate levels before and after
-                var (levelBefore, _, _) = ExpEngine.GetProgress(currentExp);
-                var (levelAfter, _, _) = ExpEngine.GetProgress(newTotal);
+                // New log level markers reflect effective progress; stored totals remain historical.
+                int effectiveBefore = currentExp;
+                int effectiveAfter = newTotal;
+                foreach (var cap in caps.Where(cap => cap.IsUnmet))
+                {
+                    int ceiling = cap.Ceiling;
+                    effectiveBefore = Math.Min(effectiveBefore, ceiling);
+                    effectiveAfter = Math.Min(effectiveAfter, ceiling);
+                }
+                var (levelBefore, _, _) = ExpEngine.GetProgress(effectiveBefore);
+                var (levelAfter, _, _) = ExpEngine.GetProgress(effectiveAfter);
 
                 // Update or insert state
                 if (state != null)

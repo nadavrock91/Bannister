@@ -45,7 +45,7 @@ public sealed class ExpCalibrationService(
         var logs = await conn.Table<ExpLog>()
             .Where(item => item.Username == game.Username && item.Game == game.GameId).ToListAsync();
         logs = logs.Where(item => !hiddenActivityIds.Contains(item.ActivityId)).ToList();
-        int total = await exp.GetTotalExpAsync(game.Username, game.GameId);
+        int total = await exp.GetStoredTotalExpAsync(game.Username, game.GameId);
         int level = ExpEngine.GetProgress(total).level;
         var allCapProgress = await escalationCaps.GetProgressAsync(game.Username, game.GameId,
             level, game.UseEscalationCaps);

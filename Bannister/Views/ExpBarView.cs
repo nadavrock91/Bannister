@@ -36,6 +36,7 @@ public sealed class ExpBarView : ContentView
     private bool _subscribed;
     private bool _hasRenderedTotal;
     private int _renderedTotal;
+    private int _heldExp;
 
     public event Func<ExpBarLevelChangedEventArgs, Task>? LevelChanged;
 
@@ -79,6 +80,7 @@ public sealed class ExpBarView : ContentView
         {
             Text = "0 / 100 EXP",
             FontSize = 10,
+            LineBreakMode = LineBreakMode.WordWrap,
             HorizontalOptions = horizontal
         }).ThemeColor(Label.TextColorProperty, secondaryText);
 
@@ -122,7 +124,9 @@ public sealed class ExpBarView : ContentView
             Render(0);
             return;
         }
-        Render(await _exp.GetTotalExpAsync(_username, _gameId));
+        var totals = await _exp.GetExpTotalsAsync(_username, _gameId);
+        _heldExp = totals.HeldExp;
+        Render(totals.EffectiveExp);
     }
 
     public async Task RefreshAnimatedAsync()
@@ -133,7 +137,9 @@ public sealed class ExpBarView : ContentView
             return;
         }
 
-        int currentTotal = await _exp.GetTotalExpAsync(_username, _gameId);
+        var totals = await _exp.GetExpTotalsAsync(_username, _gameId);
+        _heldExp = totals.HeldExp;
+        int currentTotal = totals.EffectiveExp;
         if (ImmediateRefreshes.TryRemove($"{_username}\0{_gameId}", out _))
         {
             Render(currentTotal);
@@ -225,6 +231,7 @@ public sealed class ExpBarView : ContentView
         try
         {
             if (!_subscribed) return;
+            _heldExp = (await _exp.GetExpTotalsAsync(_username, _gameId)).HeldExp;
             await AnimateOnDispatcherAsync(change);
         }
         finally
@@ -240,6 +247,11 @@ public sealed class ExpBarView : ContentView
 
     private async Task AnimateAsync(ExpAwardedEvent change)
     {
+        if (change.TotalExpAfter == change.TotalExpBefore)
+        {
+            Render(change.TotalExpAfter);
+            return;
+        }
         if (change.TotalExpAfter < 0)
         {
             Render(change.TotalExpAfter);
@@ -334,7 +346,9 @@ public sealed class ExpBarView : ContentView
     {
         _levelLabel.Text = $"Level {level}";
         _levelLabel.ThemeColor(Label.TextColorProperty, ThemeKey.HighlightIndigoText, _levelSurfaceText);
-        _progressLabel.Text = $"{expInto} / {expNeeded} EXP";
+        _progressLabel.Text = _heldExp > 0
+            ? $"{expInto} / {expNeeded} EXP · {_heldExp:N0} EXP held until Lv {level + 1} unlock is met"
+            : $"{expInto} / {expNeeded} EXP";
         _totalLabel.Text = $"Total EXP: {totalExp:N0}";
     }
 }

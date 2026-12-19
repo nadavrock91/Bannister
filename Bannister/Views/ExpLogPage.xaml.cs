@@ -95,13 +95,17 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
 
     private async Task RefreshStatsAsync()
     {
-        var totalExp = await _db.GetTotalExpForGameAsync(_auth.CurrentUsername, _gameId);
+        var totals = await new ExpService(_db).GetExpTotalsAsync(_auth.CurrentUsername, _gameId);
         var todayExp = await _db.GetExpEarnedTodayAsync(_auth.CurrentUsername, _gameId);
         var weekExp = await _db.GetExpEarnedThisWeekAsync(_auth.CurrentUsername, _gameId);
 
-        System.Diagnostics.Debug.WriteLine($"ExpLogPage: Stats - Total: {totalExp}, Today: {todayExp}, Week: {weekExp}");
+        System.Diagnostics.Debug.WriteLine($"ExpLogPage: Stats - Effective: {totals.EffectiveExp}, Held: {totals.HeldExp}, Today: {todayExp}, Week: {weekExp}");
 
-        lblTotalExp.Text = totalExp.ToString("N0");
+        lblTotalExp.Text = totals.HeldExp > 0
+            ? $"{totals.EffectiveExp:N0} ({totals.HeldExp:N0} held)"
+            : totals.EffectiveExp.ToString("N0");
+        lblTotalExp.FontSize = totals.HeldExp > 0 ? 13 : 18;
+        lblTotalExp.LineBreakMode = LineBreakMode.WordWrap;
         lblTodayExp.Text = todayExp.ToString("N0");
         lblWeekExp.Text = weekExp.ToString("N0");
     }

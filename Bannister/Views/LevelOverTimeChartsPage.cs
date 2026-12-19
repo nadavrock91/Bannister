@@ -13,6 +13,7 @@ public class LevelOverTimeChartsPage : Bannister.Views.ModeThemedPage
     private readonly AuthService _auth;
     private readonly GameService _games;
     private readonly DatabaseService _db;
+    private readonly ExpService _exp;
 
     private FlexLayout _chartsGrid;
 
@@ -21,6 +22,7 @@ public class LevelOverTimeChartsPage : Bannister.Views.ModeThemedPage
         _auth = auth;
         _games = games;
         _db = db;
+        _exp = new ExpService(db);
 
         Title = "Level Over Time";
 
@@ -144,9 +146,10 @@ public class LevelOverTimeChartsPage : Bannister.Views.ModeThemedPage
         {
             // Calculate level data points
             var chartData = CalculateLevelChartData(logs);
+            int currentLevel = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
+            chartData.Add(new ChartDataPoint { Date = DateTime.UtcNow, Value = currentLevel });
             
             // Current level
-            int currentLevel = chartData.Count > 0 ? chartData.Last().Value : 1;
 
             stack.Children.Add((new Label
             {
