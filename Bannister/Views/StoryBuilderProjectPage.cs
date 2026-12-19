@@ -15,6 +15,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private readonly QuickAccessActionService _quickAccess;
     private readonly bool _compact;
     private readonly Picker _stripPicker = new();
+    private readonly Button _importTarget = MediaDialogs.Button("Importing to: Start frame");
     private readonly Picker _pageSizePicker = new();
     private readonly Label _pageLabel = MediaDialogs.Label("", ThemeKey.PageText2, 12);
     private readonly Entry _goPage = MediaDialogs.StyleEntry(new Entry
@@ -30,6 +31,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private readonly Label _quotaFrames = MediaDialogs.Label("", ThemeKey.CardText2, 12);
     private readonly Label _quotaAttempts = MediaDialogs.Label("", ThemeKey.CardText2, 12);
     private View? _quotaBar;
+    private View? _quotaStartControls;
+    private View? _quotaAttemptControls;
     private readonly HashSet<string> _selected = [];
     private ScrollView? _slotScroll;
     private List<StoryFrame> _pageFrames = [];
@@ -61,7 +64,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         if (!_project.ReviewFolderInitialized)
         {
             _project.ReviewTargetStripId = ActiveStrip.Id;
-            _project.ReviewTargetPosition = CurrentTargetPosition;
+            _project.ReviewTargetPosition = SelectedImportTargetPosition;
             _project.ReviewFolderInitialized = true;
         }
 
@@ -108,6 +111,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             bar.Children.Add(button);
         }
         Add("Import grids", ImportAsync, ThemeKey.SuccessButtonBackground);
+        _importTarget.Clicked += async (_, _) => await RunAsync(ShowImportTargetAsync);
+        bar.Children.Add(_importTarget);
         _stripPicker.Title = "Active strip";
         _stripPicker.WidthRequest = 175;
         MediaDialogs.StylePicker(_stripPicker);
@@ -118,7 +123,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             _project.ActiveStripId = _project.Strips[_stripPicker.SelectedIndex].Id;
             _project.SelectedSlot = -1;
             _store.ApplyLastQuotaChoice(_project, ActiveStrip);
-            SelectCurrentFrameFolder();
+            SelectImportTargetFolder();
             await _store.SaveAsync(_project);
             RefreshStrip(); RefreshFrames();
         };
@@ -163,6 +168,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         var import = MediaDialogs.Button("Import grids", ThemeKey.SuccessButtonBackground);
         import.Padding = new Thickness(8, 0);
         import.Clicked += async (_, _) => await RunAsync(ImportAsync);
+        _importTarget.Text = "To: Start frame ▾";
+        _importTarget.FontSize = 12;
+        _importTarget.Padding = new Thickness(5, 0);
+        _importTarget.Clicked += async (_, _) => await RunAsync(ShowImportTargetAsync);
         _stripPicker.Title = "Active strip";
         _stripPicker.HorizontalOptions = LayoutOptions.Fill;
         MediaDialogs.StylePicker(_stripPicker);
@@ -173,7 +182,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             _project.ActiveStripId = _project.Strips[_stripPicker.SelectedIndex].Id;
             _project.SelectedSlot = -1;
             _store.ApplyLastQuotaChoice(_project, ActiveStrip);
-            SelectCurrentFrameFolder();
+            SelectImportTargetFolder();
             await _store.SaveAsync(_project);
             RefreshStrip(); RefreshFrames();
         };
@@ -182,9 +191,13 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star),
             new ColumnDefinition(GridLength.Auto)
         } };
+        top.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        top.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         top.Add(import, 0, 0);
-        top.Add(_stripPicker, 1, 0);
+        top.Add(_importTarget, 1, 0);
         top.Add(QuickAccessMenuButton.Create(this, _quickAccess, () => _project.Username), 2, 0);
+        top.Add(_stripPicker, 0, 1);
+        Grid.SetColumnSpan(_stripPicker, 3);
 
         var previous = MediaDialogs.Button("←", ThemeKey.NeutralButtonBackground);
         var next = MediaDialogs.Button("→", ThemeKey.NeutralButtonBackground);
@@ -416,6 +429,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _project.Strips.Add(strip);
         _project.ActiveStripId = strip.Id;
         _project.SelectedSlot = -1;
+        SelectImportTargetFolder();
         await SaveRefreshAsync();
     }
 
@@ -427,6 +441,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             SlotCaptions = [.. original.SlotCaptions], SlotAttempts = [.. original.SlotAttempts],
             StartGridCount = original.StartGridCount,
             CurrentFrameAttempts = original.CurrentFrameAttempts,
+            ImportTargetPosition = original.ImportTargetPosition,
             FrameGridAttempts = new Dictionary<int, int>(original.FrameGridAttempts),
             StartImageFile = original.StartImageFile };
         var defaults = _store.LastQuotaChoice(_project.Username);
@@ -435,6 +450,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         copy.BlockPlacingUntilQuota = defaults.BlockPlacing;
         copy.HasQuotaChoice = true;
         _project.Strips.Add(copy); _project.ActiveStripId = copy.Id;
+        SelectImportTargetFolder();
         await SaveRefreshAsync();
     }
 
@@ -538,6 +554,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _updatingPicker = true;
         _stripPicker.ItemsSource = _project.Strips.Select(strip => strip.Name).ToList();
         _stripPicker.SelectedIndex = _project.Strips.FindIndex(strip => strip.Id == _project.ActiveStripId);
+        RefreshImportTargetButton();
         _pageSizePicker.SelectedItem = (_project.ReviewPageSize is 12 or 24 or 48 or 96
             ? _project.ReviewPageSize : 24).ToString();
         _updatingPicker = false;
@@ -547,7 +564,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private void RefreshFrames()
     {
-        RefreshFrameFolders();
+        RefreshFrameFolders(preserveSelection: true);
         var gridDates = _project.Grids.ToDictionary(grid => grid.Id, grid => grid.ImportedUtc);
         var liveSourceIds = _project.Frames.Where(frame => !frame.IsCandidateCopy)
             .Select(frame => frame.Id).ToHashSet();
@@ -602,10 +619,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         UpdatePageLabel();
     }
 
-    private void SelectCurrentFrameFolder()
+    private void SelectImportTargetFolder()
     {
         _project.ReviewTargetStripId = ActiveStrip.Id;
-        _project.ReviewTargetPosition = CurrentTargetPosition;
+        _project.ReviewTargetPosition = SelectedImportTargetPosition;
         _project.ReviewCandidatesOnly = false;
         _project.ReviewPage = 1;
     }
@@ -618,6 +635,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 frame.TargetStripId == ActiveStrip.Id && frame.TargetPosition >= 0 &&
                 (!frame.IsCandidateCopy || !liveSourceIds.Contains(frame.CandidateSourceFrameId)))
             .Select(frame => frame.TargetPosition).Distinct().OrderBy(position => position).ToList();
+        if (!positions.Contains(SelectedImportTargetPosition))
+            positions.Add(SelectedImportTargetPosition);
         if (preserveSelection && _project.ReviewTargetStripId == ActiveStrip.Id &&
             _project.ReviewTargetPosition >= 0 &&
             !positions.Contains(_project.ReviewTargetPosition))
@@ -673,6 +692,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private void RefreshStrip()
     {
         var strip = ActiveStrip;
+        RefreshImportTargetButton();
         _stripTitle.Text = strip.DerivedFromStripId.Length == 0
             ? $"{strip.Name} · {strip.Slots.Count} slots"
             : $"{strip.Name} · from {_project.Strips.FirstOrDefault(other => other.Id == strip.DerivedFromStripId)?.Name ?? "another strip"} · {strip.Slots.Count} slots";

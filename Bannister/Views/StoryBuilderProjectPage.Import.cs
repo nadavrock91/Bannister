@@ -47,15 +47,9 @@ public sealed partial class StoryBuilderProjectPage
         });
         var extra = new VerticalStackLayout { Spacing = 8 };
         string targetStripId = ActiveStrip.Id;
-        int defaultTarget = CurrentTargetPosition;
-        int maxTarget = Math.Max(30, Math.Max(ActiveStrip.Slots.Count + 1,
-            _project.QuotaPresets.FirstOrDefault(item => item.Id == ActiveStrip.QuotaPresetId)?.TotalFrames ?? 0));
-        var targetPicker = MediaDialogs.StylePicker(new Picker { Title = "Grid target",
-            ItemsSource = Enumerable.Range(0, maxTarget).Select(index =>
-                index == 0 ? "Start frame" : $"Frame {index + 1}").ToList(),
-            SelectedIndex = Math.Clamp(defaultTarget, 0, maxTarget - 1) });
-        extra.Children.Add(MediaDialogs.Label("This grid is for", ThemeKey.CardText1));
-        extra.Children.Add(targetPicker);
+        int targetPosition = SelectedImportTargetPosition;
+        extra.Children.Add(MediaDialogs.Label($"Importing to {ImportTargetName(targetPosition)}",
+            ThemeKey.CardText1));
         var rowModeControl = _compact
             ? (Layout)new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap }
             : new HorizontalStackLayout { Spacing = 8 };
@@ -117,7 +111,6 @@ public sealed partial class StoryBuilderProjectPage
             OutputAsync = async output =>
             {
                 panelSave = null;
-                int targetPosition = Math.Max(0, targetPicker.SelectedIndex);
                 var targetStrip = _project.Strips.First(item => item.Id == targetStripId);
                 var configuration = new StoryGridPreset
                 {
@@ -135,12 +128,8 @@ public sealed partial class StoryBuilderProjectPage
                     targetStripId, targetPosition);
                 if (targetPosition == 0) targetStrip.StartGridCount++;
                 else
-                {
-                    int attempts = targetStrip.FrameGridAttempts.GetValueOrDefault(targetPosition,
-                        targetPosition == CurrentTargetPosition ? targetStrip.CurrentFrameAttempts : 0) + 1;
-                    targetStrip.FrameGridAttempts[targetPosition] = attempts;
-                    if (targetPosition == CurrentTargetPosition) targetStrip.CurrentFrameAttempts = attempts;
-                }
+                    SetTargetAttempts(targetStrip, targetPosition,
+                        TargetAttempts(targetStrip, targetPosition) + 1);
                 _project.ReviewTargetStripId = targetStripId;
                 _project.ReviewTargetPosition = targetPosition;
                 _project.ReviewCandidatesOnly = false;

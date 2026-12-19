@@ -14,6 +14,68 @@ public sealed partial class StoryBuilderProjectPage
         ActiveStrip.Slots.Count == 0 || ActiveStrip.Slots[0] == null
             ? 0 : NextEmptyPosition(ActiveStrip);
 
+    private int DefaultImportTargetPosition
+    {
+        get
+        {
+            if (ActiveStrip.Slots.Count == 0 || ActiveStrip.Slots[0] == null) return 0;
+            for (int position = 1; position < ActiveStrip.Slots.Count; position++)
+                if (ActiveStrip.Slots[position] == null) return position;
+            return CurrentTargetPosition;
+        }
+    }
+
+    private int SelectedImportTargetPosition =>
+        ActiveStrip.ImportTargetPosition is int position &&
+        position >= 0 && position <= NextEmptyPosition(ActiveStrip)
+            ? position : DefaultImportTargetPosition;
+
+    private static string ImportTargetName(int position) =>
+        position == 0 ? "Start frame" : $"Frame {position + 1}";
+
+    private void RefreshImportTargetButton() =>
+        _importTarget.Text = (_compact ? "To: " : "Importing to: ") +
+            ImportTargetName(SelectedImportTargetPosition) + " ▾";
+
+    private async Task ShowImportTargetAsync()
+    {
+        var strip = ActiveStrip;
+        int next = NextEmptyPosition(strip);
+        var body = new VerticalStackLayout { Spacing = 5 };
+        var done = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        void AddChoice(int position, string hint)
+        {
+            var button = MediaDialogs.Button($"{ImportTargetName(position)} · {hint}");
+            button.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(position);
+            };
+            body.Children.Add(button);
+        }
+        AddChoice(0, strip.Slots.Count > 0 && strip.Slots[0] != null ? "placed" : "empty");
+        for (int position = 1; position < strip.Slots.Count; position++)
+            AddChoice(position, strip.Slots[position] == null ? "empty" : "placed");
+        AddChoice(next, "next new frame");
+        var back = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        back.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        popup = ViewportPopup.Show(this, body, back,
+            MediaDialogs.Label("Import target", ThemeKey.CardText1, 18), 480, 620);
+        int? selected = await done.Task;
+        if (selected == null) return;
+        strip.ImportTargetPosition = selected;
+        SelectImportTargetFolder();
+        await _store.SaveAsync(_project);
+        RefreshImportTargetButton();
+        RefreshQuotaBar();
+        RefreshFrames();
+    }
+
     private static string CandidateKey(string stripId, int position) =>
         $"{stripId}:{position}";
 
@@ -26,14 +88,22 @@ public sealed partial class StoryBuilderProjectPage
     private bool IsCandidate(StoryFrame frame, int position) =>
         frame.CandidateTargets.Contains(CandidateKey(ActiveStrip.Id, position));
 
-    private int TargetAttempts(int position) =>
-        ActiveStrip.FrameGridAttempts.TryGetValue(position, out int count) ? count :
-            position == CurrentTargetPosition ? ActiveStrip.CurrentFrameAttempts : 0;
+    private int TargetAttempts(int position) => TargetAttempts(ActiveStrip, position);
 
-    private void SetTargetAttempts(int position, int count)
+    private int TargetAttempts(StoryStrip strip, int position) =>
+        strip.FrameGridAttempts.TryGetValue(position, out int count) ? count :
+            position < strip.Slots.Count ? strip.AttemptsAt(position) :
+            position == NextEmptyPosition(strip) ? strip.CurrentFrameAttempts : 0;
+
+    private void SetTargetAttempts(int position, int count) =>
+        SetTargetAttempts(ActiveStrip, position, count);
+
+    private void SetTargetAttempts(StoryStrip strip, int position, int count)
     {
-        ActiveStrip.FrameGridAttempts[position] = Math.Max(0, count);
-        if (position == CurrentTargetPosition) ActiveStrip.CurrentFrameAttempts = Math.Max(0, count);
+        strip.FrameGridAttempts[position] = Math.Max(0, count);
+        if (position > 0 && position < strip.Slots.Count)
+            strip.SetAttempts(position, count);
+        if (position == NextEmptyPosition(strip)) strip.CurrentFrameAttempts = Math.Max(0, count);
     }
 
     private bool PlacingBlocked()
@@ -109,11 +179,13 @@ public sealed partial class StoryBuilderProjectPage
         }
         else if (choice == "Pick existing frame") frame = await PickExistingFrameAsync();
         if (frame == null) return;
+        int selectedTarget = SelectedImportTargetPosition;
         bool followedCurrentFolder = _project.ReviewTargetStripId == ActiveStrip.Id &&
-            _project.ReviewTargetPosition == CurrentTargetPosition;
+            _project.ReviewTargetPosition == selectedTarget;
         if (ActiveStrip.Slots.Count == 0) ActiveStrip.InsertSlot(0, frame.Id);
         else ActiveStrip.Slots[0] = frame.Id;
-        if (followedCurrentFolder) SelectCurrentFrameFolder();
+        if (selectedTarget == 0) ActiveStrip.ImportTargetPosition = null;
+        if (followedCurrentFolder) SelectImportTargetFolder();
         _project.SelectedSlot = 0;
         await SaveStripAsync();
         RefreshFrames();
@@ -205,9 +277,10 @@ public sealed partial class StoryBuilderProjectPage
             return null;
         }
         int previousTarget = CurrentTargetPosition;
+        int selectedTarget = SelectedImportTargetPosition;
         int previousAttempts = previousTarget > 0 ? TargetAttempts(previousTarget) : 0;
         bool followedCurrentFolder = _project.ReviewTargetStripId == strip.Id &&
-            _project.ReviewTargetPosition == previousTarget;
+            _project.ReviewTargetPosition == selectedTarget;
         if (createsSlot)
         {
             if (previousTarget > 0) strip.FrameGridAttempts.Remove(previousTarget);
@@ -226,7 +299,8 @@ public sealed partial class StoryBuilderProjectPage
             strip.CurrentFrameAttempts = strip.FrameGridAttempts.GetValueOrDefault(CurrentTargetPosition);
         }
         else strip.Slots[slot.Value] = frame.Id; // Keep this slot's attempt history.
-        if (followedCurrentFolder) SelectCurrentFrameFolder();
+        if (selectedTarget == slot.Value) strip.ImportTargetPosition = null;
+        if (followedCurrentFolder) SelectImportTargetFolder();
         _project.SelectedSlot = slot.Value;
         await SaveStripAsync();
         return slot.Value;

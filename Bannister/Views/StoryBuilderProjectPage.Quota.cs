@@ -7,7 +7,7 @@ public sealed partial class StoryBuilderProjectPage
     private View BuildQuotaBar()
     {
         var row = new HorizontalStackLayout { Spacing = 12 };
-        void AddCounter(Label label, Func<int> value, Action<int> set, bool startCounter)
+        View AddCounter(Label label, Func<int> value, Action<int> set, bool startCounter)
         {
             var group = new HorizontalStackLayout { Spacing = 3, VerticalOptions = LayoutOptions.Center };
             group.Children.Add(label);
@@ -20,7 +20,6 @@ public sealed partial class StoryBuilderProjectPage
                 button.Padding = new Thickness(0);
                 button.Clicked += async (_, _) => await RunAsync(async () =>
                 {
-                    if (startCounter && ActiveStrip.Slots.Count > 0 && ActiveStrip.Slots[0] != null) return;
                     set(Math.Max(0, value() + step));
                     await SaveStripAsync();
                 });
@@ -35,8 +34,7 @@ public sealed partial class StoryBuilderProjectPage
             {
                 var preset = _project.QuotaPresets.FirstOrDefault(item =>
                     item.Id == ActiveStrip.QuotaPresetId);
-                if (preset == null || startCounter && ActiveStrip.Slots.Count > 0 &&
-                    ActiveStrip.Slots[0] != null) return;
+                if (preset == null) return;
                 int quota = startCounter ? preset.GridsBeforeStart : preset.AttemptsPerFrame;
                 if (value() >= quota) return;
                 set(quota);
@@ -44,12 +42,13 @@ public sealed partial class StoryBuilderProjectPage
             });
             group.Children.Add(max);
             row.Children.Add(group);
+            return group;
         }
-        AddCounter(_quotaStart, () => ActiveStrip.StartGridCount,
+        _quotaStartControls = AddCounter(_quotaStart, () => ActiveStrip.StartGridCount,
             count => ActiveStrip.StartGridCount = count, true);
         row.Children.Add(_quotaFrames);
-        AddCounter(_quotaAttempts, () => TargetAttempts(CurrentTargetPosition),
-            count => SetTargetAttempts(CurrentTargetPosition, count), false);
+        _quotaAttemptControls = AddCounter(_quotaAttempts, () => TargetAttempts(SelectedImportTargetPosition),
+            count => SetTargetAttempts(SelectedImportTargetPosition, count), false);
         _quotaBar = new ScrollView { Orientation = ScrollOrientation.Horizontal,
             HeightRequest = _compact ? 38 : 42, Content = row };
         return _quotaBar;
@@ -62,14 +61,17 @@ public sealed partial class StoryBuilderProjectPage
         if (_quotaBar == null) return;
         _quotaBar.IsVisible = preset != null;
         if (preset == null) return;
+        int target = SelectedImportTargetPosition;
+        if (_quotaStartControls != null) _quotaStartControls.IsVisible = target == 0;
+        if (_quotaAttemptControls != null) _quotaAttemptControls.IsVisible = target > 0;
         bool startChosen = strip.Slots.Count > 0 && strip.Slots[0] != null;
         int filled = strip.Slots.Skip(1).Count(id => id != null);
-        _quotaStart.Text = $"Grids {strip.StartGridCount} / {preset.GridsBeforeStart}" +
+        _quotaStart.Text = $"Start frame · Grids {strip.StartGridCount} / {preset.GridsBeforeStart}" +
             (startChosen ? " · done" : strip.StartGridCount >= preset.GridsBeforeStart ? " · choose now" : "");
         _quotaFrames.Text = $"Frames {filled} / {preset.TotalFrames}" +
             (filled >= preset.TotalFrames ? " · quota" : "");
-        int currentAttempts = TargetAttempts(CurrentTargetPosition);
-        _quotaAttempts.Text = $"Attempts {currentAttempts} / {preset.AttemptsPerFrame}" +
+        int currentAttempts = target > 0 ? TargetAttempts(target) : 0;
+        _quotaAttempts.Text = $"{ImportTargetName(target)} · Attempts {currentAttempts} / {preset.AttemptsPerFrame}" +
             (currentAttempts >= preset.AttemptsPerFrame ? " · choose now" : "");
         _quotaStart.ThemeColor(Label.TextColorProperty,
             startChosen || strip.StartGridCount == preset.GridsBeforeStart ? ThemeKey.SuccessText :
