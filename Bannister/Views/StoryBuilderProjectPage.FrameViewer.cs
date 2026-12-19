@@ -17,6 +17,8 @@ public sealed partial class StoryBuilderProjectPage
         var placeChoice = MediaDialogs.Button("Place…", ThemeKey.SuccessButtonBackground);
         var replace = MediaDialogs.Button("Replace…", ThemeKey.InfoButtonBackground);
         var candidate = MediaDialogs.Button("☆ Candidate");
+        var global = MediaDialogs.Button("◇ Global", ThemeKey.HighlightIndigo);
+        global.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
             () => { index = Math.Max(0, index - 1); Display(); return Task.CompletedTask; },
@@ -34,10 +36,10 @@ public sealed partial class StoryBuilderProjectPage
         footer.Children.Add(navigation.NextButton);
         if (_compact)
         {
-            foreach (var button in new[] { select, placeEnd, placeChoice, replace, candidate })
+            foreach (var button in new[] { select, placeEnd, placeChoice, replace, candidate, global })
             { button.FontSize = 12; button.Padding = new Thickness(7, 0); }
         }
-        foreach (var button in new[] { select, placeEnd, placeChoice, replace, candidate })
+        foreach (var button in new[] { select, placeEnd, placeChoice, replace, candidate, global })
             footer.Children.Add(button);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
@@ -50,6 +52,7 @@ public sealed partial class StoryBuilderProjectPage
             status.Text = "";
             select.Text = _selected.Contains(frame.Id) ? "Selected" : "Select";
             candidate.Text = IsCandidate(frame, CandidateActionPositionFor(frame)) ? "★ Candidate" : "☆ Candidate";
+            global.Text = IsGlobalCandidate(frame) ? "◆ Global" : "◇ Global";
             placeEnd.IsVisible = !PlacingBlocked();
             placeChoice.IsVisible = !PlacingBlocked();
             replace.IsVisible = ActiveStrip.Slots.Count > 0;
@@ -66,6 +69,18 @@ public sealed partial class StoryBuilderProjectPage
                 return;
             }
             candidate.Text = IsCandidate(frame, CandidateActionPositionFor(frame)) ? "★ Candidate" : "☆ Candidate";
+        });
+        global.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            var frame = page[index];
+            status.Text = await ToggleGlobalCandidateAsync(frame);
+            if (!_project.Frames.Contains(frame) || IsGlobalView && !IsGlobalCandidate(frame))
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult();
+                return;
+            }
+            global.Text = IsGlobalCandidate(frame) ? "◆ Global" : "◇ Global";
         });
         select.Clicked += (_, _) =>
         {

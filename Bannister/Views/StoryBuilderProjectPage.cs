@@ -260,7 +260,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private View CreateTile()
     {
-        var tile = new Grid { HeightRequest = _compact ? 220 : 320,
+        var tile = new Grid { HeightRequest = _compact ? 255 : 340,
             RowSpacing = 3, RowDefinitions = { new RowDefinition(GridLength.Star),
                 new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) } };
         var surround = (new Frame { Padding = 2, CornerRadius = 7, HasShadow = false,
@@ -282,14 +282,21 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
             .ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText);
         tile.Add(badge, 0, 0);
+        var globalBadge = (new Label { Text = "◆ Global", Padding = new Thickness(5, 2),
+            FontSize = 11, IsVisible = false, HorizontalOptions = LayoutOptions.Start,
+            VerticalOptions = LayoutOptions.Start })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightIndigo)
+            .ThemeColor(Label.TextColorProperty, ThemeKey.HighlightIndigoText);
+        tile.Add(globalBadge, 0, 0);
         var source = MediaDialogs.Label("", ThemeKey.PageText2, 11);
         if (_compact) { source.MaxLines = 2; source.LineBreakMode = LineBreakMode.TailTruncation; }
         source.SetBinding(Label.TextProperty, nameof(FrameTile.Source));
         tile.Add(source, 0, 1);
         var buttons = new Grid { RowSpacing = 3,
-            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) },
+            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Auto) },
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
-            new ColumnDefinition(GridLength.Star), new ColumnDefinition(new GridLength(38)) },
+                new ColumnDefinition(GridLength.Star) },
             ColumnSpacing = 3 };
         var select = MediaDialogs.Button("Select");
         if (_compact) select.FontSize = 12;
@@ -307,23 +314,29 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         buttons.Add(select, 0, 0);
         var place = MediaDialogs.Button("Place", ThemeKey.SuccessButtonBackground);
         if (_compact) place.FontSize = 12;
-        var candidate = MediaDialogs.Button("☆", ThemeKey.SecondaryButtonBackground);
+        var candidate = MediaDialogs.Button("☆ Candidate", ThemeKey.SecondaryButtonBackground);
+        var global = MediaDialogs.Button("◇ Global", ThemeKey.HighlightIndigo);
+        global.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
         var replace = MediaDialogs.Button("Replace…", ThemeKey.InfoButtonBackground);
         if (_compact) { replace.FontSize = 12; replace.HeightRequest = 36; }
-        candidate.Padding = new Thickness(0);
-        candidate.FontSize = 17;
+        candidate.Padding = new Thickness(3, 0);
+        global.Padding = new Thickness(3, 0);
+        candidate.FontSize = _compact ? 10 : 12;
+        global.FontSize = _compact ? 10 : 12;
         void UpdateTileVisual(FrameTile item)
         {
             select.Text = _selected.Contains(item.Frame.Id) ? "Selected" : "Select";
             bool marked = IsCandidate(item.Frame, CandidateActionPositionFor(item.Frame));
+            bool globalMarked = IsGlobalCandidate(item.Frame);
             bool blocked = PlacingBlocked();
-            place.Text = blocked ? (marked ? "★ Candidate" : "☆ Candidate") : "Place";
-            candidate.Text = marked ? "★" : "☆";
-            candidate.IsVisible = !blocked;
-            Grid.SetColumnSpan(place, blocked ? 2 : 1);
+            place.IsVisible = !blocked;
+            candidate.Text = marked ? "★ Candidate" : "☆ Candidate";
+            global.Text = globalMarked ? "◆ Global" : "◇ Global";
             replace.IsEnabled = ActiveStrip.Slots.Count > 0;
             badge.IsVisible = marked;
+            globalBadge.IsVisible = globalMarked;
             surround.ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty,
+                globalMarked ? ThemeKey.HighlightIndigo :
                 marked ? ThemeKey.WarningText : ThemeKey.Separator);
         }
         surround.BindingContextChanged += (_, _) =>
@@ -346,8 +359,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             if ((sender as Button)?.BindingContext is FrameTile item)
                 await RunAsync(async () =>
                 {
-                    if (PlacingBlocked()) await ToggleCandidateAsync(item.Frame);
-                    else await PlaceAsync(item.Frame);
+                    await PlaceAsync(item.Frame);
                     item.RefreshVisual?.Invoke();
                 });
         };
@@ -364,15 +376,29 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                     item.RefreshVisual?.Invoke();
                 });
         };
+        global.BindingContextChanged += (_, _) =>
+        {
+            if (global.BindingContext is FrameTile item) UpdateTileVisual(item);
+        };
+        global.Clicked += async (sender, _) =>
+        {
+            if ((sender as Button)?.BindingContext is FrameTile item)
+                await RunAsync(async () =>
+                {
+                    await ToggleGlobalCandidateAsync(item.Frame);
+                    item.RefreshVisual?.Invoke();
+                });
+        };
         replace.Clicked += async (sender, _) =>
         {
             if ((sender as Button)?.BindingContext is FrameTile item)
                 await RunAsync(async () => { await PlaceAsync(item.Frame, replaceOnly: true); });
         };
         buttons.Add(place, 1, 0);
-        buttons.Add(candidate, 2, 0);
-        buttons.Add(replace, 0, 1);
-        Grid.SetColumnSpan(replace, 3);
+        buttons.Add(candidate, 0, 1);
+        buttons.Add(global, 1, 1);
+        buttons.Add(replace, 0, 2);
+        Grid.SetColumnSpan(replace, 2);
         tile.Add(buttons, 0, 2);
         return surround;
     }
@@ -572,7 +598,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             .Where(item => item.frame.Review != "Rejected")
             .Where(item => _project.ReviewCandidatesOnly
                 ? item.frame.IsCandidateCopy &&
-                  IsCandidate(item.frame, _project.ReviewTargetPosition)
+                  HasCandidateKey(item.frame, _project.ReviewTargetPosition)
                 : (!item.frame.IsCandidateCopy ||
                    !liveSourceIds.Contains(item.frame.CandidateSourceFrameId)) &&
                   (_project.ReviewTargetStripId.Length == 0 ||
@@ -596,6 +622,9 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             var grid = _project.Grids.FirstOrDefault(item => item.Id == frame.GridId);
             string source = grid == null ? round :
                 $"{round} · {grid.OriginalName} · R{frame.Row + 1} C{frame.Column + 1}";
+            if (IsGlobalView)
+                source = (frame.TargetPosition < 0 ? "Unsorted" :
+                    ImportTargetName(frame.TargetPosition)) + " · " + source;
             return new FrameTile(frame, _store.ImagePath(_project, frame.ThumbnailFile), source);
         }));
         _frames.ItemsSource = _visibleTiles;
@@ -643,9 +672,12 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             positions.Add(_project.ReviewTargetPosition);
         var candidateCounts = _project.Frames.Where(frame => frame.IsCandidateCopy &&
                 frame.Review != "Rejected" && frame.TargetStripId == ActiveStrip.Id &&
-                frame.TargetPosition >= 0 && IsCandidate(frame, frame.TargetPosition))
+                frame.TargetPosition >= 0 && HasCandidateKey(frame, frame.TargetPosition))
             .GroupBy(frame => frame.TargetPosition)
             .ToDictionary(group => group.Key, group => group.Count());
+        int globalCount = _project.Frames.Count(frame => frame.IsCandidateCopy &&
+            frame.TargetStripId == ActiveStrip.Id && frame.Review != "Rejected" &&
+            HasCandidateKey(frame, StoryStripStore.GlobalCandidatePosition));
         if (_project.ReviewTargetStripId == ActiveStrip.Id && !_project.ReviewCandidatesOnly &&
             !positions.Contains(_project.ReviewTargetPosition))
         {
@@ -654,13 +686,19 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             _project.ReviewCandidatesOnly = false;
         }
         _folderChips.Children.Clear();
-        void AddChip(string text, string stripId, int position, bool candidates = false)
+        void AddChip(string text, string stripId, int position, bool candidates = false,
+            bool global = false)
         {
             bool selected = _project.ReviewTargetStripId == stripId &&
                 _project.ReviewTargetPosition == position &&
                 _project.ReviewCandidatesOnly == candidates;
-            var button = MediaDialogs.Button(text, selected ? ThemeKey.ButtonPrimaryBackground :
-                ThemeKey.SecondaryButtonBackground);
+            var button = MediaDialogs.Button(text, global ? ThemeKey.HighlightIndigo :
+                selected ? ThemeKey.ButtonPrimaryBackground : ThemeKey.SecondaryButtonBackground);
+            if (global)
+            {
+                button.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
+                button.FontAttributes = selected ? FontAttributes.Bold : FontAttributes.None;
+            }
             button.FontSize = 12;
             button.Padding = new Thickness(8, 0);
             button.HeightRequest = _compact ? 38 : 42;
@@ -675,6 +713,9 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             _folderChips.Children.Add(button);
         }
         AddChip("All", "", -1);
+        if (globalCount > 0)
+            AddChip($"◆ Global {globalCount}", ActiveStrip.Id,
+                StoryStripStore.GlobalCandidatePosition, true, true);
         foreach (int position in positions.Union(candidateCounts.Keys).OrderBy(value => value))
         {
             string title = position == 0 ? "Start frame" : $"Frame {position + 1}";

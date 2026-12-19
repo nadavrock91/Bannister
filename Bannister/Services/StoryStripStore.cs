@@ -210,6 +210,7 @@ public sealed class StoryStrip
 
 public sealed class StoryStripStore
 {
+    public const int GlobalCandidatePosition = -2;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static string Root => Path.Combine(FileSystem.AppDataDirectory, "StoryStrips");
@@ -333,7 +334,8 @@ public sealed class StoryStripStore
         var copy = new StoryFrame
         {
             IsCandidateCopy = true, CandidateSourceFrameId = sourceId,
-            CandidateTargets = [key], TargetStripId = stripId, TargetPosition = position,
+            CandidateTargets = [key], TargetStripId = stripId,
+            TargetPosition = position == GlobalCandidatePosition ? source.TargetPosition : position,
             Row = source.Row, Column = source.Column, ImportedUtc = DateTime.UtcNow,
             Review = "Candidate"
         };

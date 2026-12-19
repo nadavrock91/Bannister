@@ -85,8 +85,23 @@ public sealed partial class StoryBuilderProjectPage
             : frame.TargetStripId == ActiveStrip.Id && frame.TargetPosition >= 0
                 ? frame.TargetPosition : CurrentTargetPosition;
 
-    private bool IsCandidate(StoryFrame frame, int position) =>
+    private bool HasCandidateKey(StoryFrame frame, int position) =>
         frame.CandidateTargets.Contains(CandidateKey(ActiveStrip.Id, position));
+
+    private bool IsCandidate(StoryFrame frame, int position)
+    {
+        if (HasCandidateKey(frame, position)) return true;
+        string sourceId = frame.IsCandidateCopy ? frame.CandidateSourceFrameId : frame.Id;
+        return _project.Frames.Any(copy => copy.IsCandidateCopy &&
+            copy.CandidateSourceFrameId == sourceId && HasCandidateKey(copy, position));
+    }
+
+    private bool IsGlobalView => _project.ReviewCandidatesOnly &&
+        _project.ReviewTargetStripId == ActiveStrip.Id &&
+        _project.ReviewTargetPosition == StoryStripStore.GlobalCandidatePosition;
+
+    private bool IsGlobalCandidate(StoryFrame frame) =>
+        IsCandidate(frame, StoryStripStore.GlobalCandidatePosition);
 
     private int TargetAttempts(int position) => TargetAttempts(ActiveStrip, position);
 
@@ -129,6 +144,25 @@ public sealed partial class StoryBuilderProjectPage
         string name = position == 0 ? "Start frame" : $"Frame {position + 1}";
         string message = marked ? $"Removed from {name} candidates" :
             $"Added to {name} candidates";
+        _candidateStatus.Text = message;
+        _ = ClearCandidateStatusAsync(message);
+        return message;
+    }
+
+    private async Task<string> ToggleGlobalCandidateAsync(StoryFrame frame)
+    {
+        bool marked = IsGlobalCandidate(frame);
+        if (marked)
+            await _store.RemoveCandidateAsync(_project, frame, ActiveStrip.Id,
+                StoryStripStore.GlobalCandidatePosition);
+        else
+            await _store.AddCandidateAsync(_project, frame, ActiveStrip.Id,
+                StoryStripStore.GlobalCandidatePosition);
+        RefreshFrameFolders(preserveSelection: true);
+        if (!_project.Frames.Contains(frame) || IsGlobalView && !IsGlobalCandidate(frame))
+            RemoveVisibleTile(frame);
+        else RefreshVisibleTile(frame);
+        string message = marked ? "Removed from Global candidates" : "Added to Global candidates";
         _candidateStatus.Text = message;
         _ = ClearCandidateStatusAsync(message);
         return message;
