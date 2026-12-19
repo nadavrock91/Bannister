@@ -142,6 +142,7 @@ public sealed class StoryFrame
     public List<string> CandidateTargets { get; set; } = [];
     public bool IsCandidateCopy { get; set; }
     public string CandidateSourceFrameId { get; set; } = "";
+    public string SourceName { get; set; } = "";
     public string ImageFile { get; set; } = "";
     public string ThumbnailFile { get; set; } = "";
     public string FullResolutionFile { get; set; } = "";
@@ -336,6 +337,9 @@ public sealed class StoryStripStore
             IsCandidateCopy = true, CandidateSourceFrameId = sourceId,
             CandidateTargets = [key], TargetStripId = stripId,
             TargetPosition = position == GlobalCandidatePosition ? source.TargetPosition : position,
+            RoundId = source.RoundId, GridId = source.GridId,
+            SourceName = source.SourceName.Length > 0 ? source.SourceName :
+                project.Grids.FirstOrDefault(grid => grid.Id == source.GridId)?.OriginalName ?? "",
             Row = source.Row, Column = source.Column, ImportedUtc = DateTime.UtcNow,
             Review = "Candidate"
         };

@@ -1,4 +1,5 @@
 using Bannister.Services;
+using CommunityToolkit.Maui.Behaviors;
 using System.Collections.ObjectModel;
 
 namespace Bannister.Views;
@@ -258,9 +259,36 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         await SaveFramesAsync();
     }
 
+    private static Button FrameIconButton(string icon, string description,
+        ThemeKey background = ThemeKey.SecondaryButtonBackground)
+    {
+        var button = MediaDialogs.Button(icon, background);
+        button.FontSize = 17;
+        button.Padding = new Thickness(0);
+        button.MinimumWidthRequest = 0;
+        button.MinimumHeightRequest = 0;
+        button.HeightRequest = 32;
+        ToolTipProperties.SetText(button, description);
+#if WINDOWS
+        button.FontFamily = "Segoe UI Emoji";
+#endif
+#if ANDROID
+        button.Behaviors.Add(new TouchBehavior
+        {
+            LongPressDuration = 500,
+            LongPressCommand = new Command(() =>
+            {
+                Android.Widget.Toast.MakeText(Android.App.Application.Context,
+                    description, Android.Widget.ToastLength.Short)?.Show();
+            })
+        });
+#endif
+        return button;
+    }
+
     private View CreateTile()
     {
-        var tile = new Grid { HeightRequest = _compact ? 255 : 340,
+        var tile = new Grid { HeightRequest = _compact ? 152 : 220,
             RowSpacing = 3, RowDefinitions = { new RowDefinition(GridLength.Star),
                 new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto) } };
         var surround = (new Frame { Padding = 2, CornerRadius = 7, HasShadow = false,
@@ -276,62 +304,61 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         };
         image.GestureRecognizers.Add(tap);
         tile.Add(image, 0, 0);
-        var badge = (new Label { Text = "★ Candidate", Padding = new Thickness(5, 2),
+        var badge = (new Label { Text = "\u2605 Candidate", Padding = new Thickness(5, 2),
             FontSize = 11, IsVisible = false, HorizontalOptions = LayoutOptions.End,
             VerticalOptions = LayoutOptions.Start })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
             .ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText);
         tile.Add(badge, 0, 0);
-        var globalBadge = (new Label { Text = "◆ Global", Padding = new Thickness(5, 2),
+        var globalBadge = (new Label { Text = "\u25C6 Global", Padding = new Thickness(5, 2),
             FontSize = 11, IsVisible = false, HorizontalOptions = LayoutOptions.Start,
             VerticalOptions = LayoutOptions.Start })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightIndigo)
             .ThemeColor(Label.TextColorProperty, ThemeKey.HighlightIndigoText);
         tile.Add(globalBadge, 0, 0);
         var source = MediaDialogs.Label("", ThemeKey.PageText2, 11);
-        if (_compact) { source.MaxLines = 2; source.LineBreakMode = LineBreakMode.TailTruncation; }
+        source.MaxLines = 1;
+        source.LineBreakMode = LineBreakMode.TailTruncation;
         source.SetBinding(Label.TextProperty, nameof(FrameTile.Source));
         tile.Add(source, 0, 1);
-        var buttons = new Grid { RowSpacing = 3,
-            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto) },
+        var buttons = new Grid { ColumnSpacing = 2,
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Star) },
-            ColumnSpacing = 3 };
-        var select = MediaDialogs.Button("Select");
-        if (_compact) select.FontSize = 12;
+                new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star) } };
+        var select = FrameIconButton("\U0001F446", "Select");
         select.BindingContextChanged += (_, _) =>
         {
             if (select.BindingContext is FrameTile item)
-                select.Text = _selected.Contains(item.Frame.Id) ? "Selected" : "Select";
+                select.ThemeColor(VisualElement.BackgroundColorProperty,
+                    _selected.Contains(item.Frame.Id) ? ThemeKey.ButtonPrimaryBackground :
+                    ThemeKey.SecondaryButtonBackground);
         };
         select.Clicked += (sender, _) =>
         {
             if ((sender as Button)?.BindingContext is not FrameTile item) return;
             if (!_selected.Add(item.Frame.Id)) _selected.Remove(item.Frame.Id);
-            select.Text = _selected.Contains(item.Frame.Id) ? "Selected" : "Select";
+            select.ThemeColor(VisualElement.BackgroundColorProperty,
+                _selected.Contains(item.Frame.Id) ? ThemeKey.ButtonPrimaryBackground :
+                ThemeKey.SecondaryButtonBackground);
         };
         buttons.Add(select, 0, 0);
-        var place = MediaDialogs.Button("Place", ThemeKey.SuccessButtonBackground);
-        if (_compact) place.FontSize = 12;
-        var candidate = MediaDialogs.Button("☆ Candidate", ThemeKey.SecondaryButtonBackground);
-        var global = MediaDialogs.Button("◇ Global", ThemeKey.HighlightIndigo);
+        var place = FrameIconButton("\u2935", "Place into strip", ThemeKey.SuccessButtonBackground);
+        var candidate = FrameIconButton("\u2606", "Frame candidate");
+        var global = FrameIconButton("\u2606\u2606", "Global candidate", ThemeKey.HighlightIndigo);
         global.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
-        var replace = MediaDialogs.Button("Replace…", ThemeKey.InfoButtonBackground);
-        if (_compact) { replace.FontSize = 12; replace.HeightRequest = 36; }
-        candidate.Padding = new Thickness(3, 0);
-        global.Padding = new Thickness(3, 0);
-        candidate.FontSize = _compact ? 10 : 12;
-        global.FontSize = _compact ? 10 : 12;
+        var replace = FrameIconButton("\U0001F504", "Replace a slot", ThemeKey.InfoButtonBackground);
         void UpdateTileVisual(FrameTile item)
         {
-            select.Text = _selected.Contains(item.Frame.Id) ? "Selected" : "Select";
+            select.ThemeColor(VisualElement.BackgroundColorProperty,
+                _selected.Contains(item.Frame.Id) ? ThemeKey.ButtonPrimaryBackground :
+                ThemeKey.SecondaryButtonBackground);
             bool marked = IsCandidate(item.Frame, CandidateActionPositionFor(item.Frame));
             bool globalMarked = IsGlobalCandidate(item.Frame);
             bool blocked = PlacingBlocked();
             place.IsVisible = !blocked;
-            candidate.Text = marked ? "★ Candidate" : "☆ Candidate";
-            global.Text = globalMarked ? "◆ Global" : "◇ Global";
+            buttons.ColumnDefinitions[1].Width = blocked ? new GridLength(0) : GridLength.Star;
+            candidate.Text = marked ? "\u2605" : "\u2606";
+            global.Text = globalMarked ? "\u2605\u2605" : "\u2606\u2606";
             replace.IsEnabled = ActiveStrip.Slots.Count > 0;
             badge.IsVisible = marked;
             globalBadge.IsVisible = globalMarked;
@@ -395,10 +422,9 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
                 await RunAsync(async () => { await PlaceAsync(item.Frame, replaceOnly: true); });
         };
         buttons.Add(place, 1, 0);
-        buttons.Add(candidate, 0, 1);
-        buttons.Add(global, 1, 1);
-        buttons.Add(replace, 0, 2);
-        Grid.SetColumnSpan(replace, 2);
+        buttons.Add(candidate, 2, 0);
+        buttons.Add(global, 3, 0);
+        buttons.Add(replace, 4, 0);
         tile.Add(buttons, 0, 2);
         return surround;
     }
@@ -617,14 +643,9 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _pageFrames = frames.Skip((_project.ReviewPage - 1) * size).Take(size).ToList();
         _visibleTiles = new ObservableCollection<FrameTile>(_pageFrames.Select(frame =>
         {
-            string round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId)?.Name
-                ?? "Imported frame";
-            var grid = _project.Grids.FirstOrDefault(item => item.Id == frame.GridId);
-            string source = grid == null ? round :
-                $"{round} · {grid.OriginalName} · R{frame.Row + 1} C{frame.Column + 1}";
-            if (IsGlobalView)
-                source = (frame.TargetPosition < 0 ? "Unsorted" :
-                    ImportTargetName(frame.TargetPosition)) + " · " + source;
+            string target = frame.TargetPosition < 0 ? "Unsorted" :
+                ImportTargetName(frame.TargetPosition);
+            string source = $"{target} · R{frame.Row + 1} C{frame.Column + 1}";
             return new FrameTile(frame, _store.ImagePath(_project, frame.ThumbnailFile), source);
         }));
         _frames.ItemsSource = _visibleTiles;
