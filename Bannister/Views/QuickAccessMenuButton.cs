@@ -40,6 +40,30 @@ internal static class QuickAccessMenuButton
         (new Label { Text = text, LineBreakMode = LineBreakMode.WordWrap })
         .ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty, ThemeKey.CardText1);
 
+    private static Frame TappableActionFrame(string title, string? secondary,
+        ThemeKey background, ThemeKey textColor)
+    {
+        var name = Label(title);
+        name.LineBreakMode = LineBreakMode.CharacterWrap;
+        name.HorizontalTextAlignment = TextAlignment.Center;
+        name.VerticalTextAlignment = TextAlignment.Center;
+        name.ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty, textColor);
+        View content = name;
+        if (secondary != null)
+        {
+            var detail = Label(secondary);
+            detail.FontSize = 12;
+            detail.HorizontalTextAlignment = TextAlignment.Center;
+            detail.ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty, textColor);
+            content = new VerticalStackLayout { Spacing = 2, Children = { name, detail } };
+        }
+        return (new Frame { Padding = new Thickness(10, 8), MinimumHeightRequest = 40,
+            CornerRadius = 8, HasShadow = false, HorizontalOptions = LayoutOptions.Fill,
+            Content = content })
+            .ThemeColor(VisualElement.BackgroundColorProperty, background)
+            .ThemeColor(Frame.BorderColorProperty, background);
+    }
+
     public static Button Create(ModeThemedPage page, QuickAccessActionService service, Func<string> username)
     {
         var button = (new Button
@@ -218,17 +242,7 @@ internal static class QuickAccessMenuButton
                 new ColumnDefinition(new GridLength(48)),
                 new ColumnDefinition(new GridLength(72))
             }, ColumnSpacing = 6 };
-            var title = Label(action.Title);
-            title.LineBreakMode = LineBreakMode.CharacterWrap;
-            title.HorizontalTextAlignment = TextAlignment.Center;
-            title.VerticalTextAlignment = TextAlignment.Center;
-            var run = (new Frame { Padding = new Thickness(10, 8),
-                MinimumHeightRequest = 40, CornerRadius = 8, HasShadow = false,
-                HorizontalOptions = LayoutOptions.Fill, Content = title })
-                .ThemeColor(VisualElement.BackgroundColorProperty, background)
-                .ThemeColor(Frame.BorderColorProperty, background);
-            title.ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty,
-                textColor);
+            var run = TappableActionFrame(action.Title, null, background, textColor);
             var runTap = new TapGestureRecognizer();
             runTap.Tapped += async (_, _) =>
             {
@@ -297,7 +311,7 @@ internal static class QuickAccessMenuButton
             add.Clicked += async (_, _) =>
             {
                 string query = (search.Text ?? "").ReplaceLineEndings("\n");
-                await AddAsync(page, service, username, categoryId is > 0 ? categoryId : null);
+                await AddAsync(page, service, username, categoryId);
                 await ReloadAsync();
                 ShowActions(categoryId, title, query);
             };
@@ -429,38 +443,62 @@ internal static class QuickAccessMenuButton
     }
 
     private static async Task<QuickAccessAction?> PickExistingAsync(ModeThemedPage page,
-        QuickAccessActionService service, string username)
+        QuickAccessActionService service, string username, int? initialCategoryId)
     {
         var choices = await service.GetAllAsync(username);
+        var categories = await service.GetCategoriesAsync(username);
+        var links = await service.GetCategoryLinksAsync(username);
+        var categoryIds = new List<int?> { null };
+        categoryIds.AddRange(categories.Select(category => (int?)category.Id));
+        categoryIds.Add(0);
+        int initialIndex = categoryIds.IndexOf(initialCategoryId);
         var done = new TaskCompletionSource<QuickAccessAction?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var body = new VerticalStackLayout { Spacing = 6 };
+        var header = new VerticalStackLayout { Spacing = 5,
+            Children = { Label("Copy from existing"), Label("Category") } };
+        var filter = (new Picker { Title = "Category",
+            ItemsSource = new[] { "All" }.Concat(categories.Select(category => category.Name))
+                .Append("Uncategorised").ToList(),
+            SelectedIndex = initialIndex >= 0 ? initialIndex : 0 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
         var search = (new Entry { Placeholder = "Search existing actions" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
+        header.Children.Add(filter);
+        header.Children.Add(Label("Search by name"));
+        header.Children.Add(search);
         var results = new VerticalStackLayout { Spacing = 5 };
-        body.Children.Add(search);
-        body.Children.Add(results);
         ViewportPopupHandle? popup = null;
         void Refresh()
         {
             results.Children.Clear();
             string query = (search.Text ?? "").ReplaceLineEndings(" ").Trim();
+            int? categoryId = filter.SelectedIndex >= 0 && filter.SelectedIndex < categoryIds.Count
+                ? categoryIds[filter.SelectedIndex] : null;
             foreach (var action in choices.Where(item =>
-                item.Title.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                item.Title.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                (categoryId == null || categoryId == 0 &&
+                    (links.GetValueOrDefault(item.Id)?.Count ?? 0) == 0 ||
+                    categoryId > 0 && links.GetValueOrDefault(item.Id)?.Contains(categoryId.Value) == true)))
             {
                 var selected = action;
-                var button = Button($"{action.Title} ({action.ActionType})");
-                button.Clicked += async (_, _) =>
+                var row = TappableActionFrame(action.Title, action.ActionType,
+                    ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+                var tap = new TapGestureRecognizer();
+                tap.Tapped += async (_, _) =>
                 {
                     if (popup != null) await popup.CloseAsync();
                     done.TrySetResult(selected);
                 };
-                results.Children.Add(button);
+                row.GestureRecognizers.Add(tap);
+                results.Children.Add(row);
             }
             if (results.Children.Count == 0) results.Children.Add(Label("No matching actions."));
         }
         search.TextChanged += (_, _) => Refresh();
+        filter.SelectedIndexChanged += (_, _) => Refresh();
         Refresh();
         var back = Button("← Back", ThemeKey.NeutralButtonBackground);
         back.Clicked += async (_, _) =>
@@ -468,7 +506,7 @@ internal static class QuickAccessMenuButton
             if (popup != null) await popup.CloseAsync();
             done.TrySetResult(null);
         };
-        popup = ViewportPopup.Show(page, body, back, Label("Copy from existing"), 600, 650);
+        popup = ViewportPopup.Show(page, results, back, header, 600, 650);
         return await done.Task;
     }
 
@@ -519,7 +557,7 @@ internal static class QuickAccessMenuButton
         var copy = Button("Copy from existing…");
         copy.Clicked += async (_, _) =>
         {
-            var source = await PickExistingAsync(page, service, username);
+            var source = await PickExistingAsync(page, service, username, initialCategoryId);
             if (source == null) return;
             title.Text = source.Title + " copy";
             kind.SelectedIndex = source.ActionType switch
@@ -554,7 +592,7 @@ internal static class QuickAccessMenuButton
             categoryChecks.Add((category.Id, box));
         }
         foreach (var category in await service.GetCategoriesAsync(username))
-            AddCategory(category, category.Id == initialCategoryId);
+            AddCategory(category, initialCategoryId > 0 && category.Id == initialCategoryId);
         body.Children.Add(checklist);
         var newName = (new Entry { Placeholder = "New category name" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
