@@ -630,6 +630,32 @@ public class ClipsExperimentService
             await conn.UpdateAsync(experimentItem);
     }
 
+    public async Task ApplyRevisedStepsAsync(ClipsExperimentItem item, string description,
+        IReadOnlyDictionary<string, string> stepTextChanges)
+    {
+        if (_db.IsReadOnly) throw new ReadOnlyDatabaseException(
+            "Experiment steps are read-only on this device.");
+        await InitAsync();
+        await EnsurePromptsMigratedAsync(item);
+        var conn = await _db.GetConnectionAsync();
+        int itemId = item.Id;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var prompts = db.Table<ClipsExperimentPrompt>()
+                .Where(prompt => prompt.ExperimentItemId == itemId).ToList();
+            foreach (var prompt in prompts)
+            {
+                if (prompt.IsMigrationMarker ||
+                    !stepTextChanges.TryGetValue(prompt.StepText ?? "", out string? revisedText))
+                    continue;
+                prompt.StepText = revisedText;
+                db.Update(prompt);
+            }
+            item.Description = description;
+            db.Update(item);
+        });
+    }
+
     public async Task<ClipsExperimentItem> DuplicateExperimentItemAsync(
         ClipsExperimentItem source,
         string newTitle)

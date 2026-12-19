@@ -3,6 +3,7 @@ using Bannister.Services;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 
 namespace Bannister.Views;
 
@@ -1245,8 +1246,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = FormatDateRange(item),
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-            stack.Children.Add(CreateStepsLlmButtons(item));
-            AddExperimentPromptCards(stack, item);
+            stack.Children.Add(CreateExperimentStepSection(item));
             if (isUpNext)
                 AddDynamicExperimentControls(stack, item);
 
@@ -1502,8 +1502,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 12
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
             AddPastEndDateNote(activeStack, activeItem, onCard: true);
-            activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
-            AddExperimentPromptCards(activeStack, activeItem);
+            activeStack.Children.Add(CreateExperimentStepSection(activeItem));
             AddDynamicExperimentControls(activeStack, activeItem);
             var activeButtons = new FlexLayout
             {
@@ -1943,8 +1942,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = FormatDateRange(item),
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-            stack.Children.Add(CreateStepsLlmButtons(item));
-            AddExperimentPromptCards(stack, item);
+            stack.Children.Add(CreateExperimentStepSection(item));
             stack.Children.Add((new Label
             {
                 Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
@@ -2452,6 +2450,27 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
         };
 
+    private View CreateExperimentStepSection(ClipsExperimentItem item)
+    {
+        var section = new VerticalStackLayout { Spacing = 6 };
+        void Render()
+        {
+            section.Children.Clear();
+            section.Children.Add(CreateStepsLlmButtons(item, RefreshSectionAsync));
+            AddExperimentPromptCards(section, item);
+        }
+        async Task RefreshSectionAsync()
+        {
+            double scrollY = _contentScroll.ScrollY;
+            _promptEntriesByItem[item.Id] = await _service.GetPromptsAsync(item);
+            Render();
+            Dispatcher.Dispatch(async () =>
+                await _contentScroll.ScrollToAsync(0, scrollY, false));
+        }
+        Render();
+        return section;
+    }
+
     private void AddExperimentPromptCards(VerticalStackLayout stack, ClipsExperimentItem item,
         Editor? editableSteps = null, View? stepTools = null, Func<Task>? refreshStructure = null)
     {
@@ -2788,9 +2807,13 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 if (afterExistingItemSaved != null)
                     await afterExistingItemSaved();
             },
-            titleEntry);
+            titleEntry,
+            existingItem,
+            revised => stepsEditor.Text = revised,
+            afterExistingItemSaved);
 
-    private View CreateStepsLlmButtons(ClipsExperimentItem item)
+    private View CreateStepsLlmButtons(ClipsExperimentItem item,
+        Func<Task>? afterSaved = null)
         => CreateStepsLlmButtons(
             () => item.Title,
             () => item.Description,
@@ -2799,14 +2822,19 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 item.Description = importedSteps;
                 await _service.SaveExperimentItemAsync(item);
                 await DisplayAlert("Steps Saved", "The experiment's steps in process were saved.", "OK");
-                await RefreshAsync();
-            });
+                if (afterSaved != null) await afterSaved();
+            },
+            existingItem: item,
+            afterRevisionApplied: afterSaved);
 
     private View CreateStepsLlmButtons(
         Func<string> getTitle,
         Func<string> getSteps,
         Func<string, Task> applyStepsAsync,
-        Entry? titleEntry = null)
+        Entry? titleEntry = null,
+        ClipsExperimentItem? existingItem = null,
+        Action<string>? setVisibleSteps = null,
+        Func<Task>? afterRevisionApplied = null)
     {
         var define = MakeButton(
             "Define Steps with LLM",
@@ -2817,6 +2845,15 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             ThemeKey.InfoBackground,
             ThemeKey.InfoText);
         import.IsVisible = !_service.IsReadOnly;
+        var revise = MakeButton("Revise steps with LLM", ThemeKey.InfoBackground,
+            ThemeKey.InfoText);
+        revise.IsVisible = existingItem != null;
+        revise.Clicked += async (_, _) =>
+        {
+            if (existingItem != null)
+                await ReviseStepsWithLlmAsync(existingItem, getTitle(), getSteps(),
+                    setVisibleSteps, afterRevisionApplied);
+        };
 
         void UpdateDefineState() =>
             define.IsEnabled = !string.IsNullOrWhiteSpace(getTitle());
@@ -2865,8 +2902,307 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
-            Children = { define, import }
+            Children = { define, revise, import }
         };
+    }
+
+    private static string RevisionNotesKey(ClipsExperimentItem item) =>
+        $"clips_experiment_revision_notes_{item.Username}_{item.Id}";
+
+    private static string RevisionIdsKey(ClipsExperimentItem item) =>
+        $"clips_experiment_revision_ids_{item.Username}_{item.Id}";
+
+    private static string RevisionNextIdKey(ClipsExperimentItem item) =>
+        $"clips_experiment_revision_next_id_{item.Username}_{item.Id}";
+
+    private static void SaveRevisionIds(ClipsExperimentItem item,
+        IReadOnlyList<(string Id, string Text)> identities)
+    {
+        Preferences.Default.Set(RevisionIdsKey(item), JsonSerializer.Serialize(
+            identities.Select(step => new[] { step.Id, step.Text }).ToList()));
+        int highest = identities.Select(step => int.TryParse(step.Id[1..], out int id)
+            ? id : 0).DefaultIfEmpty(0).Max();
+        Preferences.Default.Set(RevisionNextIdKey(item), Math.Max(highest + 1,
+            Preferences.Default.Get(RevisionNextIdKey(item), 1)));
+    }
+
+    private static List<(string Id, string Text)> GetRevisionIds(ClipsExperimentItem item,
+        IReadOnlyList<string> steps)
+    {
+        List<string[]> saved;
+        try
+        {
+            saved = JsonSerializer.Deserialize<List<string[]>>(
+                Preferences.Default.Get(RevisionIdsKey(item), "[]")) ?? [];
+        }
+        catch (JsonException) { saved = []; }
+        var available = saved.Where(row => row.Length >= 2 &&
+            Regex.IsMatch(row[0], @"^S\d+$", RegexOptions.IgnoreCase)).ToList();
+        int next = Math.Max(Preferences.Default.Get(RevisionNextIdKey(item), 1),
+            available.Select(row => int.TryParse(row[0][1..], out int id) ? id : 0)
+                .DefaultIfEmpty(0).Max() + 1);
+        var identities = new List<(string Id, string Text)>();
+        foreach (string step in steps)
+        {
+            int match = available.FindIndex(row => string.Equals(row[1], step,
+                StringComparison.OrdinalIgnoreCase));
+            string id = match >= 0 ? available[match][0].ToUpperInvariant() : $"S{next++}";
+            if (match >= 0) available.RemoveAt(match);
+            identities.Add((id, step));
+        }
+        SaveRevisionIds(item, identities);
+        return identities;
+    }
+
+    private static string BuildReviseStepsPrompt(string title,
+        IReadOnlyList<(string Id, string Text)> steps,
+        IReadOnlyList<ClipsExperimentPrompt> prompts, string notes)
+    {
+        var text = new StringBuilder();
+        text.AppendLine("Experiment: " + title.ReplaceLineEndings(" ").Trim());
+        text.AppendLine();
+        text.AppendLine("Current steps (IDs identify the existing steps):");
+        foreach (var step in steps)
+        {
+            text.AppendLine($"[{step.Id}] {step.Text}");
+            var titles = prompts.Where(prompt => string.Equals(prompt.StepText, step.Text,
+                StringComparison.OrdinalIgnoreCase)).Select(prompt => prompt.Title).ToList();
+            if (titles.Count > 0)
+                text.AppendLine("  Attached prompt titles (context only): " +
+                    string.Join("; ", titles));
+        }
+        text.AppendLine();
+        text.AppendLine("How I actually ran this experiment:");
+        text.AppendLine(notes.ReplaceLineEndings("\n").Trim());
+        text.AppendLine();
+        text.AppendLine("Rewrite the step list so it matches how I actually ran the experiment. " +
+            "Remove steps I did not do, edit steps that changed, add missing steps, and reorder " +
+            "steps into the real order. Keep each step one concise, concrete instruction in " +
+            "the same style. The attached prompt titles are context only; do not make them " +
+            "steps unless my notes say I did them.");
+        text.AppendLine("Return ONLY the revised list, one step per line in order. " +
+            "For each existing step you keep or edit, use its original ID in this exact format: " +
+            "[S3] <text>. For every added step use: [NEW] <text>. Omit removed steps. " +
+            "No commentary, headings, or code fences.");
+        return text.ToString();
+    }
+
+    private static bool TryParseRevisedSteps(string response,
+        IReadOnlyList<(string Id, string Text)> existing,
+        out List<(string Id, string Text)> revised, out string error)
+    {
+        revised = [];
+        error = "";
+        var known = existing.Select(step => step.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in response.ReplaceLineEndings("\n").Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("```", StringComparison.Ordinal)) continue;
+            line = line.TrimStart('*', '_').TrimStart();
+            line = Regex.Replace(line, @"^(?:(?:[-*+]\s+)|(?:#\s*\d+[.)]?\s*)|(?:\d+[.)]\s*))+", "");
+            var match = Regex.Match(line,
+                @"^(?:\*\*|__)?\[\s*(S\d+|NEW)\s*\](?:\*\*|__)?\s*(?:[-:]\s*)?(.+?)\s*$",
+                RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                if (line.Contains("[S", StringComparison.OrdinalIgnoreCase) ||
+                    line.Contains("[NEW", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = $"This step line is not in [S3] or [NEW] format: {raw.Trim()}";
+                    return false;
+                }
+                continue;
+            }
+            string id = match.Groups[1].Value.ToUpperInvariant();
+            string stepText = match.Groups[2].Value.Trim().Trim('*', '_', '`', ' ');
+            if (stepText.Length == 0)
+            {
+                error = $"The {id} line has no step text.";
+                return false;
+            }
+            if (id != "NEW" && !known.Contains(id))
+            {
+                error = $"{id} is not an ID in the current steps. Copy a fresh revision prompt.";
+                return false;
+            }
+            if (id != "NEW" && !used.Add(id))
+            {
+                error = $"{id} appears more than once. Each existing step can appear once.";
+                return false;
+            }
+            revised.Add((id, stepText));
+        }
+        if (revised.Count > 0) return true;
+        error = "No valid [S3] or [NEW] step lines were found. Paste the LLM's revised list.";
+        return false;
+    }
+
+    private async Task ReviseStepsWithLlmAsync(ClipsExperimentItem item,
+        string title, string currentSteps, Action<string>? setVisibleSteps,
+        Func<Task>? afterApplied)
+    {
+        var oldSteps = ClipsExperimentService.StepTexts(currentSteps);
+        var identities = GetRevisionIds(item, oldSteps);
+        var prompts = await _service.GetPromptsAsync(item);
+        var notes = MediaDialogs.StyleEditor(new Editor
+        {
+            Text = Preferences.Default.Get(RevisionNotesKey(item), ""),
+            Placeholder = "How did you actually run this experiment?",
+            MinimumHeightRequest = 190, AutoSize = EditorAutoSizeOption.TextChanges
+        });
+        notes.TextChanged += (_, _) => Preferences.Default.Set(RevisionNotesKey(item),
+            (notes.Text ?? "").ReplaceLineEndings("\n"));
+        var result = MediaDialogs.StyleEditor(new Editor
+        {
+            Placeholder = "Paste the revised [S3] / [NEW] list here",
+            MinimumHeightRequest = 180, AutoSize = EditorAutoSizeOption.TextChanges
+        });
+        var body = new VerticalStackLayout { Spacing = 8,
+            Children = { MediaDialogs.Label("How did you actually run this experiment?"),
+                notes, MediaDialogs.Label("LLM revised list"), result } };
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
+        var copy = MediaDialogs.Button("Copy prompt", ThemeKey.InfoButtonBackground);
+        var paste = MediaDialogs.Button("Paste result", ThemeKey.SuccessButtonBackground);
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        footer.Children.Add(copy);
+        footer.Children.Add(paste);
+        footer.Children.Add(cancel);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? dialog = null;
+        cancel.Clicked += async (_, _) =>
+        {
+            if (dialog != null) await dialog.CloseAsync();
+            closed.TrySetResult();
+        };
+        copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this,
+            BuildReviseStepsPrompt(title, identities, prompts, notes.Text ?? ""),
+            "Step revision prompt copied.");
+        paste.Clicked += async (_, _) =>
+        {
+            string pasted = (result.Text ?? "").ReplaceLineEndings("\n");
+            if (string.IsNullOrWhiteSpace(pasted))
+                pasted = (await Clipboard.Default.GetTextAsync() ?? "").ReplaceLineEndings("\n");
+            if (!TryParseRevisedSteps(pasted, identities, out var revised, out string error))
+            {
+                await MediaDialogs.NoticeAsync(this, "Cannot review revised steps", error);
+                return;
+            }
+            await ReviewRevisedStepsAsync(item, identities, revised,
+                async description =>
+                {
+                    setVisibleSteps?.Invoke(description);
+                    if (afterApplied != null) await afterApplied();
+                    if (dialog != null) await dialog.CloseAsync();
+                    closed.TrySetResult();
+                });
+        };
+        dialog = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Revise steps with LLM", ThemeKey.CardText1, 18), 720, 720);
+        await closed.Task;
+    }
+
+    private async Task ReviewRevisedStepsAsync(ClipsExperimentItem item,
+        IReadOnlyList<(string Id, string Text)> oldSteps,
+        IReadOnlyList<(string Id, string Text)> revised,
+        Func<string, Task> afterApplied)
+    {
+        var oldById = oldSteps.Select((step, index) => (step, index))
+            .ToDictionary(row => row.step.Id, StringComparer.OrdinalIgnoreCase);
+        var review = new VerticalStackLayout { Spacing = 7 };
+        int number = 0;
+        foreach (var step in revised)
+        {
+            number++;
+            string status;
+            if (step.Id == "NEW") status = "New";
+            else
+            {
+                var old = oldById[step.Id];
+                bool edited = !string.Equals(old.step.Text, step.Text, StringComparison.Ordinal);
+                bool moved = old.index != number - 1;
+                status = edited && moved ? "Edited · moved" : edited ? "Edited" :
+                    moved ? "Moved" : "Unchanged";
+            }
+            string label = step.Id == "NEW" ? $"{number}. [NEW] {step.Text}" :
+                $"{number}. [{step.Id}] {step.Text}";
+            review.Children.Add(MediaDialogs.Label($"{status}: {label}"));
+            if (step.Id != "NEW" && !string.Equals(oldById[step.Id].step.Text,
+                step.Text, StringComparison.Ordinal))
+                review.Children.Add(MediaDialogs.Label(
+                    $"Old: {oldById[step.Id].step.Text} → New: {step.Text}",
+                    ThemeKey.CardText2, 12));
+        }
+        var kept = revised.Where(step => step.Id != "NEW")
+            .Select(step => step.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var removed = oldSteps.Where(step => !kept.Contains(step.Id)).ToList();
+        review.Children.Add(MediaDialogs.Label($"Removed steps · {removed.Count}"));
+        foreach (var step in removed)
+            review.Children.Add(MediaDialogs.Label($"[{step.Id}] {step.Text}"));
+        if (_service.IsReadOnly)
+            review.Children.Add(MediaDialogs.Label("View only on this device. Apply on the primary device."));
+        var footer = new HorizontalStackLayout { Spacing = 8,
+            HorizontalOptions = LayoutOptions.End };
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var apply = MediaDialogs.Button("Apply", ThemeKey.SuccessButtonBackground);
+        apply.IsVisible = !_service.IsReadOnly;
+        footer.Children.Add(cancel);
+        footer.Children.Add(apply);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult();
+        };
+        apply.Clicked += async (_, _) =>
+        {
+            apply.IsEnabled = false;
+            try
+            {
+                var newById = revised.Where(step => step.Id != "NEW")
+                    .ToDictionary(step => step.Id, step => step.Text,
+                        StringComparer.OrdinalIgnoreCase);
+                var changes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var step in oldSteps)
+                {
+                    string replacement = newById.GetValueOrDefault(step.Id) ?? "";
+                    if (changes.TryGetValue(step.Text, out string? previous) &&
+                        !string.Equals(previous, replacement, StringComparison.Ordinal))
+                    {
+                        await MediaDialogs.NoticeAsync(this, "Cannot apply revision",
+                            "Two current steps have identical text but different revisions. " +
+                            "Rename one current step before revising.");
+                        return;
+                    }
+                    changes[step.Text] = replacement;
+                }
+                string description = string.Join("\n", revised.Select((step, index) =>
+                    $"{index + 1}. {step.Text}"));
+                await _service.ApplyRevisedStepsAsync(item, description, changes);
+                int nextId = Preferences.Default.Get(RevisionNextIdKey(item), 1);
+                var newIds = revised.Select(step =>
+                    (step.Id == "NEW" ? $"S{nextId++}" : step.Id, step.Text)).ToList();
+                SaveRevisionIds(item, newIds);
+                foreach (var step in oldSteps)
+                    if (newById.TryGetValue(step.Id, out string? replacement) &&
+                        _expandedPromptSteps.Remove($"{item.Id}:{step.Text}"))
+                        _expandedPromptSteps.Add($"{item.Id}:{replacement}");
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult();
+                await afterApplied(description);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Step revision failed: {ex}");
+                await MediaDialogs.NoticeAsync(this, "Could not apply revised steps", ex.Message);
+            }
+            finally { apply.IsEnabled = true; }
+        };
+        popup = ViewportPopup.Show(this, review, footer,
+            MediaDialogs.Label("Review revised steps", ThemeKey.CardText1, 18), 720, 720);
+        await done.Task;
     }
 
     private static string BuildDefineStepsPrompt(string title, string currentSteps)
