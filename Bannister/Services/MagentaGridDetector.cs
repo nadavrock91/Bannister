@@ -15,6 +15,11 @@ internal static class MagentaGridDetector
     private static bool IsSeparator(SKColor color) =>
         color.Red > 180 && color.Blue > 180 && color.Green < 90 && color.Alpha > 180;
 
+    // Anti-aliased separator pixels are pale pink and fail IsSeparator.
+    private static bool IsMagentaTint(SKColor color) => color.Alpha > 150 &&
+        color.Red > 105 && color.Blue > 105 &&
+        color.Red - color.Green > 25 && color.Blue - color.Green > 25;
+
     public static Result Detect(SKBitmap source)
     {
         int smallW = Math.Min(source.Width, 800);
@@ -22,6 +27,7 @@ internal static class MagentaGridDetector
         using var small = source.Resize(new SKImageInfo(smallW, smallH), SKFilterQuality.None)
             ?? throw new InvalidOperationException("Could not scan the grid image.");
         var horizontal = Refine(source, small, FindLines(small, horizontal: true, 0, small.Height), true);
+        horizontal = ExpandSoftEdges(source, horizontal, true, 0, source.Width);
         var rowBands = Bands(source.Height, horizontal);
         var rows = new List<IReadOnlyList<SKRectI>>();
         var verticalByRow = new List<IReadOnlyList<(int Start, int End)>>();
@@ -34,6 +40,7 @@ internal static class MagentaGridDetector
             var vertical = Refine(source, small,
                 FindLines(small, horizontal: false, smallTop, smallBottom),
                 false, top, bottom);
+            vertical = ExpandSoftEdges(source, vertical, false, top, bottom);
             foundLine |= vertical.Count > 0;
             verticalByRow.Add(vertical);
             var cells = new List<SKRectI>();
@@ -117,17 +124,46 @@ internal static class MagentaGridDetector
             });
     }
 
+    private static List<(int Start, int End)> ExpandSoftEdges(SKBitmap bitmap,
+        IReadOnlyList<(int Start, int End)> lines, bool horizontal, int crossStart, int crossEnd)
+    {
+        int length = horizontal ? bitmap.Height : bitmap.Width;
+        bool PredominantlyTinted(int axis)
+        {
+            int hits = 0;
+            for (int cross = crossStart; cross < crossEnd; cross++)
+                if (IsMagentaTint(bitmap.GetPixel(horizontal ? cross : axis,
+                        horizontal ? axis : cross))) hits++;
+            return hits >= Math.Ceiling((crossEnd - crossStart) * 0.50);
+        }
+        var expanded = new List<(int Start, int End)>();
+        foreach (var line in lines)
+        {
+            int start = line.Start, end = line.End;
+            int limit = Math.Max(12, (line.End - line.Start) * 2);
+            for (int step = 0; step < limit && start > 0 && PredominantlyTinted(start - 1); step++)
+                start--;
+            for (int step = 0; step < limit && end < length && PredominantlyTinted(end); step++)
+                end++;
+            expanded.Add((start, end));
+        }
+        return expanded;
+    }
+
     private static List<(int Start, int End)> Bands(int length,
         IReadOnlyList<(int Start, int End)> lines)
     {
         var bands = new List<(int Start, int End)>();
-        int position = 0;
+        const int safetyInset = 3;
+        int position = Math.Min(length, safetyInset);
         foreach (var line in lines)
         {
-            if (line.Start - position >= 8) bands.Add((position, line.Start));
-            position = Math.Max(position, line.End);
+            int beforeLine = Math.Max(position, line.Start - safetyInset);
+            if (beforeLine - position >= 8) bands.Add((position, beforeLine));
+            position = Math.Max(position, Math.Min(length, line.End + safetyInset));
         }
-        if (length - position >= 8) bands.Add((position, length));
+        int last = Math.Max(position, length - safetyInset);
+        if (last - position >= 8) bands.Add((position, last));
         return bands;
     }
 }

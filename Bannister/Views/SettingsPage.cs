@@ -640,6 +640,15 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         mainStack.Children.Add(resetIntroBtn);
 
+        mainStack.Children.Add((new Frame
+        {
+            Padding = 16,
+            CornerRadius = 12,
+            HasShadow = false,
+            Content = MagentaAutoCropSettingsView.Create(this)
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+            .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator));
+
         scrollView.Content = mainStack;
         Content = scrollView;
     }

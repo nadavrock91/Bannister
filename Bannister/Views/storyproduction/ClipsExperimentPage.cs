@@ -24,6 +24,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private readonly HashSet<string> _expandedPostGroups = new();
     private readonly HashSet<string> _expandedExperimentSections = new();
     private readonly HashSet<int> _expandedExperimentPrompts = new();
+    private readonly HashSet<string> _expandedPromptSteps = new(StringComparer.Ordinal);
+    private Dictionary<int, List<ClipsExperimentPrompt>> _promptEntriesByItem = new();
     private readonly HashSet<int> _selectedPostIds = new();
     private Button? _assignSelectedPostsButton;
     private VerticalStackLayout? _experimentSummaryContainer;
@@ -1243,7 +1245,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = FormatDateRange(item),
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-            stack.Children.Add(CreateStepsDisplay(item.Description));
             stack.Children.Add(CreateStepsLlmButtons(item));
             AddExperimentPrompts(stack, item);
             if (isUpNext)
@@ -1449,6 +1450,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     {
         var dataPoints = await _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id);
         var allItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
+        _promptEntriesByItem = new Dictionary<int, List<ClipsExperimentPrompt>>();
+        foreach (var experimentItem in allItems)
+            _promptEntriesByItem[experimentItem.Id] = await _service.GetPromptsAsync(experimentItem);
         var unrunItems = await _service.GetUnrunExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
         var queueSettings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername);
         var upNextLimit = Math.Max(0, queueSettings.GetLimit(DateTime.Today.DayOfWeek));
@@ -1498,7 +1502,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 12
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
             AddPastEndDateNote(activeStack, activeItem, onCard: true);
-            activeStack.Children.Add(CreateStepsDisplay(activeItem.Description));
             activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
             AddExperimentPrompts(activeStack, activeItem);
             AddDynamicExperimentControls(activeStack, activeItem);
@@ -1940,7 +1943,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 Text = FormatDateRange(item),
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-            stack.Children.Add(CreateStepsDisplay(item.Description));
             stack.Children.Add(CreateStepsLlmButtons(item));
             AddExperimentPrompts(stack, item);
             stack.Children.Add((new Label
@@ -2450,46 +2452,246 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
         };
 
+    private static View CreateEditableSteps(Editor source)
+    {
+        var list = new VerticalStackLayout { Spacing = 6 };
+        var values = ClipsExperimentService.StepTexts(source.Text ?? "");
+        bool syncing = false;
+        void SaveValues()
+        {
+            syncing = true;
+            source.Text = string.Join("\n", values.Select((text, index) =>
+                $"{index + 1}. {text.ReplaceLineEndings(" ")}"));
+            syncing = false;
+        }
+        void Render()
+        {
+            list.Children.Clear();
+            for (int index = 0; index < values.Count; index++)
+            {
+                int current = index;
+                var row = new VerticalStackLayout { Spacing = 3 };
+                row.Children.Add(CreateFieldLabel($"Step {index + 1}"));
+                var entry = MakeEntry("Step text");
+                entry.Text = values[index];
+                entry.TextChanged += (_, _) =>
+                {
+                    values[current] = (entry.Text ?? "").ReplaceLineEndings(" ");
+                    SaveValues();
+                };
+                row.Children.Add(entry);
+                var remove = MakeButton("Remove step", ThemeKey.ErrorButtonBackground,
+                    ThemeKey.ButtonPrimaryText);
+                remove.Clicked += (_, _) =>
+                {
+                    values.RemoveAt(current);
+                    SaveValues();
+                    Render();
+                };
+                row.Children.Add(remove);
+                list.Children.Add(row);
+            }
+            var add = MakeButton("Add step", ThemeKey.InfoBackground, ThemeKey.InfoText);
+            add.Clicked += (_, _) =>
+            {
+                values.Add("");
+                SaveValues();
+                Render();
+            };
+            list.Children.Add(add);
+        }
+        source.TextChanged += (_, _) =>
+        {
+            if (syncing) return;
+            values = ClipsExperimentService.StepTexts(source.Text ?? "");
+            Render();
+        };
+        Render();
+        return list;
+    }
+
     private void AddExperimentPrompts(
         VerticalStackLayout stack,
-        ClipsExperimentItem item)
+        ClipsExperimentItem item,
+        Func<Task>? refreshSection = null,
+        Func<string>? stepsSource = null)
     {
-        if (string.IsNullOrWhiteSpace(item.Prompts)) return;
-
-        var isExpanded = _expandedExperimentPrompts.Contains(item.Id);
-        var toggle = MakeButton(
-            $"{(isExpanded ? "▼" : "▶")} Prompts",
-            ThemeKey.NeutralButtonBackground,
-            ThemeKey.CardText1);
-        toggle.HorizontalOptions = LayoutOptions.Start;
-        toggle.Clicked += (_, _) =>
+        refreshSection ??= RefreshAsync;
+        var prompts = _promptEntriesByItem.GetValueOrDefault(item.Id) ?? [];
+        var steps = ClipsExperimentService.StepTexts(stepsSource?.Invoke() ?? item.Description);
+        stack.Children.Add(CreateFieldLabel("Steps and prompts"));
+        for (int index = 0; index < steps.Count; index++)
         {
-            if (isExpanded)
-                _expandedExperimentPrompts.Remove(item.Id);
-            else
-                _expandedExperimentPrompts.Add(item.Id);
-            _ = RefreshAsync();
+            string step = steps[index];
+            string key = $"{item.Id}:{step}";
+            var attached = prompts.Where(prompt =>
+                string.Equals(prompt.StepText, step, StringComparison.OrdinalIgnoreCase)).ToList();
+            var header = new Grid
+            {
+                ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto) },
+                ColumnSpacing = 8, Padding = new Thickness(6, 7)
+            };
+            header.Add((new Label
+            {
+                Text = $"{index + 1}. {step}",
+                FontSize = 13, LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+            if (attached.Count > 0)
+                header.Add((new Label { Text = $"📋 {attached.Count}", FontSize = 11 })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.InfoText), 1, 0);
+            header.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+            var tap = new TapGestureRecognizer();
+            tap.Tapped += async (_, _) =>
+            {
+                if (!_expandedPromptSteps.Add(key)) _expandedPromptSteps.Remove(key);
+                await refreshSection();
+            };
+            header.GestureRecognizers.Add(tap);
+            stack.Children.Add(header);
+            if (!_expandedPromptSteps.Contains(key)) continue;
+            foreach (var prompt in attached) AddPromptRow(stack, item, prompt, steps, refreshSection);
+            if (!_service.IsReadOnly)
+            {
+                var add = MakeButton("Add prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
+                add.Clicked += async (_, _) => await AddStepPromptAsync(item, step, refreshSection);
+                stack.Children.Add(add);
+            }
+        }
+        var unassigned = prompts.Where(prompt => string.IsNullOrWhiteSpace(prompt.StepText) ||
+            !steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase)).ToList();
+        string unassignedKey = $"{item.Id}:unassigned";
+        var unassignedToggle = MakeButton(
+            $"{(_expandedPromptSteps.Contains(unassignedKey) ? "▼" : "▶")} Unassigned prompts · {unassigned.Count}",
+            ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+        unassignedToggle.Clicked += async (_, _) =>
+        {
+            if (!_expandedPromptSteps.Add(unassignedKey)) _expandedPromptSteps.Remove(unassignedKey);
+            await refreshSection();
         };
-        stack.Children.Add(toggle);
-        if (!isExpanded) return;
+        stack.Children.Add(unassignedToggle);
+        if (_expandedPromptSteps.Contains(unassignedKey))
+        {
+            foreach (var prompt in unassigned) AddPromptRow(stack, item, prompt, steps, refreshSection);
+            if (!_service.IsReadOnly)
+            {
+                var add = MakeButton("Add unassigned prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
+                add.Clicked += async (_, _) => await AddStepPromptAsync(item, "", refreshSection);
+                stack.Children.Add(add);
+            }
+        }
+    }
 
-        stack.Children.Add((new Label
+    private void AddPromptRow(VerticalStackLayout stack, ClipsExperimentItem item,
+        ClipsExperimentPrompt prompt, IReadOnlyList<string> steps, Func<Task> refreshSection)
+    {
+        var body = new VerticalStackLayout { Spacing = 4, Padding = new Thickness(10, 4) };
+        body.Children.Add((new Label { Text = prompt.Title, FontAttributes = FontAttributes.Bold,
+            LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        body.Children.Add((new Label { Text = prompt.PromptText, FontSize = 12,
+            LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        var copy = MakeButton("Copy", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this,
+            prompt.PromptText, "Prompt copied.");
+        actions.Children.Add(copy);
+        if (!_service.IsReadOnly)
         {
-            Text = item.Prompts,
-            FontSize = 13,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-        var copy = MakeButton(
-            "Copy prompts",
-            ThemeKey.InfoBackground,
-            ThemeKey.InfoText);
-        copy.HorizontalOptions = LayoutOptions.Start;
-        copy.Clicked += async (_, _) =>
+            var edit = MakeButton("Edit", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+            edit.Clicked += async (_, _) => await EditStepPromptAsync(prompt, refreshSection);
+            actions.Children.Add(edit);
+            var move = MakeButton("Move to step…", ThemeKey.SecondaryButtonBackground,
+                ThemeKey.ButtonPrimaryText);
+            move.Clicked += async (_, _) => await MoveStepPromptAsync(prompt, steps, refreshSection);
+            actions.Children.Add(move);
+            var remove = MakeButton("Remove", ThemeKey.ErrorButtonBackground,
+                ThemeKey.ButtonPrimaryText);
+            remove.Clicked += async (_, _) =>
+            {
+                if (!await MediaDialogs.ConfirmAsync(this, "Remove prompt",
+                    $"Remove {prompt.Title}?", "Remove")) return;
+                await _service.DeletePromptAsync(prompt);
+                await refreshSection();
+            };
+            actions.Children.Add(remove);
+        }
+        body.Children.Add(actions);
+        stack.Children.Add(body);
+    }
+
+    private async Task AddStepPromptAsync(ClipsExperimentItem item, string step,
+        Func<Task> refreshSection)
+    {
+        string? source = await MediaDialogs.ChooseAsync(this, "Add prompt",
+            "Create a prompt or copy an existing Quick Access prompt.",
+            "New prompt", "Copy from Quick Access");
+        if (source == null) return;
+        string title;
+        string text;
+        if (source == "Copy from Quick Access")
         {
-            await Clipboard.SetTextAsync(item.Prompts.ReplaceLineEndings("\n"));
-            await DisplayAlert("Copied", "The experiment prompts were copied to the clipboard.", "OK");
-        };
-        stack.Children.Add(copy);
+            var quickAccess = Handler?.MauiContext?.Services.GetService<QuickAccessActionService>();
+            if (quickAccess == null) return;
+            var actions = (await quickAccess.GetAllAsync(_auth.CurrentUsername))
+                .Where(action => action.ActionType is "copy_to_clipboard" or "prompt_wrap")
+                .OrderBy(action => action.Title, StringComparer.OrdinalIgnoreCase).ToList();
+            if (actions.Count == 0)
+            {
+                await MediaDialogs.NoticeAsync(this, "No Quick Access prompts",
+                    "Create a Quick Access prompt first, or choose New prompt.");
+                return;
+            }
+            var choices = actions.Select((action, index) => $"{index + 1}. {action.Title}").ToArray();
+            string? choice = await MediaDialogs.ChooseAsync(this, "Copy Quick Access prompt",
+                "Choose a prompt to copy into this experiment.", choices);
+            int selected = Array.IndexOf(choices, choice);
+            if (selected < 0) return;
+            title = actions[selected].Title;
+            text = actions[selected].PromptText ?? "";
+        }
+        else
+        {
+            title = await MediaDialogs.TextAsync(this, "Prompt title", "") ?? "";
+            if (title.Length == 0) return;
+            text = await MediaDialogs.TextAsync(this, "Prompt text", "", multiline: true) ?? "";
+            if (text.Length == 0) return;
+        }
+        await _service.SavePromptAsync(new ClipsExperimentPrompt
+        {
+            ExperimentItemId = item.Id, Username = item.Username,
+            StepText = step, Title = title, PromptText = text,
+            SortOrder = (_promptEntriesByItem.GetValueOrDefault(item.Id)?.Count ?? 0) + 1
+        });
+        _expandedPromptSteps.Add(string.IsNullOrWhiteSpace(step) ? $"{item.Id}:unassigned" : $"{item.Id}:{step}");
+        await refreshSection();
+    }
+
+    private async Task EditStepPromptAsync(ClipsExperimentPrompt prompt, Func<Task> refreshSection)
+    {
+        string? title = await MediaDialogs.TextAsync(this, "Prompt title", prompt.Title);
+        if (title == null) return;
+        string? text = await MediaDialogs.TextAsync(this, "Prompt text", prompt.PromptText, multiline: true);
+        if (text == null) return;
+        prompt.Title = title;
+        prompt.PromptText = text;
+        await _service.SavePromptAsync(prompt);
+        await refreshSection();
+    }
+
+    private async Task MoveStepPromptAsync(ClipsExperimentPrompt prompt, IReadOnlyList<string> steps,
+        Func<Task> refreshSection)
+    {
+        string[] choices = ["Unassigned", .. steps.Select((step, index) => $"{index + 1}. {step}")];
+        string? choice = await MediaDialogs.ChooseAsync(this, "Move to step",
+            "Choose the destination for this prompt.", choices);
+        if (choice == null) return;
+        int index = Array.IndexOf(choices, choice);
+        if (index < 0) return;
+        prompt.StepText = index == 0 ? "" : steps[index - 1];
+        await _service.SavePromptAsync(prompt);
+        await refreshSection();
     }
 
     private View CreateStepsLlmButtons(
@@ -2539,6 +2741,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             "Import Steps",
             ThemeKey.InfoBackground,
             ThemeKey.InfoText);
+        import.IsVisible = !_service.IsReadOnly;
 
         void UpdateDefineState() =>
             define.IsEnabled = !string.IsNullOrWhiteSpace(getTitle());
@@ -2665,8 +2868,27 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task EditExperimentItemAsync(ClipsExperimentItem item)
     {
+        if (_service.IsReadOnly) return;
         var (title, steps, prompts, start, end) =
             CreateExperimentItemFields(item);
+        _promptEntriesByItem[item.Id] = await _service.GetPromptsAsync(item);
+        var editableSteps = CreateEditableSteps(steps);
+        var promptSection = new VerticalStackLayout { Spacing = 5 };
+        async Task RefreshPromptSectionAsync()
+        {
+            _promptEntriesByItem[item.Id] = await _service.GetPromptsAsync(item);
+            promptSection.Children.Clear();
+            AddExperimentPrompts(promptSection, item, RefreshPromptSectionAsync,
+                () => steps.Text ?? "");
+        }
+        AddExperimentPrompts(promptSection, item, RefreshPromptSectionAsync,
+            () => steps.Text ?? "");
+        steps.TextChanged += (_, _) =>
+        {
+            promptSection.Children.Clear();
+            AddExperimentPrompts(promptSection, item, RefreshPromptSectionAsync,
+                () => steps.Text ?? "");
+        };
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
@@ -2697,7 +2919,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 item.Title = title.Text.Trim();
                 item.Description = (steps.Text ?? "").ReplaceLineEndings("\n").Trim();
-                item.Prompts = (prompts.Text ?? "").ReplaceLineEndings("\n").Trim();
                 item.Mode = GetSelectedExperimentMode(modePicker);
                 item.StartDate = noDatesYet.IsChecked ? null : start.Date.Date;
                 item.EndDate = noDatesYet.IsChecked ? null : end.Date.Date;
@@ -2729,10 +2950,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 title,
                 CreateFieldLabel("Steps in process"),
-                steps,
+                editableSteps,
                 stepsLlmButtons,
-                CreateFieldLabel("Prompts"),
-                prompts,
+                promptSection,
                 CreateFieldLabel("Mode"),
                 modePicker,
                 noDatesRow,
@@ -2772,6 +2992,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             ThemeKey.NeutralButtonBackground,
             ThemeKey.CardText1);
         duplicate.HorizontalOptions = LayoutOptions.Start;
+        duplicate.IsVisible = !_service.IsReadOnly;
         duplicate.Clicked += async (_, _) =>
         {
             beforeDuplicate?.Invoke();

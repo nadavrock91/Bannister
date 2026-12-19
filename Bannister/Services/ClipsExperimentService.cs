@@ -1,4 +1,6 @@
 using Bannister.Models;
+using System.Text.RegularExpressions;
+using SQLite;
 
 namespace Bannister.Services;
 
@@ -11,16 +13,21 @@ public class ClipsExperimentService
     private bool _initialized;
 
     public ClipsExperimentService(DatabaseService db) => _db = db;
+    public bool IsReadOnly => _db.IsReadOnly;
 
     public async Task InitAsync()
     {
         if (_initialized) return;
+        if (_db.IsReadOnly) { _initialized = true; return; }
         var conn = await _db.GetConnectionAsync();
         await conn.CreateTableAsync<ClipsExperiment>();
         await conn.CreateTableAsync<ClipsPost>();
         try { await conn.ExecuteAsync("ALTER TABLE ClipsPost ADD COLUMN ExperimentItemId INTEGER"); } catch { }
         await conn.CreateTableAsync<ClipsDataPoint>();
         await conn.CreateTableAsync<ClipsExperimentItem>();
+        await conn.CreateTableAsync<ClipsExperimentPrompt>();
+        await conn.ExecuteAsync("UPDATE clips_experiment_prompts SET SortOrder = 0 WHERE SortOrder IS NULL");
+        await conn.ExecuteAsync("UPDATE clips_experiment_prompts SET IsMigrationMarker = 0 WHERE IsMigrationMarker IS NULL");
         await conn.CreateTableAsync<ClipsExperimentQueueSettings>();
         await conn.CreateTableAsync<ClipsExperimentPlatform>();
         await conn.CreateTableAsync<ClipsPostPlatformData>();
@@ -263,6 +270,108 @@ public class ClipsExperimentService
         return OrderExperimentItems(items);
     }
 
+    public static List<string> StepTexts(string description)
+    {
+        string normalized = (description ?? "").ReplaceLineEndings("\n");
+        var steps = normalized.Split('\n')
+            .Select(line => Regex.Match(line, @"^\s*\d+[.)]\s*(.+?)\s*$"))
+            .Where(match => match.Success)
+            .Select(match => match.Groups[1].Value.Trim()).ToList();
+        if (steps.Count == 0 && normalized.Trim().Length > 0) steps.Add(normalized.Trim());
+        return steps;
+    }
+
+    private static List<ClipsExperimentPrompt> LegacyPrompts(ClipsExperimentItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Prompts)) return [];
+        string text = item.Prompts.ReplaceLineEndings("\n");
+        string[] blocks = Regex.Split(text, @"\n[ \t]*\n+");
+        bool safeToSplit = blocks.Length > 1 && blocks.All(block =>
+        {
+            string first = block.Split('\n')[0].Trim();
+            return first.Length is >= 8 and <= 120 && !first.EndsWith('.') &&
+                block.Contains('\n');
+        });
+        if (!safeToSplit) blocks = [text];
+        return blocks.Select((block, index) => new ClipsExperimentPrompt
+        {
+            ExperimentItemId = item.Id, Username = item.Username,
+            Title = block.Split('\n')[0].Trim(), PromptText = block,
+            SortOrder = index
+        }).ToList();
+    }
+
+    private async Task EnsurePromptsMigratedAsync(ClipsExperimentItem item)
+    {
+        if (_db.IsReadOnly || item.Id == 0) return;
+        var conn = await _db.GetConnectionAsync();
+        int itemId = item.Id;
+        var marker = await conn.Table<ClipsExperimentPrompt>()
+            .Where(prompt => prompt.ExperimentItemId == itemId && prompt.IsMigrationMarker)
+            .FirstOrDefaultAsync();
+        if (marker != null) return;
+        var legacy = LegacyPrompts(item);
+        await conn.RunInTransactionAsync(db =>
+        {
+            foreach (var prompt in legacy) db.Insert(prompt);
+            db.Insert(new ClipsExperimentPrompt
+            {
+                ExperimentItemId = item.Id, Username = item.Username,
+                IsMigrationMarker = true
+            });
+        });
+    }
+
+    public async Task<List<ClipsExperimentPrompt>> GetPromptsAsync(ClipsExperimentItem item)
+    {
+        await InitAsync();
+        if (!_db.IsReadOnly) await EnsurePromptsMigratedAsync(item);
+        var conn = await _db.GetConnectionAsync();
+        try
+        {
+            int itemId = item.Id;
+            var rows = await conn.Table<ClipsExperimentPrompt>()
+                .Where(prompt => prompt.ExperimentItemId == itemId)
+                .OrderBy(prompt => prompt.SortOrder).ToListAsync();
+            if (_db.IsReadOnly && rows.Count == 0) return LegacyPrompts(item);
+            return rows.Where(prompt => !prompt.IsMigrationMarker).ToList();
+        }
+        catch (SQLiteException ex) when (_db.IsReadOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+             ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        {
+            return LegacyPrompts(item);
+        }
+    }
+
+    public async Task SavePromptAsync(ClipsExperimentPrompt prompt)
+    {
+        if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        if (prompt.Id == 0) await conn.InsertAsync(prompt);
+        else await conn.UpdateAsync(prompt);
+    }
+
+    public async Task DeletePromptAsync(ClipsExperimentPrompt prompt)
+    {
+        if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        await conn.DeleteAsync(prompt);
+    }
+
+    private async Task ReconcilePromptStepsAsync(ClipsExperimentItem item)
+    {
+        var valid = StepTexts(item.Description).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var prompt in await GetPromptsAsync(item))
+        {
+            if (string.IsNullOrWhiteSpace(prompt.StepText) || valid.Contains(prompt.StepText)) continue;
+            prompt.StepText = "";
+            await SavePromptAsync(prompt);
+        }
+    }
+
     public async Task<ClipsExperimentQueueSettings> GetQueueSettingsAsync(string username)
     {
         await InitAsync();
@@ -502,6 +611,17 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiments are read-only on this device.");
+        if (experimentItem.Id != 0)
+        {
+            var original = await conn.FindAsync<ClipsExperimentItem>(experimentItem.Id);
+            if (original != null)
+            {
+                await EnsurePromptsMigratedAsync(original);
+                if (!string.Equals(original.Description, experimentItem.Description, StringComparison.Ordinal))
+                    await ReconcilePromptStepsAsync(experimentItem);
+            }
+        }
         if (string.IsNullOrWhiteSpace(experimentItem.Status))
             experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
         if (experimentItem.Id == 0)
@@ -552,6 +672,17 @@ public class ClipsExperimentService
 
         var conn = await _db.GetConnectionAsync();
         await conn.InsertAsync(duplicate);
+        foreach (var prompt in await GetPromptsAsync(source))
+        {
+            prompt.Id = 0;
+            prompt.ExperimentItemId = duplicate.Id;
+            await conn.InsertAsync(prompt);
+        }
+        await conn.InsertAsync(new ClipsExperimentPrompt
+        {
+            ExperimentItemId = duplicate.Id, Username = duplicate.Username,
+            IsMigrationMarker = true
+        });
         return duplicate;
     }
 
@@ -561,7 +692,10 @@ public class ClipsExperimentService
         var conn = await _db.GetConnectionAsync();
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
         if (experimentItem != null)
+        {
+            await conn.ExecuteAsync("DELETE FROM clips_experiment_prompts WHERE ExperimentItemId = ?", id);
             await conn.DeleteAsync(experimentItem);
+        }
     }
 
     public async Task MarkExperimentItemRunAsync(int id)

@@ -57,6 +57,19 @@ public class ClipsExperimentItem
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
 }
 
+[Table("clips_experiment_prompts")]
+public class ClipsExperimentPrompt
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public int ExperimentItemId { get; set; }
+    public string Username { get; set; } = "";
+    public string StepText { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string PromptText { get; set; } = "";
+    public int SortOrder { get; set; }
+    public bool IsMigrationMarker { get; set; }
+}
+
 public static class ClipsExperimentItemStatus
 {
     public const string NotYetRun = "NotYetRun";

@@ -249,6 +249,10 @@ public class GridCuttingPage : ModeThemedPage
         stack.Children.Add(BuildGridSizeRow());
         if (_options.ShowSpacingOptions)
             stack.Children.Add(BuildSpacingRow());
+        var autoOptions = MediaDialogs.Button("Auto-crop magenta grids · options",
+            ThemeKey.InfoButtonBackground);
+        autoOptions.Clicked += async (_, _) => await ShowAutoCropOptionsAsync();
+        stack.Children.Add(autoOptions);
         stack.Children.Add(BuildSectionCard("Step 1 — Pick the grid image", BuildStep1Content()));
         stack.Children.Add(BuildSectionCard("Step 2 — Set cell size", BuildStep2Content()));
         stack.Children.Add(BuildSectionCard("Step 3 — Preview & Crop", BuildStep3Content()));
@@ -1120,9 +1124,18 @@ public class GridCuttingPage : ModeThemedPage
 
     private async Task<bool> ConfigureAutoCropAsync()
     {
-        string? choice = await MediaDialogs.ChooseAsync(this, "Auto-crop using magenta lines?",
-            "Detect magenta separator lines and cut each loaded image automatically?", "Yes", "No");
+        string mode = MagentaAutoCropPreferences.DefaultAnswer;
+        string? choice = mode == MagentaAutoCropPreferences.AlwaysAuto ? "Yes" :
+            mode == MagentaAutoCropPreferences.AlwaysManual ||
+            !MagentaAutoCropPreferences.AskWhenLoading ? "No" :
+            await AskAutoCropChoiceAsync();
         if (choice == null) return false;
+        if (choice == "No, and don't ask again")
+        {
+            MagentaAutoCropPreferences.AskWhenLoading = false;
+            MagentaAutoCropPreferences.DefaultAnswer = MagentaAutoCropPreferences.AlwaysManual;
+            choice = "No";
+        }
         _autoMode = choice == "Yes";
         _autoRects = null;
         if (!_autoMode) return true;
@@ -1137,6 +1150,70 @@ public class GridCuttingPage : ModeThemedPage
         _expectedCells = expected;
         Preferences.Default.Set("grid_cut_magenta_expected_cells", expected);
         return true;
+    }
+
+    private async Task<string?> AskAutoCropChoiceAsync()
+    {
+        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = new VerticalStackLayout { Spacing = 9 };
+        body.Children.Add(MediaDialogs.Label(MagentaAutoCropPreferences.Explanation,
+            ThemeKey.CardText2, 12));
+        var copy = MediaDialogs.Button("Copy instruction", ThemeKey.InfoButtonBackground);
+        copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this,
+            MagentaAutoCropPreferences.GeneratorInstruction, "Instruction copied.");
+        body.Children.Add(copy);
+        string group = "magenta-choice-" + Guid.NewGuid().ToString("N");
+        var yes = new RadioButton { GroupName = group, IsChecked = true };
+        var no = new RadioButton { GroupName = group };
+        var never = new RadioButton { GroupName = group };
+        void AddChoice(RadioButton radio, string label)
+        {
+            var text = MediaDialogs.Label(label);
+            var tap = new TapGestureRecognizer();
+            tap.Tapped += (_, _) => radio.IsChecked = true;
+            text.GestureRecognizers.Add(tap);
+            body.Children.Add(new HorizontalStackLayout { Spacing = 8,
+                Children = { radio, text } });
+        }
+        AddChoice(yes, "Yes");
+        AddChoice(no, "No");
+        AddChoice(never, "No, and don't ask again");
+        var footer = new HorizontalStackLayout { Spacing = 8,
+            HorizontalOptions = LayoutOptions.End };
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var proceed = MediaDialogs.Button("Continue", ThemeKey.SuccessButtonBackground);
+        footer.Children.Add(cancel);
+        footer.Children.Add(proceed);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            completion.TrySetResult(null);
+        };
+        proceed.Clicked += async (_, _) =>
+        {
+            string answer = never.IsChecked ? "No, and don't ask again" : no.IsChecked ? "No" : "Yes";
+            if (popup != null) await popup.CloseAsync();
+            completion.TrySetResult(answer);
+        };
+        popup = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Auto-crop using magenta lines?", ThemeKey.CardText1, 18), 620, 560);
+        return await completion.Task;
+    }
+
+    private async Task ShowAutoCropOptionsAsync()
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var close = MediaDialogs.Button("Close", ThemeKey.NeutralButtonBackground);
+        ViewportPopupHandle? popup = null;
+        close.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            completion.TrySetResult();
+        };
+        popup = ViewportPopup.Show(this, MagentaAutoCropSettingsView.Create(this), close,
+            MediaDialogs.Label("Auto-crop magenta grids", ThemeKey.CardText1, 18), 650, 600);
+        await completion.Task;
     }
 
     private async Task ProcessAutoCurrentAsync()
