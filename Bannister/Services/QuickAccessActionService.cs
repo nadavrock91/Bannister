@@ -76,6 +76,22 @@ public class QuickAccessActionService
         return true;
     }
 
+    public async Task<bool> UpdateVideoAsync(int id, string username, string title, string filePath)
+    {
+        if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }
+        await EnsureTableAsync();
+        var conn = await _db.GetConnectionAsync();
+        var action = await conn.Table<QuickAccessAction>()
+            .Where(item => item.Id == id && item.Username == username)
+            .FirstOrDefaultAsync();
+        if (action == null || action.ActionType != "open_video") return false;
+        if (action.Title == title && action.FilePath == filePath) return true;
+        action.Title = title;
+        action.FilePath = filePath;
+        await conn.UpdateAsync(action);
+        return true;
+    }
+
     public async Task<bool> SetFavoriteAsync(string username, int actionId, bool favorite)
     {
         if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return false; }

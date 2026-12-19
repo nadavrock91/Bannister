@@ -176,26 +176,13 @@ internal static class QuickAccessActionManager
                 buttons.Children.Add(star);
                 if (!service.IsReadOnly)
                 {
-                    if (action.ActionType is "prompt_wrap" or "copy_to_clipboard")
+                    var edit = ActionButton("Edit action / categories");
+                    edit.Clicked += async (_, _) =>
                     {
-                        var edit = ActionButton("Edit prompt / categories");
-                        edit.Clicked += async (_, _) =>
-                        {
-                            await EditAsync(page, service, username, action);
-                            await RefreshAsync();
-                        };
-                        buttons.Children.Add(edit);
-                    }
-                    else
-                    {
-                        var editCategories = ActionButton("Categories");
-                        editCategories.Clicked += async (_, _) =>
-                        {
-                            await EditCategoriesAsync(page, service, username, action);
-                            await RefreshAsync();
-                        };
-                        buttons.Children.Add(editCategories);
-                    }
+                        await EditAsync(page, service, username, action);
+                        await RefreshAsync();
+                    };
+                    buttons.Children.Add(edit);
                     var duplicate = ActionButton("Duplicate");
                     duplicate.Clicked += async (_, _) =>
                     {
@@ -258,26 +245,28 @@ internal static class QuickAccessActionManager
         await done.Task;
     }
 
-    private static async Task EditAsync(ModeThemedPage page, QuickAccessActionService service,
+    internal static async Task EditAsync(ModeThemedPage page, QuickAccessActionService service,
         string username, QuickAccessAction action)
     {
+        if (service.IsReadOnly) return;
         var (categorySelector, categoryChecks) = await CreateCategorySelectorAsync(service, username, action.Id);
         var title = (new Entry { Text = action.Title, Placeholder = "Action name" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
-        var prompt = (new Editor { Text = action.PromptText, Placeholder = "Prompt text",
+        bool isVideo = action.ActionType == "open_video";
+        var prompt = (new Editor { Text = isVideo ? action.FilePath : action.PromptText,
+            Placeholder = isVideo ? "Video file path" : "Prompt text",
             MinimumHeightRequest = 220, AutoSize = EditorAutoSizeOption.TextChanges })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
         var body = new VerticalStackLayout { Spacing = 7,
-            Children = { TextLabel("Name"), title, TextLabel("Prompt text"), prompt,
+            Children = { TextLabel("Name"), title,
+                TextLabel(isVideo ? "Video file path" : "Prompt text"), prompt,
                 TextLabel("Categories"), categorySelector } };
         var favorite = (new CheckBox { IsChecked = action.IsFavorite })
             .ThemeColor(CheckBox.ColorProperty, ThemeKey.ButtonPrimaryBackground);
-        favorite.CheckedChanged += async (_, args) =>
-            await service.SetFavoriteAsync(username, action.Id, args.Value);
         body.Children.Add(new HorizontalStackLayout { Spacing = 4,
             Children = { favorite, TextLabel("Favorite") } });
         var footer = new HorizontalStackLayout { Spacing = 8 };
@@ -290,14 +279,19 @@ internal static class QuickAccessActionManager
         save.Clicked += async (_, _) =>
         {
             string name = (title.Text ?? "").ReplaceLineEndings(" ").Trim();
-            string text = (prompt.Text ?? "").ReplaceLineEndings("\n").Trim();
+            string text = (prompt.Text ?? "").ReplaceLineEndings(isVideo ? " " : "\n").Trim();
             if (name.Length == 0 || text.Length == 0) return;
-            if (!await service.UpdatePromptAsync(action.Id, username, name, text)) return;
+            if (isVideo)
+            {
+                if (!await service.UpdateVideoAsync(action.Id, username, name, text)) return;
+            }
+            else if (!await service.UpdatePromptAsync(action.Id, username, name, text)) return;
             await service.SetActionCategoriesAsync(username, action.Id,
                 categoryChecks.Where(item => item.Box.IsChecked).Select(item => item.Id));
+            await service.SetFavoriteAsync(username, action.Id, favorite.IsChecked);
             popup?.Close(); done.TrySetResult();
         };
-        popup = ViewportPopup.Show(page, body, footer, TextLabel("Edit Quick Access prompt", 18), 700, 700);
+        popup = ViewportPopup.Show(page, body, footer, TextLabel("Edit Quick Access action", 18), 700, 700);
         await done.Task;
     }
 
@@ -344,7 +338,7 @@ internal static class QuickAccessActionManager
         await done.Task;
     }
 
-    private static async Task<bool> ConfirmDeleteAsync(ModeThemedPage page, string title)
+    internal static async Task<bool> ConfirmDeleteAsync(ModeThemedPage page, string title)
     {
         var done = new TaskCompletionSource<bool>();
         var footer = new HorizontalStackLayout { Spacing = 8 };

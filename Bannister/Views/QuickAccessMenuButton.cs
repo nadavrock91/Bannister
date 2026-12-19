@@ -240,7 +240,8 @@ internal static class QuickAccessMenuButton
             {
                 new ColumnDefinition(GridLength.Star),
                 new ColumnDefinition(new GridLength(48)),
-                new ColumnDefinition(new GridLength(72))
+                new ColumnDefinition(new GridLength(72)),
+                new ColumnDefinition(new GridLength(44))
             }, ColumnSpacing = 6 };
             var run = TappableActionFrame(action.Title, null, background, textColor);
             var runTap = new TapGestureRecognizer();
@@ -295,6 +296,45 @@ internal static class QuickAccessMenuButton
             };
             Grid.SetColumn(tag, 2);
             row.Children.Add(tag);
+            var more = Button("\u22EE", ThemeKey.NeutralButtonBackground);
+            more.WidthRequest = 44;
+            more.FontSize = 20;
+            more.Padding = new Thickness(0);
+            more.Clicked += async (_, _) =>
+            {
+                string? choice = service.IsReadOnly
+                    ? await MediaDialogs.ChooseAsync(page, action.Title,
+                        "This device is view only.", "Categories")
+                    : await MediaDialogs.ChooseAsync(page, action.Title,
+                        "Choose an action.", "Edit", "Duplicate", "Categories",
+                        action.IsFavorite ? "Remove favorite" : "Add favorite", "Delete");
+                if (choice == null) return;
+                switch (choice)
+                {
+                    case "Edit":
+                        await QuickAccessActionManager.EditAsync(page, service, username, action);
+                        break;
+                    case "Duplicate":
+                        await service.DuplicateAsync(username, action.Id);
+                        break;
+                    case "Categories":
+                        await EditCategoriesAsync(action);
+                        break;
+                    case "Remove favorite":
+                    case "Add favorite":
+                        await service.SetFavoriteAsync(username, action.Id,
+                            choice == "Add favorite");
+                        break;
+                    case "Delete":
+                        if (await QuickAccessActionManager.ConfirmDeleteAsync(page, action.Title))
+                            await service.DeleteAsync(action.Id);
+                        break;
+                }
+                await ReloadAsync();
+                refresh();
+            };
+            Grid.SetColumn(more, 3);
+            row.Children.Add(more);
             return row;
         }
         void ShowActions(int? categoryId, string title, string initialSearch = "")
