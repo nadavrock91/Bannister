@@ -23,11 +23,15 @@ public static class SoundHelper
             await CapSoundLock.WaitAsync();
             acquired = true;
             string path = Path.Combine(FileSystem.CacheDirectory, "cap_locked.wav");
-            if (!File.Exists(path))
+            await using var source = await FileSystem.OpenAppPackageFileAsync("cap_locked.wav");
+            using var bundledStream = new MemoryStream();
+            await source.CopyToAsync(bundledStream);
+            byte[] bundled = bundledStream.ToArray();
+            // Recheck the bundled asset every time so an app update cannot play an old cache copy.
+            if (!File.Exists(path) ||
+                !(await File.ReadAllBytesAsync(path)).AsSpan().SequenceEqual(bundled))
             {
-                await using var source = await FileSystem.OpenAppPackageFileAsync("cap_locked.wav");
-                await using var target = File.Create(path);
-                await source.CopyToAsync(target);
+                await File.WriteAllBytesAsync(path, bundled);
             }
 #if ANDROID
             var player = new Android.Media.MediaPlayer();
