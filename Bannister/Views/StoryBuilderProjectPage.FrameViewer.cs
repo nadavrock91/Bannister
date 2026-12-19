@@ -12,7 +12,6 @@ public sealed partial class StoryBuilderProjectPage
         int index = Math.Max(0, page.FindIndex(frame => frame.Id == selected.Id));
         var info = MediaDialogs.Label("", ThemeKey.CardText2, 13);
         var status = MediaDialogs.Label("", ThemeKey.SuccessText, 13);
-        var select = FrameIconButton("\U0001F446", "Select");
         var placeEnd = FrameIconButton("\u2935\u2935", "Place at end", ThemeKey.SuccessButtonBackground);
         var placeChoice = FrameIconButton("\u2935", "Place into strip", ThemeKey.SuccessButtonBackground);
         var replace = FrameIconButton("\U0001F504", "Replace a slot", ThemeKey.InfoButtonBackground);
@@ -22,7 +21,7 @@ public sealed partial class StoryBuilderProjectPage
         var global = FrameIconButton("\u2606\u2606", "Global candidate", ThemeKey.HighlightIndigo);
         global.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
         var actions = new Grid { ColumnSpacing = 4 };
-        for (int i = 0; i < 7; i++) actions.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        for (int i = 0; i < 6; i++) actions.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
             () => { index = Math.Max(0, index - 1); Display(); return Task.CompletedTask; },
@@ -40,7 +39,7 @@ public sealed partial class StoryBuilderProjectPage
         navigationRow.Children.Add(navigation.PreviousButton);
         navigationRow.Children.Add(navigation.NextButton);
         footer.Children.Add(navigationRow);
-        var actionButtons = new[] { select, placeChoice, placeEnd, candidate, global, replace, branch };
+        var actionButtons = new[] { placeChoice, placeEnd, candidate, global, replace, branch };
         for (int i = 0; i < actionButtons.Length; i++)
         {
             actions.Add(actionButtons[i], i, 0);
@@ -51,12 +50,13 @@ public sealed partial class StoryBuilderProjectPage
         void RefreshPlaceIcons()
         {
             bool canCreate = !PlacingBlocked();
+            bool canPlace = CanOfferPlace();
             placeEnd.IsVisible = canCreate;
-            placeChoice.IsVisible = canCreate;
+            placeChoice.IsVisible = canPlace;
             replace.IsVisible = ActiveStrip.Slots.Count > 0;
+            actions.ColumnDefinitions[0].Width = canPlace ? GridLength.Star : new GridLength(0);
             actions.ColumnDefinitions[1].Width = canCreate ? GridLength.Star : new GridLength(0);
-            actions.ColumnDefinitions[2].Width = canCreate ? GridLength.Star : new GridLength(0);
-            actions.ColumnDefinitions[5].Width = replace.IsVisible ? GridLength.Star : new GridLength(0);
+            actions.ColumnDefinitions[4].Width = replace.IsVisible ? GridLength.Star : new GridLength(0);
         }
         void Display()
         {
@@ -72,9 +72,6 @@ public sealed partial class StoryBuilderProjectPage
             string target = frame.TargetPosition < 0 ? "Unsorted" : ImportTargetName(frame.TargetPosition);
             info.Text = $"{index + 1} of {page.Count} · {target} · row {frame.Row + 1}, column {frame.Column + 1}\nSource: {sourceName}";
             status.Text = "";
-            select.ThemeColor(VisualElement.BackgroundColorProperty,
-                _selected.Contains(frame.Id) ? ThemeKey.ButtonPrimaryBackground :
-                ThemeKey.SecondaryButtonBackground);
             candidate.Text = IsCandidate(frame, CandidateActionPositionFor(frame)) ? "\u2605" : "\u2606";
             global.Text = IsGlobalCandidate(frame) ? "\u2605\u2605" : "\u2606\u2606";
             RefreshPlaceIcons();
@@ -104,15 +101,6 @@ public sealed partial class StoryBuilderProjectPage
             }
             global.Text = IsGlobalCandidate(frame) ? "\u2605\u2605" : "\u2606\u2606";
         });
-        select.Clicked += (_, _) =>
-        {
-            var frame = page[index];
-            if (!_selected.Add(frame.Id)) _selected.Remove(frame.Id);
-            select.ThemeColor(VisualElement.BackgroundColorProperty,
-                _selected.Contains(frame.Id) ? ThemeKey.ButtonPrimaryBackground :
-                ThemeKey.SecondaryButtonBackground);
-            RefreshVisibleTile(frame);
-        };
         placeEnd.Clicked += async (_, _) => await RunAsync(async () =>
         {
             int? slot = await PlaceAsync(page[index], ActiveStrip.Slots.Count);

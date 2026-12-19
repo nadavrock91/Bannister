@@ -169,6 +169,7 @@ public sealed class StoryStrip
     public int StartGridCount { get; set; }
     public int CurrentFrameAttempts { get; set; }
     public Dictionary<int, int> FrameGridAttempts { get; set; } = [];
+    public int FrameQuotaExtra { get; set; }
     public int? ImportTargetPosition { get; set; }
     public bool BlockPlacingUntilQuota { get; set; }
     public string StartImageFile { get; set; } = "";

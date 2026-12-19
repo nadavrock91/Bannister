@@ -46,7 +46,20 @@ public sealed partial class StoryBuilderProjectPage
         }
         _quotaStartControls = AddCounter(_quotaStart, () => ActiveStrip.StartGridCount,
             count => ActiveStrip.StartGridCount = count, true);
-        row.Children.Add(_quotaFrames);
+        var framesGroup = new HorizontalStackLayout { Spacing = 3,
+            VerticalOptions = LayoutOptions.Center };
+        framesGroup.Children.Add(_quotaFrames);
+        var addFrame = MediaDialogs.Button("+1 frame", ThemeKey.NeutralButtonBackground);
+        addFrame.FontSize = 12;
+        addFrame.HeightRequest = 32;
+        addFrame.Padding = new Thickness(5, 0);
+        addFrame.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            ActiveStrip.FrameQuotaExtra++;
+            await SaveStripAsync();
+        });
+        framesGroup.Children.Add(addFrame);
+        row.Children.Add(framesGroup);
         _quotaAttemptControls = AddCounter(_quotaAttempts, () => TargetAttempts(SelectedImportTargetPosition),
             count => SetTargetAttempts(SelectedImportTargetPosition, count), false);
         _quotaBar = new ScrollView { Orientation = ScrollOrientation.Horizontal,
@@ -66,10 +79,11 @@ public sealed partial class StoryBuilderProjectPage
         if (_quotaAttemptControls != null) _quotaAttemptControls.IsVisible = target > 0;
         bool startChosen = strip.Slots.Count > 0 && strip.Slots[0] != null;
         int filled = strip.Slots.Skip(1).Count(id => id != null);
+        int frameTarget = preset.TotalFrames + Math.Max(0, strip.FrameQuotaExtra);
         _quotaStart.Text = $"Start frame · Grids {strip.StartGridCount} / {preset.GridsBeforeStart}" +
             (startChosen ? " · done" : strip.StartGridCount >= preset.GridsBeforeStart ? " · choose now" : "");
-        _quotaFrames.Text = $"Frames {filled} / {preset.TotalFrames}" +
-            (filled >= preset.TotalFrames ? " · quota" : "");
+        _quotaFrames.Text = $"Frames {filled} / {frameTarget}" +
+            (filled > frameTarget ? " · over" : filled == frameTarget ? " · quota" : "");
         int currentAttempts = target > 0 ? TargetAttempts(target) : 0;
         _quotaAttempts.Text = $"{ImportTargetName(target)} · Attempts {currentAttempts} / {preset.AttemptsPerFrame}" +
             (currentAttempts >= preset.AttemptsPerFrame ? " · choose now" : "");
@@ -77,8 +91,8 @@ public sealed partial class StoryBuilderProjectPage
             startChosen || strip.StartGridCount == preset.GridsBeforeStart ? ThemeKey.SuccessText :
             strip.StartGridCount > preset.GridsBeforeStart ? ThemeKey.WarningText : ThemeKey.CardText2);
         _quotaFrames.ThemeColor(Label.TextColorProperty,
-            filled == preset.TotalFrames ? ThemeKey.SuccessText :
-            filled > preset.TotalFrames ? ThemeKey.WarningText : ThemeKey.CardText2);
+            filled == frameTarget ? ThemeKey.SuccessText :
+            filled > frameTarget ? ThemeKey.WarningText : ThemeKey.CardText2);
         _quotaAttempts.ThemeColor(Label.TextColorProperty,
             currentAttempts == preset.AttemptsPerFrame ? ThemeKey.SuccessText :
             currentAttempts > preset.AttemptsPerFrame ? ThemeKey.WarningText : ThemeKey.CardText2);

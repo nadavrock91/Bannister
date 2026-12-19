@@ -131,6 +131,10 @@ public sealed partial class StoryBuilderProjectPage
             TargetAttempts(target) < preset.AttemptsPerFrame;
     }
 
+    private bool CanOfferPlace() => !PlacingBlocked() ||
+        SelectedImportTargetPosition < ActiveStrip.Slots.Count ||
+        ActiveStrip.Slots.Any(slot => slot == null);
+
     private async Task<string> ToggleCandidateAsync(StoryFrame frame)
     {
         int position = CandidateActionPositionFor(frame);
@@ -335,12 +339,17 @@ public sealed partial class StoryBuilderProjectPage
         bool replaceOnly = false)
     {
         var strip = ActiveStrip;
-        var round = _project.Rounds.FirstOrDefault(item => item.Id == frame.RoundId);
-        int suggested = frame.IsCandidateCopy && frame.TargetStripId == strip.Id
-            ? frame.TargetPosition : IsCandidate(frame, CurrentTargetPosition) ? CurrentTargetPosition :
-            round?.TargetStripId == strip.Id && round.TargetPosition >= 0
-            ? round.TargetPosition : _project.SelectedSlot >= 0
-                ? _project.SelectedSlot : NextEmptyPosition(strip);
+        int suggested = SelectedImportTargetPosition;
+        if (replaceOnly && suggested >= strip.Slots.Count)
+            suggested = frame.TargetPosition >= 0 && frame.TargetPosition < strip.Slots.Count
+                ? frame.TargetPosition : _project.SelectedSlot >= 0 &&
+                _project.SelectedSlot < strip.Slots.Count ? _project.SelectedSlot :
+                Math.Max(0, strip.Slots.Count - 1);
+        else if (!replaceOnly && suggested >= strip.Slots.Count && PlacingBlocked())
+        {
+            int blank = strip.Slots.FindIndex(slot => slot == null);
+            if (blank >= 0) suggested = blank;
+        }
         int? slot = forcedSlot ?? await PickSlotAsync(strip, suggested, replaceOnly);
         if (slot == null) return null;
         if (replaceOnly && slot.Value >= strip.Slots.Count) return null;

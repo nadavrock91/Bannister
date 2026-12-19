@@ -34,7 +34,6 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private View? _quotaBar;
     private View? _quotaStartControls;
     private View? _quotaAttemptControls;
-    private readonly HashSet<string> _selected = [];
     private ScrollView? _slotScroll;
     private List<StoryFrame> _pageFrames = [];
     private ObservableCollection<FrameTile> _visibleTiles = [];
@@ -324,25 +323,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         var buttons = new Grid { ColumnSpacing = 2,
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
                 new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Star) } };
-        var select = FrameIconButton("\U0001F446", "Select");
-        select.BindingContextChanged += (_, _) =>
-        {
-            if (select.BindingContext is FrameTile item)
-                select.ThemeColor(VisualElement.BackgroundColorProperty,
-                    _selected.Contains(item.Frame.Id) ? ThemeKey.ButtonPrimaryBackground :
-                    ThemeKey.SecondaryButtonBackground);
-        };
-        select.Clicked += (sender, _) =>
-        {
-            if ((sender as Button)?.BindingContext is not FrameTile item) return;
-            if (!_selected.Add(item.Frame.Id)) _selected.Remove(item.Frame.Id);
-            select.ThemeColor(VisualElement.BackgroundColorProperty,
-                _selected.Contains(item.Frame.Id) ? ThemeKey.ButtonPrimaryBackground :
-                ThemeKey.SecondaryButtonBackground);
-        };
-        buttons.Add(select, 0, 0);
+                new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star) } };
         var place = FrameIconButton("\u2935", "Place into strip", ThemeKey.SuccessButtonBackground);
         var candidate = FrameIconButton("\u2606", "Frame candidate");
         var global = FrameIconButton("\u2606\u2606", "Global candidate", ThemeKey.HighlightIndigo);
@@ -353,14 +334,11 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             ThemeKey.SuccessButtonBackground);
         void UpdateTileVisual(FrameTile item)
         {
-            select.ThemeColor(VisualElement.BackgroundColorProperty,
-                _selected.Contains(item.Frame.Id) ? ThemeKey.ButtonPrimaryBackground :
-                ThemeKey.SecondaryButtonBackground);
             bool marked = IsCandidate(item.Frame, CandidateActionPositionFor(item.Frame));
             bool globalMarked = IsGlobalCandidate(item.Frame);
-            bool blocked = PlacingBlocked();
-            place.IsVisible = !blocked;
-            buttons.ColumnDefinitions[1].Width = blocked ? new GridLength(0) : GridLength.Star;
+            bool canPlace = CanOfferPlace();
+            place.IsVisible = canPlace;
+            buttons.ColumnDefinitions[0].Width = canPlace ? GridLength.Star : new GridLength(0);
             candidate.Text = marked ? "\u2605" : "\u2606";
             global.Text = globalMarked ? "\u2605\u2605" : "\u2606\u2606";
             replace.IsEnabled = ActiveStrip.Slots.Count > 0;
@@ -430,11 +408,11 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             if ((sender as Button)?.BindingContext is FrameTile item)
                 await RunAsync(async () => { await BranchAsync(item.Frame); });
         };
-        buttons.Add(place, 1, 0);
-        buttons.Add(candidate, 2, 0);
-        buttons.Add(global, 3, 0);
-        buttons.Add(replace, 4, 0);
-        buttons.Add(branch, 5, 0);
+        buttons.Add(place, 0, 0);
+        buttons.Add(candidate, 1, 0);
+        buttons.Add(global, 2, 0);
+        buttons.Add(replace, 3, 0);
+        buttons.Add(branch, 4, 0);
         tile.Add(buttons, 0, 2);
         return surround;
     }
@@ -478,8 +456,58 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private async Task InsertBlankAsync()
     {
-        int slot = _project.SelectedSlot < 0 ? ActiveStrip.Slots.Count : _project.SelectedSlot;
-        ActiveStrip.InsertSlot(slot, null);
+        var strip = ActiveStrip;
+        int selected = _project.SelectedSlot;
+        bool hasSelected = selected >= 0 && selected < strip.Slots.Count;
+        var choices = new VerticalStackLayout { Spacing = 5 };
+        var done = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        void AddChoice(string text, int index, bool enabled, ThemeKey color)
+        {
+            var button = MediaDialogs.Button(text, color);
+            button.IsEnabled = enabled;
+            button.Clicked += async (_, _) =>
+            {
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult(index);
+            };
+            choices.Children.Add(button);
+        }
+        AddChoice("At end", strip.Slots.Count, true, ThemeKey.SuccessButtonBackground);
+        AddChoice("Before selected", selected, hasSelected, ThemeKey.SecondaryButtonBackground);
+        AddChoice("After selected", selected + 1, hasSelected, ThemeKey.SecondaryButtonBackground);
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        popup = ViewportPopup.Show(this, choices, cancel,
+            MediaDialogs.Label("Insert blank slot", ThemeKey.CardText1, 18), 420, 360);
+        int? chosen = await done.Task;
+        if (chosen == null) return;
+        int slot = chosen.Value;
+        int oldCount = strip.Slots.Count;
+        int pendingAttempts = slot == oldCount && slot > 0 ? TargetAttempts(slot) : 0;
+        if (slot < oldCount)
+        {
+            foreach (int position in strip.FrameGridAttempts.Keys
+                .Where(position => position >= slot).OrderByDescending(position => position).ToList())
+            {
+                strip.FrameGridAttempts[position + 1] = strip.FrameGridAttempts[position];
+                strip.FrameGridAttempts.Remove(position);
+            }
+            if (strip.ImportTargetPosition >= slot) strip.ImportTargetPosition++;
+            if (_project.ReviewTargetStripId == strip.Id && _project.ReviewTargetPosition >= slot)
+                _project.ReviewTargetPosition++;
+        }
+        strip.InsertSlot(slot, null);
+        if (slot == oldCount && slot > 0)
+        {
+            strip.SetAttempts(slot, pendingAttempts);
+            strip.FrameGridAttempts[slot] = pendingAttempts;
+            strip.CurrentFrameAttempts = strip.FrameGridAttempts.GetValueOrDefault(NextEmptyPosition(strip));
+        }
         _project.SelectedSlot = slot;
         await SaveStripAsync();
     }
@@ -515,6 +543,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         GeneratedFromGridId = original.GeneratedFromGridId,
         Slots = [.. original.Slots], SlotCaptions = [.. original.SlotCaptions],
         SlotAttempts = [.. original.SlotAttempts], StartGridCount = original.StartGridCount,
+        FrameQuotaExtra = original.FrameQuotaExtra,
         CurrentFrameAttempts = original.CurrentFrameAttempts,
         ImportTargetPosition = original.ImportTargetPosition,
         FrameGridAttempts = new Dictionary<int, int>(original.FrameGridAttempts),
