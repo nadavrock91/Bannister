@@ -65,6 +65,12 @@ public class GridCuttingPage : ModeThemedPage
     private int _previewVersion;
     private int _gridsCropped;
     private int _panelsSaved;
+    private int _autoCropped;
+    private int _manualCropped;
+    private bool _autoMode;
+    private bool _processingAuto;
+    private int _expectedCells;
+    private IReadOnlyList<IReadOnlyList<SKRectI>>? _autoRects;
     private int _sourcesDeleted;
     private readonly List<string> _failures = [];
     private readonly List<GridCuttingSource> _pendingSourceDeletes = [];
@@ -87,6 +93,7 @@ public class GridCuttingPage : ModeThemedPage
     private int _bottomCellH = 100;
     private int _bottomCellW = 100;
     private int[]? _colEdges;
+    private int[][]? _rowColEdges;
     private int[]? _rowEdges;
     private int? _bottomTop;
     private int[]? _bottomColEdges;
@@ -161,6 +168,7 @@ public class GridCuttingPage : ModeThemedPage
             BottomCellW = _bottomCellW, BottomCellH = _bottomCellH
         };
         if (_colEdges != null) g.ColEdges = (int[])_colEdges.Clone();
+        if (_rowColEdges != null) g.RowColEdges = _rowColEdges.Select(edges => (int[])edges.Clone()).ToArray();
         if (_rowEdges != null) g.RowEdges = (int[])_rowEdges.Clone();
         if (_bottomTop != null) g.BottomTop = _bottomTop.Value;
         if (_bottomColEdges != null) g.BottomColEdges = (int[])_bottomColEdges.Clone();
@@ -172,6 +180,7 @@ public class GridCuttingPage : ModeThemedPage
     private void ResetEdges()
     {
         _colEdges = null;
+        _rowColEdges = null;
         _rowEdges = null;
         _bottomTop = null;
         _bottomColEdges = null;
@@ -835,6 +844,7 @@ public class GridCuttingPage : ModeThemedPage
                 {
                     if (sourceIndex != _sourceIndex) return;
                     _colEdges = geo.ColEdges;
+                    _rowColEdges = geo.RowColEdges;
                     _rowEdges = geo.RowEdges;
                     _bottomTop = geo.SeparateBottom ? geo.BottomTop : null;
                     _bottomColEdges = geo.SeparateBottom ? geo.BottomColEdges : null;
@@ -1022,6 +1032,7 @@ public class GridCuttingPage : ModeThemedPage
                 "Finish or cancel the current queue before loading new grids, so saved sources can be processed together.");
             return;
         }
+        if (!await ConfigureAutoCropAsync()) return;
         _busy = true;
         try
         {
@@ -1029,7 +1040,7 @@ public class GridCuttingPage : ModeThemedPage
                 ? await _options.PickDeletableSourcesAsync()
                 : await _options.PickSourcesAsync();
             if (sources.Count == 0) return;
-            _gridsCropped = _panelsSaved = _sourcesDeleted = 0;
+            _gridsCropped = _panelsSaved = _sourcesDeleted = _autoCropped = _manualCropped = 0;
             _failures.Clear();
             _pendingSourceDeletes.Clear();
             _sourceDeleteResults.Clear();
@@ -1039,6 +1050,8 @@ public class GridCuttingPage : ModeThemedPage
         }
         catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Error", $"Failed to open image: {ex.Message}"); }
         finally { _busy = false; RequestPreview(); }
+        if (_autoMode && _source != null && _sources.Count > 0)
+            await ProcessAutoCurrentAsync();
     }
 
     private void UpdateFolderLabel()
@@ -1068,6 +1081,7 @@ public class GridCuttingPage : ModeThemedPage
                 "Finish or cancel the current queue before loading another folder.");
             return;
         }
+        if (!await ConfigureAutoCropAsync()) return;
         _busy = true;
         try
         {
@@ -1092,7 +1106,7 @@ public class GridCuttingPage : ModeThemedPage
                 await MediaDialogs.NoticeAsync(this, "Source folder", "No JPG, JPEG, PNG or WEBP images are in this folder.");
                 return;
             }
-            _gridsCropped = _panelsSaved = _sourcesDeleted = 0;
+            _gridsCropped = _panelsSaved = _sourcesDeleted = _autoCropped = _manualCropped = 0;
             _failures.Clear(); _pendingSourceDeletes.Clear(); _sourceDeleteResults.Clear(); _folderActionResults.Clear();
             _sources = sources;
             await LoadSourceAsync(0);
@@ -1100,6 +1114,118 @@ public class GridCuttingPage : ModeThemedPage
         }
         catch (Exception ex) { await MediaDialogs.NoticeAsync(this, "Source folder", ex.Message); }
         finally { _busy = false; RequestPreview(); }
+        if (_autoMode && _source != null && _sources.Count > 0)
+            await ProcessAutoCurrentAsync();
+    }
+
+    private async Task<bool> ConfigureAutoCropAsync()
+    {
+        string? choice = await MediaDialogs.ChooseAsync(this, "Auto-crop using magenta lines?",
+            "Detect magenta separator lines and cut each loaded image automatically?", "Yes", "No");
+        if (choice == null) return false;
+        _autoMode = choice == "Yes";
+        _autoRects = null;
+        if (!_autoMode) return true;
+        int last = Math.Clamp(Preferences.Default.Get("grid_cut_magenta_expected_cells", 20), 1, 1000);
+        string? answer = await MediaDialogs.TextAsync(this, "How many images per grid?", last.ToString());
+        if (answer == null) return false;
+        if (!int.TryParse(answer.ReplaceLineEndings("\n"), out int expected) || expected is < 1 or > 1000)
+        {
+            await MediaDialogs.NoticeAsync(this, "Invalid image count", "Enter a whole number from 1 to 1000.");
+            return false;
+        }
+        _expectedCells = expected;
+        Preferences.Default.Set("grid_cut_magenta_expected_cells", expected);
+        return true;
+    }
+
+    private async Task ProcessAutoCurrentAsync()
+    {
+        if (!_autoMode || _processingAuto || _sourceBitmap == null || _source == null) return;
+        _processingAuto = true;
+        try
+        {
+            _busy = true;
+            SKBitmap bitmap = _sourceBitmap;
+            var detected = await Task.Run(() => MagentaGridDetector.Detect(bitmap));
+            _busy = false;
+            bool useAuto = detected.CellCount == _expectedCells;
+            if (!useAuto)
+            {
+                string? choice = await MediaDialogs.ChooseAsync(this, "Cell count differs",
+                    $"Found {detected.CellCount} cells, expected {_expectedCells}. Use auto anyway or crop manually?",
+                    "Use auto anyway", "Crop manually");
+                if (choice == null || choice == "Crop manually")
+                {
+                    if (detected.CellCount > 0) PreplaceDetectedLines(detected);
+                    RequestPreview();
+                    return;
+                }
+                useAuto = detected.CellCount > 0;
+            }
+            if (!useAuto)
+            {
+                await MediaDialogs.NoticeAsync(this, "No cells found",
+                    "No separator lines were found. Use the manual cropper for this image.");
+                return;
+            }
+            _autoRects = detected.Rows;
+            await CropAndSaveAsync();
+        }
+        catch (Exception ex)
+        {
+            _busy = false;
+            _autoRects = null;
+            await MediaDialogs.NoticeAsync(this, "Auto-crop unavailable",
+                $"{_source?.Name}: {ex.Message}. Crop this image manually.");
+        }
+        finally { _busy = false; _processingAuto = false; }
+    }
+
+    private void PreplaceDetectedLines(MagentaGridDetector.Result detected)
+    {
+        int rows = detected.Rows.Count;
+        int cols = detected.Rows.Max(row => row.Count);
+        if (rows < _options.MinimumRows || rows > _options.MaximumRows ||
+            cols < _options.MinimumColumns || cols > _options.MaximumColumns) return;
+        _colsPicker.SelectedItem = cols.ToString();
+        _rowsPicker.SelectedItem = rows.ToString();
+        _separateBottomRow = false;
+        _cols = cols;
+        _rows = rows;
+        RebuildSelectionGrid();
+        var widths = detected.HorizontalLines.Select(line => line.End - line.Start)
+            .Concat(detected.VerticalLines.SelectMany(lines => lines.Select(line => line.End - line.Start)))
+            .OrderBy(width => width).ToList();
+        _gutter = widths.Count == 0 ? 0 : widths[widths.Count / 2];
+        if (_gutterField != null) _gutterField.Text = _gutter.ToString();
+        _rowEdges = new int[rows + 1];
+        _rowEdges[0] = detected.Rows[0][0].Top;
+        for (int row = 1; row < rows; row++)
+            _rowEdges[row] = (detected.Rows[row - 1][0].Bottom + detected.Rows[row][0].Top) / 2;
+        _rowEdges[rows] = detected.Rows[^1][0].Bottom;
+        _rowColEdges = detected.Rows.Select(row =>
+        {
+            var edges = new int[row.Count + 1];
+            edges[0] = row[0].Left;
+            for (int col = 1; col < row.Count; col++)
+                edges[col] = (row[col - 1].Right + row[col].Left) / 2;
+            edges[^1] = row[^1].Right;
+            return edges;
+        }).ToArray();
+        _colEdges = (int[])_rowColEdges[0].Clone();
+        if (_colEdges.Length != cols + 1)
+            _colEdges = Enumerable.Range(0, cols + 1)
+                .Select(col => col * _sourceBitmap!.Width / cols).ToArray();
+        for (int row = 0; row < rows; row++)
+            for (int col = 0; col < cols; col++)
+            {
+                bool valid = col < detected.Rows[row].Count;
+                _selected[row, col] = valid;
+                _selectionButtons[row, col].IsEnabled = valid;
+                ApplyButtonStyle(_selectionButtons[row, col], valid);
+            }
+        UpdateSelectionHint();
     }
 
     private async Task LoadSourceAsync(int index)
@@ -1258,16 +1384,25 @@ public class GridCuttingPage : ModeThemedPage
         _busy = true;
         ++_previewVersion;
 
+        var autoRects = _autoRects;
         var g = BuildGeometry();
+        if (autoRects != null)
+        {
+            g.Rows = autoRects.Count;
+            g.Cols = autoRects.Max(row => row.Count);
+            g.SeparateBottom = false;
+        }
         int mainRows = g.MainRows;
         int totalRows = g.SeparateBottom ? mainRows + 1 : mainRows;
-        int selectedCount = 0;
-        for (int r = 0; r < totalRows; r++)
-            for (int c = 0; c < _selected.GetLength(1); c++)
-                if (_selected[r, c]) selectedCount++;
+        int selectedCount = autoRects?.Sum(row => row.Count) ?? 0;
+        if (autoRects == null)
+            for (int r = 0; r < totalRows; r++)
+                for (int c = 0; c < _selected.GetLength(1); c++)
+                    if (_selected[r, c]) selectedCount++;
         if (selectedCount == 0)
         {
             await MediaDialogs.NoticeAsync(this, "Nothing to crop", "Select at least one panel first.");
+            _autoRects = null;
             _busy = false;
             return;
         }
@@ -1282,6 +1417,7 @@ public class GridCuttingPage : ModeThemedPage
         if (validationError != null)
         {
             await MediaDialogs.NoticeAsync(this, "Cannot crop", validationError);
+            _autoRects = null;
             _busy = false;
             return;
         }
@@ -1293,11 +1429,31 @@ public class GridCuttingPage : ModeThemedPage
         var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
         try
         {
-            using var cropSource = _sourceBitmap.Copy();
+            using var cropCopy = autoRects == null ? _sourceBitmap.Copy() : null;
+            var cropSource = cropCopy ?? _sourceBitmap;
             var selection = (bool[,])_selected.Clone();
             var panels = await Task.Run(() =>
             {
                 var result = new List<GridCutPanel>();
+                if (autoRects != null)
+                {
+                    int number = 0;
+                    for (int row = 0; row < autoRects.Count; row++)
+                        for (int col = 0; col < autoRects[row].Count; col++)
+                        {
+                            var rect = autoRects[row][col];
+                            if (rect.Width <= 0 || rect.Height <= 0) continue;
+                            using var cropped = new SKBitmap(rect.Width, rect.Height);
+                            using var canvas = new SKCanvas(cropped);
+                            canvas.DrawBitmap(cropSource, rect,
+                                new SKRect(0, 0, rect.Width, rect.Height));
+                            using var image = SKImage.FromBitmap(cropped);
+                            using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
+                            result.Add(new GridCutPanel(row, col,
+                                $"panel_{++number:D2}_{timestamp}.png", encoded.ToArray(), rect));
+                        }
+                    return result;
+                }
                 for (int row = 0; row < mainRows; row++)
                 {
                     for (int col = 0; col < g.Cols; col++)
@@ -1370,6 +1526,15 @@ public class GridCuttingPage : ModeThemedPage
             if (_options.AfterCropAsync != null) await _options.AfterCropAsync(this, output);
             _gridsCropped++;
             _panelsSaved += panels.Count;
+            if (autoRects != null) _autoCropped++;
+            else if (_autoMode) _manualCropped++;
+            if (autoRects != null)
+            {
+                var feedback = ViewportPopup.Show(this,
+                    MediaDialogs.Label($"Image {_sourceIndex + 1}/{_sources.Count}: {panels.Count} cells cut",
+                        ThemeKey.SuccessText), maximumWidth: 420, maximumHeight: 110);
+                Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(850), feedback.Close);
+            }
             if (_source.SourceFolderId != null && _options.SourceFolderPlatform != null)
             {
                 if (_options.AllOutputsSaved?.Invoke(output) ?? true)
@@ -1397,7 +1562,9 @@ public class GridCuttingPage : ModeThemedPage
             if (_sourceIndex + 1 < _sources.Count)
             {
                 await LoadSourceAsync(_sourceIndex + 1);
-                _statusLabel.Text = $"Grid {_sourceIndex + 1} of {_sources.Count}: adjust cut lines, then crop.";
+                _statusLabel.Text = autoRects != null
+                    ? $"Image {_sourceIndex}/{_sources.Count}: {panels.Count} cells cut"
+                    : $"Grid {_sourceIndex + 1} of {_sources.Count}: adjust cut lines, then crop.";
                 _statusLabel.IsVisible = true;
             }
             else await FinishQueueAsync(false);
@@ -1419,12 +1586,17 @@ public class GridCuttingPage : ModeThemedPage
         }
         finally
         {
+            _autoRects = null;
             _cropButton.IsEnabled = true;
             _cropButton.Text = _options.CropButtonText;
             _skipButton.IsEnabled = true;
             _pickButton.IsEnabled = true;
             _busy = false;
             RequestPreview();
+            if (_autoMode && _source != null && _sources.Count > 0 &&
+                _sourceIndex > 0 && _sourceIndex < _sources.Count)
+                Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(autoRects != null ? 900 : 1),
+                    async () => await ProcessAutoCurrentAsync());
         }
     }
 
@@ -1466,7 +1638,15 @@ public class GridCuttingPage : ModeThemedPage
             _failures.Add($"{_source?.Name ?? "Grid"}: {ex.Message}");
             await MediaDialogs.NoticeAsync(this, "Cannot load next grid", ex.Message);
         }
-        finally { _busy = false; RequestPreview(); }
+        finally
+        {
+            _busy = false;
+            RequestPreview();
+            if (_autoMode && _source != null && _sources.Count > 0 &&
+                _sourceIndex > 0 && _sourceIndex < _sources.Count)
+                Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(1),
+                    async () => await ProcessAutoCurrentAsync());
+        }
     }
 
     private async Task FinishQueueAsync(bool cancelled)
@@ -1500,7 +1680,10 @@ public class GridCuttingPage : ModeThemedPage
             }
             _pendingSourceDeletes.Clear();
         }
-        string summary = $"{_gridsCropped} grids cropped · {_panelsSaved} panels saved · " +
+        string summary = (_autoMode
+            ? $"{(cancelled ? _sourceIndex : _sources.Count)} images processed · " +
+              $"{_autoCropped} auto-cropped · {_manualCropped} manual · {_panelsSaved} cells saved · "
+            : "") + $"{_gridsCropped} grids cropped · {_panelsSaved} panels saved · " +
             $"{_sourcesDeleted} sources deleted · {_failures.Count} failures";
         if (_failures.Count > 0) summary += "\n" + string.Join("\n", _failures);
         if (_deleteSources || _sourceDeleteResults.Count > 0)

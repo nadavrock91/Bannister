@@ -66,10 +66,10 @@ internal sealed class GridCutPreviewDrawable : IDrawable
                 for (int col = 0; col < g.Cols && col < selected.GetLength(1); col++)
                 {
                     if (!selected[row, col]) continue;
-                    float left = g.ColEdges[col], top = g.RowEdges[row];
-                    float width = g.ColEdges[col + 1] - left, height = g.RowEdges[row + 1] - top;
-                    canvas.FillRectangle(left, top, width, height);
-                    canvas.DrawRectangle(left, top, width, height);
+                    var rect = g.MainCellRect(row, col, (int)imgW, (int)imgH);
+                    if (rect.Width <= 0 || rect.Height <= 0) continue;
+                    canvas.FillRectangle(rect.Left, rect.Top, rect.Width, rect.Height);
+                    canvas.DrawRectangle(rect.Left, rect.Top, rect.Width, rect.Height);
                 }
             if (g.SeparateBottom && mainRows < selected.GetLength(0))
                 for (int col = 0; col < g.BottomCols && col < selected.GetLength(1); col++)
@@ -84,8 +84,12 @@ internal sealed class GridCutPreviewDrawable : IDrawable
 
         canvas.StrokeColor = AppColors.Get(ThemeKey.ButtonPrimaryText).WithAlpha(0.8f);
         canvas.StrokeSize = stroke;
-        for (int col = 1; col <= g.Cols; col++)
-            canvas.DrawLine(g.ColEdges[col], 0, g.ColEdges[col], g.RowEdges[mainRows]);
+        for (int row = 0; row < mainRows; row++)
+        {
+            int[] edges = g.RowColEdges.Length > row ? g.RowColEdges[row] : g.ColEdges;
+            for (int col = 1; col < edges.Length; col++)
+                canvas.DrawLine(edges[col], g.RowEdges[row], edges[col], g.RowEdges[row + 1]);
+        }
         for (int row = 1; row <= mainRows; row++)
             canvas.DrawLine(0, g.RowEdges[row], g.ColEdges[g.Cols], g.RowEdges[row]);
         if (g.SeparateBottom)
@@ -104,8 +108,10 @@ internal sealed class GridCutPreviewDrawable : IDrawable
         for (int row = 0; row < mainRows; row++)
             for (int col = 0; col < g.Cols; col++)
             {
-                float left = g.ColEdges[col], top = g.RowEdges[row];
-                float width = g.ColEdges[col + 1] - left, height = g.RowEdges[row + 1] - top;
+                var rect = g.MainCellRect(row, col, (int)imgW, (int)imgH);
+                if (rect.Width <= 0 || rect.Height <= 0) continue;
+                float left = rect.Left, top = rect.Top;
+                float width = rect.Width, height = rect.Height;
                 canvas.DrawString((row * g.Cols + col + 1).ToString(),
                     left + width * 0.08f, top + height * 0.05f,
                     Math.Max(1, width), fontSize * 1.5f, HorizontalAlignment.Left, VerticalAlignment.Top);

@@ -71,6 +71,7 @@ public sealed class GridGeometry
     public int BottomCellW;
     public int BottomCellH;
     public int[] ColEdges = [];
+    public int[][] RowColEdges = [];
     public int[] RowEdges = [];
     public int BottomTop;
     public int[] BottomColEdges = [];
@@ -97,8 +98,11 @@ public sealed class GridGeometry
 
     public SKRectI MainCellRect(int row, int col, int imageW, int imageH)
     {
-        int left = Math.Clamp(ColEdges[col] + (col == 0 ? 0 : Gutter - Gutter / 2), 0, imageW);
-        int right = Math.Clamp(ColEdges[col + 1] - (col == Cols - 1 ? 0 : Gutter / 2), 0, imageW);
+        if (RowColEdges.Length > row && RowColEdges[row].Length <= col + 1)
+            return new SKRectI(0, 0, 0, 0);
+        int[] edges = RowColEdges.Length > row ? RowColEdges[row] : ColEdges;
+        int left = Math.Clamp(edges[col] + (col == 0 ? 0 : Gutter - Gutter / 2), 0, imageW);
+        int right = Math.Clamp(edges[col + 1] - (col == Cols - 1 ? 0 : Gutter / 2), 0, imageW);
         int top = Math.Clamp(RowEdges[row] + (row == 0 ? 0 : Gutter - Gutter / 2), 0, imageH);
         int bottom = Math.Clamp(RowEdges[row + 1] - (row == MainRows - 1 ? 0 : Gutter / 2), 0, imageH);
         return new SKRectI(left, top, right, bottom);
@@ -108,6 +112,7 @@ public sealed class GridGeometry
     {
         var clone = (GridGeometry)MemberwiseClone();
         clone.ColEdges = (int[])ColEdges.Clone();
+        clone.RowColEdges = RowColEdges.Select(edges => (int[])edges.Clone()).ToArray();
         clone.RowEdges = (int[])RowEdges.Clone();
         clone.BottomColEdges = (int[])BottomColEdges.Clone();
         return clone;

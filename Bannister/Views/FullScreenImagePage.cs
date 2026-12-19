@@ -14,6 +14,7 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
         public BoxView View = null!;
         public HandleKind Kind;
         public int Index;
+        public int Row = -1;
     }
 
     private double _panStartImageX = -1;
@@ -113,19 +114,26 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             overlay.Children.Clear();
             handles.Clear();
 
-            void AddHandle(HandleKind kind, int index, ThemeKey color)
+            void AddHandle(HandleKind kind, int index, ThemeKey color, int row = -1)
             {
                 var view = (new BoxView
                 {
                     CornerRadius = 2,
                     Opacity = 0.9
                 }).ThemeColor(BoxView.ColorProperty, color);
-                handles.Add(new Handle { View = view, Kind = kind, Index = index });
+                handles.Add(new Handle { View = view, Kind = kind, Index = index, Row = row });
                 overlay.Children.Add(view);
             }
 
-            for (int k = 1; k <= g.Cols; k++)
-                AddHandle(HandleKind.MainV, k, ThemeKey.InfoText);
+            if (g.RowColEdges.Length == g.MainRows)
+            {
+                for (int row = 0; row < g.MainRows; row++)
+                    for (int k = 1; k < g.RowColEdges[row].Length; k++)
+                        AddHandle(HandleKind.MainV, k, ThemeKey.InfoText, row);
+            }
+            else
+                for (int k = 1; k <= g.Cols; k++)
+                    AddHandle(HandleKind.MainV, k, ThemeKey.InfoText);
             for (int k = 1; k <= g.MainRows; k++)
                 AddHandle(HandleKind.MainH, k, ThemeKey.InfoText);
             if (g.SeparateBottom)
@@ -233,9 +241,9 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             switch (handle.Kind)
             {
                 case HandleKind.MainV:
-                    x1 = x2 = g.ColEdges[handle.Index];
-                    y1 = 0;
-                    y2 = g.RowEdges[g.MainRows];
+                    x1 = x2 = (handle.Row >= 0 ? g.RowColEdges[handle.Row] : g.ColEdges)[handle.Index];
+                    y1 = handle.Row >= 0 ? g.RowEdges[handle.Row] : 0;
+                    y2 = handle.Row >= 0 ? g.RowEdges[handle.Row + 1] : g.RowEdges[g.MainRows];
                     handle.View.IsVisible = x1 >= 0 && x1 <= imagePixelW;
                     break;
                 case HandleKind.MainH:
@@ -355,13 +363,14 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             {
                 case HandleKind.MainV:
                 {
-                    int min = g.ColEdges[activeHandle.Index - 1] + 2;
-                    int max = activeHandle.Index < g.Cols
-                        ? g.ColEdges[activeHandle.Index + 1] - 2
+                    int[] edges = activeHandle.Row >= 0 ? g.RowColEdges[activeHandle.Row] : g.ColEdges;
+                    int min = edges[activeHandle.Index - 1] + 2;
+                    int max = activeHandle.Index < edges.Length - 1
+                        ? edges[activeHandle.Index + 1] - 2
                         : imagePixelW;
                     int value = Math.Clamp(x, min, Math.Max(min, max));
-                    g.ColEdges[activeHandle.Index] = value;
-                    dragLabel.Text = $"x = {value} px (col {activeHandle.Index} width {value - g.ColEdges[activeHandle.Index - 1]})";
+                    edges[activeHandle.Index] = value;
+                    dragLabel.Text = $"x = {value} px (col {activeHandle.Index} width {value - edges[activeHandle.Index - 1]})";
                     break;
                 }
                 case HandleKind.MainH:
@@ -506,7 +515,9 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             nudgeLabel.IsVisible = true;
             cancelBtn.IsVisible = true;
             nudgeLabel.Text = isV
-                ? $"Col line {h.Index}: x = {(h.Kind == HandleKind.MainV ? g.ColEdges[h.Index] : g.BottomColEdges[h.Index])} px"
+                ? $"Col line {h.Index}: x = {(h.Kind == HandleKind.MainV ?
+                    (h.Row >= 0 ? g.RowColEdges[h.Row] : g.ColEdges)[h.Index] :
+                    g.BottomColEdges[h.Index])} px"
                 : $"Row line {h.Index}: y = {(h.Kind == HandleKind.MainH ? g.RowEdges[h.Index] : g.BottomTop)} px";
         }
 
@@ -525,9 +536,10 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
             {
                 case HandleKind.MainV:
                 {
-                    int min = g.ColEdges[h.Index - 1] + 2;
-                    int max = h.Index < g.Cols ? g.ColEdges[h.Index + 1] - 2 : imagePixelW;
-                    g.ColEdges[h.Index] = Math.Clamp(g.ColEdges[h.Index] + dx, min, Math.Max(min, max));
+                    int[] edges = h.Row >= 0 ? g.RowColEdges[h.Row] : g.ColEdges;
+                    int min = edges[h.Index - 1] + 2;
+                    int max = h.Index < edges.Length - 1 ? edges[h.Index + 1] - 2 : imagePixelW;
+                    edges[h.Index] = Math.Clamp(edges[h.Index] + dx, min, Math.Max(min, max));
                     break;
                 }
                 case HandleKind.MainH:
@@ -637,18 +649,23 @@ public class FullScreenImagePage : Bannister.Views.ModeThemedPage
 
         int mainCol = -1;
         int mainRow = -1;
-        for (int c = 0; c < geometry.Cols; c++)
-            if (geometry.ColEdges[c] <= ix && ix < geometry.ColEdges[c + 1])
-            {
-                mainCol = c;
-                break;
-            }
         for (int r = 0; r < geometry.MainRows; r++)
             if (geometry.RowEdges[r] <= iy && iy < geometry.RowEdges[r + 1])
             {
                 mainRow = r;
                 break;
             }
+        if (mainRow >= 0)
+        {
+            int[] edges = geometry.RowColEdges.Length > mainRow
+                ? geometry.RowColEdges[mainRow] : geometry.ColEdges;
+            for (int c = 0; c + 1 < edges.Length; c++)
+                if (edges[c] <= ix && ix < edges[c + 1])
+                {
+                    mainCol = c;
+                    break;
+                }
+        }
         if (mainRow >= 0 && mainCol >= 0 && mainRow < selected.GetLength(0) &&
             mainCol < selected.GetLength(1))
             selected[mainRow, mainCol] = !selected[mainRow, mainCol];
