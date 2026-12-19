@@ -1,5 +1,6 @@
 using Bannister.Services;
 using Bannister.Models;
+using Bannister.Helpers;
 using System.IO;
 
 namespace Bannister.Views;
@@ -297,6 +298,21 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         escalationCapsRow.Add(_newGameEscalationCapsSwitch, 1, 0);
         homeStack.Children.Add(escalationCapsRow);
+        var capSoundRow = new Grid
+        {
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
+            ColumnSpacing = 12
+        };
+        capSoundRow.Add((new Label
+        {
+            Text = "Play sound when EXP is blocked by a level cap",
+            VerticalOptions = LayoutOptions.Center,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+        var capSoundSwitch = new Switch { IsToggled = SoundHelper.CapBlockedSoundEnabled };
+        capSoundSwitch.Toggled += (_, args) => SoundHelper.CapBlockedSoundEnabled = args.Value;
+        capSoundRow.Add(capSoundSwitch, 1, 0);
+        homeStack.Children.Add(capSoundRow);
         var renewalRow = new Grid
         {
             ColumnDefinitions =

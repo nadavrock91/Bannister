@@ -46,6 +46,7 @@ public partial class ActivityGamePage
         int totalExp = 0;
         bool escalationCapLifted = false;
         var details = new List<string>();
+        var blockedAwards = new List<(Activity Activity, ExpCapBlock Block)>();
 
         await using (selected.Count > 1 ? ExpAwarder.Current.BeginBatch() : null)
         {
@@ -83,7 +84,12 @@ public partial class ActivityGamePage
                 details.Add($"{displayName}{multiplierInfo}{zeroCountInfo}: {displayedSign}{displayedExp}");
 
                 if (!string.IsNullOrWhiteSpace(award.CapReason))
-                    details.Add(award.CapReason);
+                {
+                    if (award.CapBlock is { } block)
+                        blockedAwards.Add((activityVM.Activity, block));
+                    else
+                        details.Add(award.CapReason);
+                }
 
                 if (!string.IsNullOrEmpty(bonusDetails))
                     details.Add(bonusDetails);
@@ -125,11 +131,75 @@ public partial class ActivityGamePage
 
         string sign2 = totalExp >= 0 ? "+" : "";
         string levelUpMsg = leveledUp ? $"\n\n🎉 LEVEL UP! Now Level {levelAfter}!" : "";
-        await DisplayAlert("EXP Applied", $"Total: {sign2}{totalExp} EXP{levelUpMsg}\n\n{string.Join("\n", details)}", "OK");
+        if (blockedAwards.Count > 0)
+            await ShowBlockedAwardsAsync(blockedAwards, $"Total added: {sign2}{totalExp} EXP{levelUpMsg}");
+        else
+            await DisplayAlert("EXP Applied", $"Total: {sign2}{totalExp} EXP{levelUpMsg}\n\n{string.Join("\n", details)}", "OK");
         if (leveledUp) await CheckTierCrossingAsync();
         if (escalationCapLifted)
             await ShowNextEscalationSetupAsync(automaticPrompt: true);
         await PromptForAutoAwardSuggestionsAsync();
+    }
+
+    private async Task ShowBlockedAwardsAsync(
+        IReadOnlyList<(Activity Activity, ExpCapBlock Block)> awards, string? prefix = null)
+    {
+        if (awards.Count == 0) return;
+        _ = SoundHelper.PlayCapBlockedSound();
+        var first = awards[0].Block;
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(prefix)) lines.Add(prefix);
+        foreach (var group in awards.GroupBy(a => a.Activity.Id))
+        {
+            int requested = group.Sum(a => a.Block.Requested);
+            int added = group.Sum(a => a.Block.Added);
+            int blocked = requested - added;
+            string activityName = group.First().Activity.Name;
+            lines.Add(added == 0
+                ? $"You earned {requested:N0} EXP for {activityName}, but it wasn't added: Lv {group.First().Block.Level} is locked."
+                : $"You earned {requested:N0} EXP for {activityName}; {added:N0} was added and {blocked:N0} was blocked by the Lv {group.First().Block.Level} lock.");
+        }
+        lines.Add($"Unlock: {first.UnlockText}");
+        int held = (await _exp.GetExpTotalsAsync(_auth.CurrentUsername, awards[0].Activity.Game)).HeldExp;
+        if (held > 0) lines.Add($"{held:N0} EXP held, restored when unlocked.");
+
+        var message = (new Label { Text = string.Join("\n\n", lines), LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var title = (new Label { Text = $"🔒 Level {first.Level} locked", FontSize = 20,
+            FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var footer = new HorizontalStackLayout { Spacing = 10, HorizontalOptions = LayoutOptions.End };
+        var ok = (new Button { Text = "OK" }).ThemeColor(VisualElement.BackgroundColorProperty,
+            ThemeKey.SecondaryButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        footer.Children.Add(ok);
+        Button? go = null;
+        if (first.RequiredActivityId > 0)
+        {
+            go = (new Button { Text = "Go to activity" }).ThemeColor(VisualElement.BackgroundColorProperty,
+                ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            footer.Children.Add(go);
+        }
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var popup = ViewportPopup.Show(this, message, footer, title);
+        ok.Clicked += (_, _) => { popup.Close(); done.TrySetResult(false); };
+        if (go != null)
+            go.Clicked += (_, _) => { popup.Close(); done.TrySetResult(true); };
+        if (!await done.Task) return;
+        var target = await _activities.GetActivityAsync(first.RequiredActivityId);
+        if (target == null) return;
+        if (_game != null && string.Equals(_game.GameId, target.Game, StringComparison.OrdinalIgnoreCase))
+        {
+            _targetCategory = target.Category ?? "Misc";
+            _targetActivityId = target.Id;
+            _targetMessageShown = false;
+            await PrepareTargetLocationAsync();
+            await RefreshActivitiesAsync();
+        }
+        else
+        {
+            var location = new LastCalculatedLocation { GameId = target.Game,
+                Category = target.Category ?? "Misc", ActivityId = target.Id };
+            await Shell.Current.GoToAsync(location.GetActivityGridRoute());
+        }
     }
 
     private async Task<bool> ResolveStaleCapsBeforeCalculationAsync()

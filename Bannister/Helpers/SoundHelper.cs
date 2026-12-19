@@ -5,6 +5,54 @@ namespace Bannister.Helpers;
 /// </summary>
 public static class SoundHelper
 {
+    private const string CapSoundPreference = "level_cap_sound_enabled";
+    private static readonly SemaphoreSlim CapSoundLock = new(1, 1);
+
+    public static bool CapBlockedSoundEnabled
+    {
+        get => Preferences.Default.Get(CapSoundPreference, true);
+        set => Preferences.Default.Set(CapSoundPreference, value);
+    }
+
+    public static async Task PlayCapBlockedSound()
+    {
+        if (!CapBlockedSoundEnabled) return;
+        bool acquired = false;
+        try
+        {
+            await CapSoundLock.WaitAsync();
+            acquired = true;
+            string path = Path.Combine(FileSystem.CacheDirectory, "cap_locked.wav");
+            if (!File.Exists(path))
+            {
+                await using var source = await FileSystem.OpenAppPackageFileAsync("cap_locked.wav");
+                await using var target = File.Create(path);
+                await source.CopyToAsync(target);
+            }
+#if ANDROID
+            var player = new Android.Media.MediaPlayer();
+            player.SetDataSource(path);
+            player.Prepare();
+            player.Completion += (_, _) => player.Release();
+            player.Start();
+#elif WINDOWS
+            var player = new global::Windows.Media.Playback.MediaPlayer();
+            var file = await global::Windows.Storage.StorageFile.GetFileFromPathAsync(path);
+            player.Source = global::Windows.Media.Core.MediaSource.CreateFromStorageFile(file);
+            player.MediaEnded += (_, _) => player.Dispose();
+            player.Play();
+#endif
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Cap sound error: {ex}");
+        }
+        finally
+        {
+            if (acquired) CapSoundLock.Release();
+        }
+    }
+
     public static async Task PlayExpGainSound()
     {
         try

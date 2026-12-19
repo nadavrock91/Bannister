@@ -584,7 +584,7 @@ public partial class ActivityGamePage
             dayLabel = activity.IsImageOnly ? "" : $"{streakDisplayName} (Day {attempt.DaysAchieved + 1})";
         }
 
-        var (totalExp, bonusDetails, capReason) = await ProcessActivityCompletionAsync(
+        var (totalExp, bonusDetails, capReason, capBlock) = await ProcessActivityCompletionAsync(
             activity,
             attemptVM.CurrentLevel,
             dayLabel);
@@ -604,11 +604,15 @@ public partial class ActivityGamePage
         {
             int displayDays = GetAttemptDisplayDays(activity, updatedAttempt);
             string streakNote = streakBroke ? " (new attempt)" : "";
-            await DisplayAlert($"Day Recorded! {streakNote}",
-                $"{(totalExp < 0 ? $"{totalExp} EXP" : $"+{totalExp} EXP")}{bonusMessage}{capMessage}\n\n" +
-                $"Streak: {displayDays} / {GetStreakTargetDays(activity)} days\n" +
-                $"Display Day Streak: {activity.DisplayDayStreak} days",
-                "Nice!");
+            if (capBlock != null)
+                await ShowBlockedAwardsAsync([(activity, capBlock)],
+                    $"Day recorded{streakNote}. Streak: {displayDays} / {GetStreakTargetDays(activity)} days.");
+            else
+                await DisplayAlert($"Day Recorded! {streakNote}",
+                    $"{(totalExp < 0 ? $"{totalExp} EXP" : $"+{totalExp} EXP")}{bonusMessage}{capMessage}\n\n" +
+                    $"Streak: {displayDays} / {GetStreakTargetDays(activity)} days\n" +
+                    $"Display Day Streak: {activity.DisplayDayStreak} days",
+                    "Nice!");
 
             await CheckTierCrossingAsync();
 

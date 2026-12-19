@@ -24,7 +24,7 @@ public partial class ActivityGamePage
                 "ContextMenuOrderService is not registered.");
     }
 
-    private async Task<(int totalExp, string bonusDetails, string? capReason)> ProcessActivityCompletionAsync(
+    private async Task<(int totalExp, string bonusDetails, string? capReason, ExpCapBlock? capBlock)> ProcessActivityCompletionAsync(
         Activity activity, int displayedLevel, string logDescription)
     {
         var award = await ExpAwarder.Current.AwardAsync(
@@ -34,7 +34,7 @@ public partial class ActivityGamePage
         if (!award.Succeeded)
             throw new InvalidOperationException(award.FailureReason);
 
-        return (award.ExpAwarded, award.BonusDetails, award.CapReason);
+        return (award.ExpAwarded, award.BonusDetails, award.CapReason, award.CapBlock);
     }
 
     private async Task PromptMoveCompletedZeroCountAsync(Activity activity)
@@ -457,16 +457,18 @@ public partial class ActivityGamePage
                     // For streak containers, apply multiple times immediately
                     int totalExp = 0;
                     var capReasons = new HashSet<string>(StringComparer.Ordinal);
+                    var blockedAwards = new List<(Activity Activity, ExpCapBlock Block)>();
                     await using (times > 1 ? ExpAwarder.Current.BeginBatch() : null)
                     {
                         for (int i = 0; i < times; i++)
                         {
-                            var (earnedExp, _, capReason) = await ProcessActivityCompletionAsync(
+                            var (earnedExp, _, capReason, capBlock) = await ProcessActivityCompletionAsync(
                                 activity,
                                 attemptVM.CurrentLevel,
                                 $"{activity.Name} (Batch {i + 1}/{times})");
                             totalExp += earnedExp;
-                            if (!string.IsNullOrWhiteSpace(capReason))
+                            if (capBlock != null) blockedAwards.Add((activity, capBlock));
+                            else if (!string.IsNullOrWhiteSpace(capReason))
                                 capReasons.Add(capReason);
                         }
                     }
@@ -475,10 +477,13 @@ public partial class ActivityGamePage
                     await RefreshExpAsync();
                     await RefreshActivitiesAsync();
 
-                    await DisplayAlert("Applied!",
-                        $"Recorded {times} times.\n+{totalExp} EXP total." +
-                        (capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : ""),
-                        "OK");
+                    if (blockedAwards.Count > 0)
+                        await ShowBlockedAwardsAsync(blockedAwards, $"Recorded {times} times. {totalExp:N0} EXP added.");
+                    else
+                        await DisplayAlert("Applied!",
+                            $"Recorded {times} times.\n+{totalExp} EXP total." +
+                            (capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : ""),
+                            "OK");
                     await CheckTierCrossingAsync();
                 }
                 else if (activityVM != null)

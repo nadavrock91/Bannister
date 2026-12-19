@@ -40,6 +40,12 @@ namespace Bannister.Services
         public int HeldExp => Math.Max(0, StoredExp - EffectiveExp);
     }
 
+    public sealed record ExpCapBlock(int Level, int RequiredActivityId, string UnlockText,
+        int Requested, int Added)
+    {
+        public int Blocked => Requested - Added;
+    }
+
     public class ExpService
     {
         private readonly DatabaseService _db;
@@ -406,7 +412,7 @@ namespace Bannister.Services
             return result;
         }
 
-        internal async Task<(int Awarded, bool AlreadyAwarded, string? CapReason)> ApplyExpAsync(
+        internal async Task<(int Awarded, bool AlreadyAwarded, string? CapReason, ExpCapBlock? CapBlock)> ApplyExpAsync(
             string username, string game, string activityName, int deltaExp, int activityId = 0,
             DateTime? backdatedTo = null, Func<SQLite.SQLiteConnection, bool>? markAward = null)
         {
@@ -422,6 +428,7 @@ namespace Bannister.Services
             int awarded = 0;
             bool alreadyAwarded = false;
             string? capReason = null;
+            ExpCapBlock? capBlock = null;
             await conn.RunInTransactionAsync(db =>
             {
                 if (markAward != null && !markAward(db))
@@ -459,19 +466,35 @@ namespace Bannister.Services
                         {
                             actualDeltaExp = (int)Math.Max(0, (long)maxAllowedExp - currentExp);
 
+                            string unlockText;
+                            int requiredActivityId;
+                            int capLevel;
+
                             if (blockingActivity != null)
                             {
+                                capLevel = blockingActivity.LevelCapAt;
+                                requiredActivityId = blockingActivity.Id;
+                                unlockText = $"Reach a {blockingActivity.LevelCapStreakRequired}-day streak on '{blockingActivity.Name}' " +
+                                    $"({blockingActivity.DisplayDayStreak} / {blockingActivity.LevelCapStreakRequired} days).";
                                 blockedReason = $"Level capped at {blockingActivity.LevelCapAt} by '{blockingActivity.Name}' " +
                                                $"(need {blockingActivity.LevelCapStreakRequired}-day streak, current: {blockingActivity.DisplayDayStreak})";
                                 capReason = $"Capped: Lv {blockingActivity.LevelCapAt} needs a {blockingActivity.LevelCapStreakRequired}-day streak on {blockingActivity.Name}";
                             }
                             else
                             {
+                                capLevel = blockingEscalationCap!.Level;
+                                requiredActivityId = escalationTarget?.Id ?? 0;
+                                string requirementText = EscalationCapService.PlainRequirementText(blockingEscalationCap, escalationTarget);
+                                string progressText = EscalationCapService.ProgressText(blockingEscalationCap, escalationProgress);
+                                unlockText = $"{requirementText} ({progressText}).";
                                 string requirement = EscalationCapService.RequirementText(blockingEscalationCap!, escalationTarget);
                                 string progress = EscalationCapService.ProgressText(blockingEscalationCap!, escalationProgress);
                                 blockedReason = $"Escalation level cap at Lv {blockingEscalationCap!.Level}: {requirement} ({progress})";
                                 capReason = $"Capped: {requirement} — {progress}";
                             }
+
+                            capBlock = new ExpCapBlock(capLevel, requiredActivityId, unlockText,
+                                deltaExp, actualDeltaExp);
 
                             System.Diagnostics.Debug.WriteLine($"[LEVEL CAP] {blockedReason}");
                             System.Diagnostics.Debug.WriteLine($"[LEVEL CAP] Original EXP: {deltaExp}, Capped to: {actualDeltaExp}");
@@ -537,7 +560,7 @@ namespace Bannister.Services
                 TrackCaps(db, username, game, newTotal, caps, DateTime.UtcNow);
                 awarded = actualDeltaExp;
             });
-            return (awarded, alreadyAwarded, capReason);
+            return (awarded, alreadyAwarded, capReason, capBlock);
         }
 
         public async Task<List<ExpLog>> GetExpLogsForActivityOnDateAsync(string username, string game, int activityId, DateTime date)

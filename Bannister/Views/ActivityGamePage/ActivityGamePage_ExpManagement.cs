@@ -97,6 +97,7 @@ public partial class ActivityGamePage
         int totalExpAwarded = 0;
         var bonusDetails = new List<string>();
         var capReasons = new HashSet<string>(StringComparer.Ordinal);
+        var blockedAwards = new List<(Models.Activity Activity, ExpCapBlock Block)>();
         var awardedActivityIds = new HashSet<int>();
 
         await using (ExpAwarder.Current.BeginBatch())
@@ -127,7 +128,12 @@ public partial class ActivityGamePage
                     if (!string.IsNullOrEmpty(awardResult.BonusDetails))
                         bonusDetails.Add(awardResult.BonusDetails);
                     if (!string.IsNullOrWhiteSpace(awardResult.CapReason))
-                        capReasons.Add(awardResult.CapReason);
+                    {
+                        if (awardResult.CapBlock is { } block)
+                            blockedAwards.Add((activity, block));
+                        else
+                            capReasons.Add(awardResult.CapReason);
+                    }
                     totalAwards++;
                     awardedActivityIds.Add(activity.Id);
                 }
@@ -148,10 +154,14 @@ public partial class ActivityGamePage
                 ? $"\n\n{string.Join("\n", capReasons)}"
                 : "";
 
-            await DisplayAlert(
-                "EXP Awarded!",
-                $"Awarded {totalExpAwarded} total EXP from {awardedActivityIds.Count} auto-award activit{(awardedActivityIds.Count == 1 ? "y" : "ies")} across {totalAwards} day{(totalAwards == 1 ? "" : "s")}.{bonusMessage}{capMessage}",
-                "OK");
+            if (blockedAwards.Count > 0)
+                await ShowBlockedAwardsAsync(blockedAwards,
+                    $"Awarded {totalExpAwarded:N0} total EXP across {totalAwards} day{(totalAwards == 1 ? "" : "s")}.{bonusMessage}{capMessage}");
+            else
+                await DisplayAlert(
+                    "EXP Awarded!",
+                    $"Awarded {totalExpAwarded} total EXP from {awardedActivityIds.Count} auto-award activit{(awardedActivityIds.Count == 1 ? "y" : "ies")} across {totalAwards} day{(totalAwards == 1 ? "" : "s")}.{bonusMessage}{capMessage}",
+                    "OK");
 
             await RefreshExpAsync();
             await RefreshActivitiesAsync();

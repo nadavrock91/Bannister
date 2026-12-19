@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using Bannister.Helpers;
 
 namespace Bannister.Views;
 
@@ -298,6 +299,7 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
             int totalApplications = 0;
             int actualExpAwarded = 0;
             var capReasons = new HashSet<string>(StringComparer.Ordinal);
+            bool capBlocked = false;
             var selectedRows = _cards
                 .SelectMany(card => card.Rows.Select(row => (card.Activity, Row: row)))
                 .Where(x => x.Row.IsChecked && x.Row.Count >= 1)
@@ -316,6 +318,7 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
                         actualExpAwarded += award.ExpAwarded;
                         if (!string.IsNullOrWhiteSpace(award.CapReason))
                             capReasons.Add(award.CapReason);
+                        capBlocked |= award.CapBlock != null;
                         totalApplications++;
                     }
                 }
@@ -325,6 +328,7 @@ public class GameCatchUpPage : Bannister.Views.ModeThemedPage
                 await _games.UpdateLastVisitedAtAsync(_auth.CurrentUsername, _game.GameId, DateTime.Now);
 
             string capMessage = capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : "";
+            if (capBlocked) _ = SoundHelper.PlayCapBlockedSound();
             await DisplayAlert(
                 "Catch-up applied",
                 $"Recorded {totalApplications} application(s).\nActual EXP awarded: {actualExpAwarded:+#;-#;0}.{capMessage}",

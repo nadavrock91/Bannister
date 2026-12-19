@@ -20,7 +20,8 @@ public sealed record ExpAwardResult(
     bool AlreadyAwarded = false,
     string? CapReason = null,
     int BonusExpAwarded = 0,
-    bool EscalationCapLifted = false)
+    bool EscalationCapLifted = false,
+    ExpCapBlock? CapBlock = null)
 {
     public bool Succeeded => FailureReason == null;
     public int BaseExpAwarded => ExpAwarded - BonusExpAwarded;
@@ -239,6 +240,7 @@ public sealed partial class ExpAwarder(
         bool escalationCapLifted = false;
         string bonusDetails = "";
         string? capReason = null;
+        ExpCapBlock? capBlock = null;
         try
         {
             if (_db.IsReadOnly)
@@ -288,6 +290,12 @@ public sealed partial class ExpAwarder(
                     return new(0, 0, 0, false, "", AlreadyAwarded: true);
                 awarded += applied.Awarded;
                 capReason ??= applied.CapReason;
+                if (applied.CapBlock is { } block)
+                    capBlock = capBlock == null ? block : capBlock with
+                    {
+                        Requested = capBlock.Requested + block.Requested,
+                        Added = capBlock.Added + block.Added
+                    };
             }
 
             if (activity.IsStreakTracked)
@@ -330,6 +338,12 @@ public sealed partial class ExpAwarder(
                     bonusAwarded += applied.Awarded;
                     bonusRequested = bonus;
                     capReason ??= applied.CapReason;
+                    if (applied.CapBlock is { } block)
+                        capBlock = capBlock == null ? block : capBlock with
+                        {
+                            Requested = capBlock.Requested + block.Requested,
+                            Added = capBlock.Added + block.Added
+                        };
                     string prefix = mode == ExpAwardMode.AutoAward ? "??" : "";
                     bonusDetails = $"{prefix} {displayName} streak bonus ({activity.DisplayDayStreak} days): +{applied.Awarded}";
                 }
@@ -348,7 +362,7 @@ public sealed partial class ExpAwarder(
 
             return new(awarded, baseRequested, bonusRequested, firstZeroCount, bonusDetails,
                 CapReason: capReason, BonusExpAwarded: bonusAwarded,
-                EscalationCapLifted: escalationCapLifted);
+                EscalationCapLifted: escalationCapLifted, CapBlock: capBlock);
         }
         catch (Exception ex)
         {
