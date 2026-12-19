@@ -128,41 +128,89 @@ public partial class OpeningClipPromptPage
         _filterStatus.Text = $"{batches.Count} saved filtered batches · {batches.Sum(batch => batch.Items.Count)} items";
         foreach (var batch in batches)
         {
-            var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-            var view = FilterButton($"View {batch.Items.Count} · {batch.CreatedUtc.ToLocalTime():g}");
+            var content = new VerticalStackLayout { Spacing = 10 };
+            content.Children.Add((new Label
+            {
+                Text = $"{batch.Items.Count} items · {batch.CreatedUtc.ToLocalTime():dd/MM/yyyy HH:mm}",
+                FontAttributes = FontAttributes.Bold,
+                LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+            var headerActions = new Grid
+            {
+                ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Star) },
+                ColumnSpacing = 8
+            };
+            var view = FilterButton("View");
             view.Clicked += async (_, _) =>
                 await PromptListPreview.ShowAsync(this, batch.Items, action: "Close",
                     copyText: items => PromptListTextParser.SerializeDelimited(items),
                     copyFeedback: "Batch copied.");
-            buttons.Children.Add(view);
+            headerActions.Add(view, 0, 0);
             var copy = FilterButton("Copy", ThemeKey.InfoButtonBackground);
             copy.Clicked += async (_, _) =>
                 await CopyFilteredItemsAsync(batch.Items, "Batch copied.");
-            buttons.Children.Add(copy);
+            headerActions.Add(copy, 1, 0);
+            content.Children.Add(headerActions);
             string? imagePath = _filteredBatches.GetImagePath(_auth.CurrentUsername, batch);
-            if (imagePath != null)
+            string? stripPath = _filteredBatches.GetStripImagePath(_auth.CurrentUsername, batch);
+            var images = new Grid
             {
-                buttons.Children.Add(new Image
+                ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Star) },
+                ColumnSpacing = 8
+            };
+            View ImageColumn(string label, string? path, bool strip)
+            {
+                var column = new VerticalStackLayout { Spacing = 5 };
+                column.Children.Add((new Label { Text = label, FontAttributes = FontAttributes.Bold,
+                    LineBreakMode = LineBreakMode.WordWrap })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                if (path == null)
+                    column.Children.Add((new Frame
+                    {
+                        Padding = 4, HeightRequest = 84, HasShadow = false,
+                        Content = (new Label { Text = "No image", HorizontalTextAlignment = TextAlignment.Center,
+                            VerticalTextAlignment = TextAlignment.Center })
+                            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText3)
+                    }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+                        .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator));
+                else
+                    column.Children.Add(new Image
+                    {
+                        Source = ImageSource.FromFile(path), HeightRequest = 84,
+                        Aspect = Aspect.AspectFit
+                    });
+                var set = FilterButton(path == null ? "Set" : "Replace", ThemeKey.InfoButtonBackground);
+                set.Clicked += async (_, _) => await ChangeFilteredBatchImageAsync(batch, strip, true);
+                column.Children.Add(set);
+                if (path != null)
                 {
-                    Source = ImageSource.FromFile(imagePath), WidthRequest = 44,
-                    HeightRequest = 44, Aspect = Aspect.AspectFill
-                });
+                    var removeImage = FilterButton("Remove", ThemeKey.ErrorButtonBackground);
+                    removeImage.Clicked += async (_, _) => await ChangeFilteredBatchImageAsync(batch, strip, false);
+                    column.Children.Add(removeImage);
+                }
+                return column;
             }
-            var image = FilterButton("Image", ThemeKey.InfoButtonBackground);
-            image.Clicked += async (_, _) => await ChangeFilteredBatchImageAsync(batch);
-            buttons.Children.Add(image);
-            var send = FilterButton("Send to agent batch");
+            images.Add(ImageColumn("Start frame", imagePath, false), 0, 0);
+            images.Add(ImageColumn("Strip", stripPath, true), 1, 0);
+            content.Children.Add(images);
+            var send = FilterButton("Send to agent batch", ThemeKey.ButtonPrimaryBackground);
             send.Clicked += async (_, _) =>
                 await SendFilteredItemsToAgentBatchAsync(batch.Items, batch);
-            buttons.Children.Add(send);
+            content.Children.Add(send);
             var delete = FilterButton("Delete batch", ThemeKey.ErrorButtonBackground);
             delete.Clicked += async (_, _) =>
             {
                 await _filteredBatches.DeleteAsync(_auth.CurrentUsername, batch.Id);
                 await RefreshFilteredBatchesAsync();
             };
-            buttons.Children.Add(delete);
-            _filteredBatchList.Children.Add(buttons);
+            content.Children.Add(delete);
+            _filteredBatchList.Children.Add((new Frame
+            {
+                Padding = 12, CornerRadius = 10, HasShadow = false, Content = content
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+                .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator));
         }
         if (batches.Count > 0)
         {
@@ -180,7 +228,7 @@ public partial class OpeningClipPromptPage
 
     private static Button FilterButton(string title,
         ThemeKey background = ThemeKey.SecondaryButtonBackground) =>
-        (new Button { Text = title, MinimumHeightRequest = 40 })
+        (new Button { Text = title, HeightRequest = 44 })
         .ThemeColor(VisualElement.BackgroundColorProperty, background)
         .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
 
@@ -224,19 +272,29 @@ public partial class OpeningClipPromptPage
         _filterStatus.Text = $"Combined {combined.Count} unique items into Stage 5.";
     }
 
-    private async Task ChangeFilteredBatchImageAsync(OpeningClipFilteredBatch batch)
+    private async Task ChangeFilteredBatchImageAsync(OpeningClipFilteredBatch batch, bool strip,
+        bool? replace = null)
     {
         _batchFiles ??= Handler?.MauiContext?.Services.GetService<IAgentBatchFilePlatform>();
         if (_batchFiles == null) return;
-        bool hasImage = _filteredBatches.GetImagePath(_auth.CurrentUsername, batch) != null;
-        if (hasImage)
+        bool hasImage = (strip ? _filteredBatches.GetStripImagePath(_auth.CurrentUsername, batch) :
+            _filteredBatches.GetImagePath(_auth.CurrentUsername, batch)) != null;
+        if (hasImage && replace == false)
         {
-            string? action = await MediaDialogs.ChooseAsync(this, "Batch image",
-                "Choose what to do with this batch image.", "Replace image", "Remove image");
+            if (strip) await _filteredBatches.RemoveStripImageAsync(_auth.CurrentUsername, batch.Id);
+            else await _filteredBatches.RemoveImageAsync(_auth.CurrentUsername, batch.Id);
+            await RefreshFilteredBatchesAsync();
+            return;
+        }
+        if (hasImage && replace == null)
+        {
+            string? action = await MediaDialogs.ChooseAsync(this, strip ? "Strip image" : "Start frame image",
+                "Choose what to do with this image.", "Replace image", "Remove image");
             if (action == null) return;
             if (action == "Remove image")
             {
-                await _filteredBatches.RemoveImageAsync(_auth.CurrentUsername, batch.Id);
+                if (strip) await _filteredBatches.RemoveStripImageAsync(_auth.CurrentUsername, batch.Id);
+                else await _filteredBatches.RemoveImageAsync(_auth.CurrentUsername, batch.Id);
                 await RefreshFilteredBatchesAsync();
                 return;
             }
@@ -245,7 +303,8 @@ public partial class OpeningClipPromptPage
         if (picked == null) return;
         try
         {
-            await _filteredBatches.SetImageAsync(_auth.CurrentUsername, batch.Id, picked);
+            if (strip) await _filteredBatches.SetStripImageAsync(_auth.CurrentUsername, batch.Id, picked);
+            else await _filteredBatches.SetImageAsync(_auth.CurrentUsername, batch.Id, picked);
             await RefreshFilteredBatchesAsync();
         }
         catch (Exception ex)
@@ -270,7 +329,7 @@ public partial class OpeningClipPromptPage
         {
             await MediaDialogs.NoticeAsync(this, "Choose an image",
                 "Choose an image for this filtered batch before sending it.");
-            await ChangeFilteredBatchImageAsync(savedBatch);
+            await ChangeFilteredBatchImageAsync(savedBatch, false);
             savedBatch = (await _filteredBatches.GetAsync(_auth.CurrentUsername))
                 .FirstOrDefault(batch => batch.Id == savedBatch.Id);
             if (savedBatch == null || _filteredBatches.GetImagePath(_auth.CurrentUsername, savedBatch) == null)
@@ -286,6 +345,22 @@ public partial class OpeningClipPromptPage
                 () => Task.FromResult<Stream>(File.OpenRead(path)));
         }
         if (input == null) return;
+        AgentBatchInputFile? stripInput = null;
+        if (savedBatch != null)
+        {
+            string? path = _filteredBatches.GetStripImagePath(_auth.CurrentUsername, savedBatch);
+            if (path != null)
+                stripInput = new AgentBatchInputFile(savedBatch.OriginalStripImageFileName ?? Path.GetFileName(path),
+                    () => Task.FromResult<Stream>(File.OpenRead(path)));
+        }
+        else
+        {
+            string? stripChoice = await MediaDialogs.ChooseAsync(this, "Strip image",
+                "Add an optional strip image for this combined list?", "Choose strip image", "Start frame only");
+            if (stripChoice == null) return;
+            if (stripChoice == "Choose strip image")
+                stripInput = await _batchFiles.PickSingleImageAsync();
+        }
         try
         {
             var store = _batchStores.Current;
@@ -342,6 +417,7 @@ public partial class OpeningClipPromptPage
                 if (duplicateAction == "Replace prompts")
                 {
                     duplicate.PromptsText = promptsText;
+                    await store.SetStripImageAsync(target, duplicate, stripInput);
                     await store.UpdateImageAsync(target, duplicate);
                     await ConfirmAgentBatchSendAsync(target, items.Count);
                     return;
@@ -355,6 +431,7 @@ public partial class OpeningClipPromptPage
                     string.Equals(old.OriginalFileName, input.FileName, StringComparison.OrdinalIgnoreCase)));
             if (added == null) throw new InvalidOperationException("The added image could not be found.");
             added.PromptsText = promptsText;
+            if (stripInput != null) await store.SetStripImageAsync(target, added, stripInput);
             await store.UpdateImageAsync(target, added);
             await ConfirmAgentBatchSendAsync(target, items.Count);
         }

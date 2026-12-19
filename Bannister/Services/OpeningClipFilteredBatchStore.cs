@@ -12,6 +12,8 @@ public sealed class OpeningClipFilteredBatch
     public List<PromptListItem> Items { get; set; } = [];
     public string? ImageFileName { get; set; }
     public string? OriginalImageFileName { get; set; }
+    public string? StripImageFileName { get; set; }
+    public string? OriginalStripImageFileName { get; set; }
 }
 
 // Device-local files work on primary and read-only secondary devices alike.
@@ -37,6 +39,14 @@ public sealed class OpeningClipFilteredBatchStore
         if (string.IsNullOrWhiteSpace(batch.ImageFileName) ||
             Path.GetFileName(batch.ImageFileName) != batch.ImageFileName) return null;
         string path = Path.Combine(ImageFolderFor(username), batch.ImageFileName);
+        return File.Exists(path) ? path : null;
+    }
+
+    public string? GetStripImagePath(string username, OpeningClipFilteredBatch batch)
+    {
+        if (string.IsNullOrWhiteSpace(batch.StripImageFileName) ||
+            Path.GetFileName(batch.StripImageFileName) != batch.StripImageFileName) return null;
+        string path = Path.Combine(ImageFolderFor(username), batch.StripImageFileName);
         return File.Exists(path) ? path : null;
     }
 
@@ -80,6 +90,52 @@ public sealed class OpeningClipFilteredBatchStore
             string? previous = GetImagePath(username, batch);
             batch.ImageFileName = null;
             batch.OriginalImageFileName = null;
+            await WriteAsync(path, batches);
+            if (previous != null) File.Delete(previous);
+        }
+        finally { Gate.Release(); }
+    }
+
+    public async Task SetStripImageAsync(string username, string id, AgentBatchInputFile input)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            string path = PathFor(username);
+            var batches = await ReadAsync(path);
+            var batch = batches.FirstOrDefault(item => item.Id == id) ??
+                throw new InvalidOperationException("The filtered batch was not found.");
+            string folder = ImageFolderFor(username);
+            Directory.CreateDirectory(folder);
+            string extension = Path.GetExtension(input.FileName);
+            if (extension.Length == 0 || extension.Length > 10) extension = ".img";
+            string fileName = $"{batch.Id}_strip_{Guid.NewGuid():N}{extension}";
+            string destination = Path.Combine(folder, fileName);
+            await using (var source = await input.OpenReadAsync())
+            await using (var output = File.Create(destination))
+                await source.CopyToAsync(output);
+            string? previous = GetStripImagePath(username, batch);
+            batch.StripImageFileName = fileName;
+            batch.OriginalStripImageFileName = input.FileName;
+            try { await WriteAsync(path, batches); }
+            catch { File.Delete(destination); throw; }
+            if (previous != null) File.Delete(previous);
+        }
+        finally { Gate.Release(); }
+    }
+
+    public async Task RemoveStripImageAsync(string username, string id)
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            string path = PathFor(username);
+            var batches = await ReadAsync(path);
+            var batch = batches.FirstOrDefault(item => item.Id == id);
+            if (batch == null) return;
+            string? previous = GetStripImagePath(username, batch);
+            batch.StripImageFileName = null;
+            batch.OriginalStripImageFileName = null;
             await WriteAsync(path, batches);
             if (previous != null) File.Delete(previous);
         }
@@ -133,7 +189,8 @@ public sealed class OpeningClipFilteredBatchStore
             string path = PathFor(username);
             var batches = await ReadAsync(path);
             var removed = batches.Where(batch => batch.Id == id)
-                .Select(batch => GetImagePath(username, batch)).Where(value => value != null).ToList();
+                .SelectMany(batch => new[] { GetImagePath(username, batch), GetStripImagePath(username, batch) })
+                .Where(value => value != null).ToList();
             batches.RemoveAll(batch => batch.Id == id);
             await WriteAsync(path, batches);
             foreach (string? image in removed) File.Delete(image!);
@@ -147,7 +204,7 @@ public sealed class OpeningClipFilteredBatchStore
         try
         {
             var batches = await ReadAsync(PathFor(username));
-            var images = batches.Select(batch => GetImagePath(username, batch))
+            var images = batches.SelectMany(batch => new[] { GetImagePath(username, batch), GetStripImagePath(username, batch) })
                 .Where(value => value != null).ToList();
             await WriteAsync(PathFor(username), []);
             foreach (string? image in images) File.Delete(image!);

@@ -730,6 +730,8 @@ namespace Bannister.Services
             await _db!.ExecuteAsync("UPDATE agent_batch_images SET SafeName = '' WHERE SafeName IS NULL");
             await _db!.ExecuteAsync("UPDATE agent_batch_images SET OriginalFileName = '' WHERE OriginalFileName IS NULL");
             await _db!.ExecuteAsync("UPDATE agent_batch_images SET RelativePath = '' WHERE RelativePath IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET StripRelativePath = '' WHERE StripRelativePath IS NULL");
+            await _db!.ExecuteAsync("UPDATE agent_batch_images SET StripOriginalFileName = '' WHERE StripOriginalFileName IS NULL");
             await _db!.ExecuteAsync("UPDATE agent_batch_images SET PromptsText = '' WHERE PromptsText IS NULL");
             await _db!.ExecuteAsync("UPDATE agent_batch_prompt_rows SET RowNumber = 0 WHERE RowNumber IS NULL");
             await _db!.ExecuteAsync("UPDATE opening_clip_prompt_generations SET Name = '' WHERE Name IS NULL");

@@ -26,6 +26,8 @@ public class AgentBatchImage
     public string SafeName { get; set; } = "";
     public string OriginalFileName { get; set; } = "";
     public string RelativePath { get; set; } = "";
+    public string StripRelativePath { get; set; } = "";
+    public string StripOriginalFileName { get; set; } = "";
     public int SortOrder { get; set; }
     public string PromptsText { get; set; } = "";
     [Ignore] public bool IsDeviceLocal { get; set; }

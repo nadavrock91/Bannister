@@ -9,8 +9,10 @@ public sealed record AgentBatchInputFile(string FileName, Func<Task<Stream>> Ope
 public sealed record AgentBatchExport(string ZipPath, string Message, int ImageCount, int PromptCount, int TargetPerImage);
 public class AgentBatchService : IAgentBatchStore
 {
-    public const string DefaultInstructionTemplate =
+    internal const string PreviousDefaultInstructionTemplate =
         "For each image in the zip, work down the prompts.csv sheet in file-and-row order and generate {settings} using each row's prompt. Skip prompts that are moderated or fail, and stop when you reach {target} successful generations per image. Refer to every item by its file and row. Never include: {do-nots}. After each image, report what was generated and what was blocked. If you stop before finishing, end with RESUME AT <file> row <n> and continue from there when I say continue.";
+    public const string DefaultInstructionTemplate =
+        "For each start_file in the zip, work down the prompts.csv sheet in start_file-and-row order and generate {settings} using each row's prompt. {images} Skip prompts that are moderated or fail, and stop when you reach {target} successful generations per prompt set. Refer to every item by its start_file and row. Never include: {do-nots}. After each prompt set, report what was generated and what was blocked. If you stop before finishing, end with RESUME AT <start_file> row <n> and continue from there when I say continue.";
 
     internal const string StorageFolder = "AgentBatches";
     private readonly DatabaseService _db;
@@ -24,6 +26,9 @@ public class AgentBatchService : IAgentBatchStore
     public string GetImagePath(AgentBatchImage image) => ResolvePath(image.RelativePath);
     public bool ImageFileExists(AgentBatchImage image) =>
         image.RelativePath.Length > 0 && File.Exists(GetImagePath(image));
+    public string GetStripImagePath(AgentBatchImage image) => ResolvePath(image.StripRelativePath);
+    public bool StripImageFileExists(AgentBatchImage image) =>
+        !string.IsNullOrWhiteSpace(image.StripRelativePath) && File.Exists(GetStripImagePath(image));
 
     private void EnsureWritable()
     {
@@ -122,6 +127,8 @@ public class AgentBatchService : IAgentBatchStore
                 SafeName = image.SafeName,
                 OriginalFileName = image.OriginalFileName,
                 RelativePath = "",
+                StripRelativePath = "",
+                StripOriginalFileName = image.StripOriginalFileName,
                 SortOrder = image.SortOrder,
                 PromptsText = image.PromptsText
             });
@@ -148,7 +155,8 @@ public class AgentBatchService : IAgentBatchStore
                 .ToListAsync();
         }
         catch (SQLite.SQLiteException ex) when (
-            _db.IsReadOnly && ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
+            _db.IsReadOnly && (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||
+                ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
         {
             ReadOnlyModeNotifier.ShowFreshSyncRequiredMessage();
             return [];
@@ -218,6 +226,35 @@ public class AgentBatchService : IAgentBatchStore
 
     public Task UpdateImageAsync(AgentBatch batch, AgentBatchImage image) => UpdateImageAsync(image);
 
+    public async Task SetStripImageAsync(AgentBatch batch, AgentBatchImage image, AgentBatchInputFile? input)
+    {
+        EnsureWritable();
+        await EnsureStorageKeyAsync(batch);
+        string oldPath = GetStripImagePath(image);
+        string newRelativePath = "";
+        if (input != null)
+        {
+            string extension = Path.GetExtension(input.FileName);
+            if (string.IsNullOrWhiteSpace(extension)) extension = ".img";
+            string name = $"strip-{image.Id}-{Guid.NewGuid():N}{extension}";
+            newRelativePath = $"{StorageFolder}/{batch.StorageKey}/{name}";
+            string destination = ResolvePath(newRelativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            await using Stream source = await input.OpenReadAsync();
+            await using Stream output = File.Create(destination);
+            await source.CopyToAsync(output);
+        }
+        image.StripRelativePath = newRelativePath;
+        image.StripOriginalFileName = input?.FileName ?? "";
+        try { await UpdateImageAsync(image); }
+        catch
+        {
+            if (newRelativePath.Length > 0) File.Delete(ResolvePath(newRelativePath));
+            throw;
+        }
+        if (oldPath.Length > 0 && File.Exists(oldPath)) File.Delete(oldPath);
+    }
+
     public async Task MoveImageAsync(AgentBatchImage image, int direction)
     {
         EnsureWritable();
@@ -243,6 +280,10 @@ public class AgentBatchService : IAgentBatchStore
         string fullPath = Path.GetFullPath(path);
         if (image.RelativePath.Length > 0 && fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(fullPath))
             File.Delete(fullPath);
+        string stripPath = GetStripImagePath(image);
+        if (!string.IsNullOrWhiteSpace(image.StripRelativePath) &&
+            Path.GetFullPath(stripPath).StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(stripPath))
+            File.Delete(stripPath);
         var conn = await _db.GetConnectionAsync();
         var rows = await conn.Table<AgentBatchPromptRow>()
             .Where(row => row.BatchImageId == image.Id)
@@ -351,6 +392,7 @@ public class AgentBatchService : IAgentBatchStore
     }
 
     private static bool IsLegacyInstructionTemplate(string template) =>
+        string.Equals(template, PreviousDefaultInstructionTemplate, StringComparison.Ordinal) ||
         (template ?? "").Contains("return prompts.csv", StringComparison.OrdinalIgnoreCase) ||
         (template ?? "").Contains("status column filled", StringComparison.OrdinalIgnoreCase);
 
@@ -396,22 +438,34 @@ public class AgentBatchService : IAgentBatchStore
         string zipName = SafeFileName(batch.Name, ".zip");
         string zipPath = Path.Combine(folder, zipName);
         if (File.Exists(zipPath)) File.Delete(zipPath);
-        string message = FillInstruction(batch, doNots);
+        string message = FillInstruction(batch, images, doNots);
+        var exportNames = images.ToDictionary(image => image.Id, image =>
+        {
+            string stem = Path.GetFileNameWithoutExtension(image.SafeName) + "-" + image.Id;
+            string start = stem + "_start" + Path.GetExtension(image.SafeName);
+            string strip = string.IsNullOrWhiteSpace(image.StripRelativePath) ? "" :
+                stem + "_strip" + Path.GetExtension(image.StripRelativePath);
+            return (start, strip);
+        });
         using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
         {
             foreach (var image in images)
             {
                 string sourcePath = ResolvePath(image.RelativePath);
                 if (image.RelativePath.Length > 0 && File.Exists(sourcePath))
-                    archive.CreateEntryFromFile(sourcePath, image.SafeName, CompressionLevel.Optimal);
+                    archive.CreateEntryFromFile(sourcePath, exportNames[image.Id].start, CompressionLevel.Optimal);
+                string stripPath = ResolvePath(image.StripRelativePath);
+                if (!string.IsNullOrWhiteSpace(image.StripRelativePath) && File.Exists(stripPath))
+                    archive.CreateEntryFromFile(stripPath, exportNames[image.Id].strip, CompressionLevel.Optimal);
             }
-            WriteTextEntry(archive, "prompts.csv", BuildCsv(rows));
+            WriteTextEntry(archive, "prompts.csv", BuildCsv(rows, exportNames));
             WriteTextEntry(archive, "message.txt", message);
         }
         return new(zipPath, message, images.Count, rows.Count, batch.TargetPerImage);
     }
 
-    private static string FillInstruction(AgentBatch batch, IReadOnlyList<string> doNots)
+    private static string FillInstruction(AgentBatch batch, IReadOnlyList<AgentBatchImage> images,
+        IReadOnlyList<string> doNots)
     {
         var normalizedDoNots = doNots.Select(item => item.ReplaceLineEndings(" ").Trim())
             .Where(item => item.Length > 0)
@@ -420,17 +474,25 @@ public class AgentBatchService : IAgentBatchStore
             ? "nothing additional"
             : string.Join("; ", normalizedDoNots);
         return batch.InstructionTemplate
+            .Replace("{images}", images.Any(image => !string.IsNullOrWhiteSpace(image.StripRelativePath))
+                ? "For paired rows, start_file is the exact first frame and primary visual authority. Read strip_file left to right as the sequence of events. Ignore numbers, borders, labels, and text in the strip; they are not part of the scene. Rows with an empty strip_file use only the start frame."
+                : "Use start_file as the image reference for each prompt row.", StringComparison.OrdinalIgnoreCase)
             .Replace("{settings}", batch.Settings, StringComparison.OrdinalIgnoreCase)
             .Replace("{target}", batch.TargetPerImage.ToString(), StringComparison.OrdinalIgnoreCase)
             .Replace("{do-nots}", exclusions, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string BuildCsv(IEnumerable<AgentBatchPromptRow> rows)
+    private static string BuildCsv(IEnumerable<AgentBatchPromptRow> rows,
+        IReadOnlyDictionary<int, (string start, string strip)> exportNames)
     {
-        var text = new StringBuilder("file,row,title,prompt\r\n");
+        var text = new StringBuilder("start_file,strip_file,row,title,prompt\r\n");
         foreach (var row in rows)
-            text.Append(Csv(row.FileName)).Append(',').Append(row.RowNumber).Append(',')
+        {
+            var names = exportNames.GetValueOrDefault(row.BatchImageId);
+            text.Append(Csv(names.start ?? "")).Append(',').Append(Csv(names.strip ?? ""))
+                .Append(',').Append(row.RowNumber).Append(',')
                 .Append(Csv(row.Title)).Append(',').Append(Csv(row.Prompt)).Append("\r\n");
+        }
         return text.ToString();
     }
 

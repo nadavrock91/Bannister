@@ -240,25 +240,40 @@ public class AgentBatchPage : ModeThemedPage
     {
         string path = _store.GetImagePath(image);
         bool exists = _store.ImageFileExists(image);
+        string stripPath = _store.GetStripImagePath(image);
+        bool stripExists = _store.StripImageFileExists(image);
         var body = new VerticalStackLayout { Spacing = 7 };
-        var top = new Grid
+        var thumbnails = new Grid
         {
             ColumnDefinitions =
             {
-                new ColumnDefinition(new GridLength(78)),
-                new ColumnDefinition(GridLength.Star)
+                new ColumnDefinition(new GridLength(86)),
+                new ColumnDefinition(new GridLength(86))
             },
             ColumnSpacing = 8
         };
-        top.Add(new Image
+        var startPreview = new VerticalStackLayout { Spacing = 2 };
+        startPreview.Children.Add(CardLabel("Start frame", 10, FontAttributes.Bold, ThemeKey.CardText2));
+        startPreview.Children.Add(new Image
         {
             Source = exists ? ImageSource.FromFile(path) : null,
             HeightRequest = 68,
             Aspect = Aspect.AspectFill
-        }, 0, 0);
+        });
+        thumbnails.Add(startPreview, 0, 0);
+        var stripPreview = new VerticalStackLayout { Spacing = 2 };
+        stripPreview.Children.Add(CardLabel("Strip", 10, FontAttributes.Bold, ThemeKey.CardText2));
+        stripPreview.Children.Add(new Image
+        {
+            Source = stripExists ? ImageSource.FromFile(stripPath) : null,
+            HeightRequest = 68,
+            Aspect = Aspect.AspectFill
+        });
+        thumbnails.Add(stripPreview, 1, 0);
+        body.Children.Add(thumbnails);
         var name = Input("safe-name.jpg", image.SafeName);
         name.IsReadOnly = !editable;
-        top.Add(new VerticalStackLayout
+        body.Children.Add(new VerticalStackLayout
         {
             Spacing = 3,
             Children =
@@ -267,8 +282,10 @@ public class AgentBatchPage : ModeThemedPage
                 CardLabel(exists ? image.OriginalFileName : "Image missing on this device — add images to replace it.",
                     10, exists ? FontAttributes.None : FontAttributes.Italic, ThemeKey.CardText3)
             }
-        }, 1, 0);
-        body.Children.Add(top);
+        });
+        if (stripExists)
+            body.Children.Add(CardLabel(image.StripOriginalFileName, 10,
+                FontAttributes.None, ThemeKey.CardText3));
 
         if (editable) _imageEditors.Add((image, name));
         var promptItems = AgentBatchService.ParsePromptItems(image.PromptsText);
@@ -407,6 +424,27 @@ public class AgentBatchPage : ModeThemedPage
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             IsVisible = editable
         };
+        var stripAction = Button(stripExists ? "Replace / remove strip image" : "Add strip image",
+            ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
+        stripAction.Clicked += async (_, _) =>
+        {
+            if (stripExists)
+            {
+                string? choice = await MediaDialogs.ChooseAsync(this, "Strip image",
+                    "Choose what to do with the strip image.", "Replace", "Remove");
+                if (choice == null) return;
+                if (choice == "Remove")
+                {
+                    await _store.SetStripImageAsync(batch, image, null);
+                    await RefreshAsync();
+                    return;
+                }
+            }
+            var picked = await _files.PickSingleImageAsync();
+            if (picked == null) return;
+            await _store.SetStripImageAsync(batch, image, picked);
+            await RefreshAsync();
+        };
         var generated = Button("Use generated prompts", ThemeKey.InfoButtonBackground, ThemeKey.ButtonPrimaryText);
         generated.Clicked += async (_, _) =>
         {
@@ -438,6 +476,7 @@ public class AgentBatchPage : ModeThemedPage
             await _store.RemoveImageAsync(batch, image);
             await RefreshAsync();
         };
+        actions.Children.Add(stripAction);
         actions.Children.Add(generated);
         actions.Children.Add(paste);
         actions.Children.Add(editMode);
@@ -584,12 +623,13 @@ public class AgentBatchPage : ModeThemedPage
             await DisplayAlert("Images required", "Add at least one image before exporting.", "OK");
             return;
         }
-        var missing = images.Where(image => !_store.ImageFileExists(image)).ToList();
+        var missing = images.Where(image => !_store.ImageFileExists(image) ||
+            (!string.IsNullOrWhiteSpace(image.StripRelativePath) && !_store.StripImageFileExists(image))).ToList();
         if (missing.Count > 0)
         {
             await DisplayAlert(
                 "Images missing",
-                $"{missing.Count} image file(s) are missing on this device. Re-add them before exporting.",
+                $"{missing.Count} entry image file(s) are missing on this device. Restore them before exporting.",
                 "OK");
             return;
         }

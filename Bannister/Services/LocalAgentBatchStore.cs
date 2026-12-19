@@ -29,6 +29,9 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
     public string GetImagePath(AgentBatchImage image) => AgentBatchService.ResolvePath(image.RelativePath);
     public bool ImageFileExists(AgentBatchImage image) =>
         image.RelativePath.Length > 0 && File.Exists(GetImagePath(image));
+    public string GetStripImagePath(AgentBatchImage image) => AgentBatchService.ResolvePath(image.StripRelativePath);
+    public bool StripImageFileExists(AgentBatchImage image) =>
+        !string.IsNullOrWhiteSpace(image.StripRelativePath) && File.Exists(GetStripImagePath(image));
 
     public async Task<List<AgentBatch>> GetBatchesAsync(
         string username,
@@ -232,6 +235,40 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
         }
     }
 
+    public async Task SetStripImageAsync(AgentBatch batch, AgentBatchImage image, AgentBatchInputFile? input)
+    {
+        EnsureLocal(batch);
+        await _gate.WaitAsync();
+        try
+        {
+            var document = await LoadDocumentAsync(batch.StorageKey) ??
+                throw new InvalidOperationException("The device-local batch could not be found.");
+            var stored = document.Images.FirstOrDefault(item => item.Id == image.Id) ??
+                throw new InvalidOperationException("The device-local batch image could not be found.");
+            string previous = stored.StripRelativePath;
+            string relativePath = "";
+            if (input != null)
+            {
+                string extension = Path.GetExtension(input.FileName);
+                if (string.IsNullOrWhiteSpace(extension)) extension = ".img";
+                string name = $"strip-{image.Id}-{Guid.NewGuid():N}{extension}";
+                relativePath = await CopyInputFileAsync(batch.StorageKey, name, input);
+            }
+            stored.StripRelativePath = relativePath;
+            stored.StripOriginalFileName = input?.FileName ?? "";
+            try { await SaveDocumentCoreAsync(document); }
+            catch
+            {
+                DeleteLocalImageFile(batch.StorageKey, relativePath);
+                throw;
+            }
+            image.StripRelativePath = relativePath;
+            image.StripOriginalFileName = stored.StripOriginalFileName;
+            DeleteLocalImageFile(batch.StorageKey, previous);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task MoveImageAsync(AgentBatch batch, AgentBatchImage image, int direction)
     {
         EnsureLocal(batch);
@@ -265,6 +302,7 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
             var stored = document.Images.FirstOrDefault(item => item.Id == image.Id);
             if (stored == null) return;
             DeleteLocalImageFile(batch.StorageKey, stored.RelativePath);
+            DeleteLocalImageFile(batch.StorageKey, stored.StripRelativePath);
             document.Images.Remove(stored);
             await SaveDocumentCoreAsync(document);
         }
@@ -338,6 +376,16 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 File.Copy(sourcePath, destination, overwrite: true);
             }
+            string stripRelativePath = "";
+            string sourceStripPath = AgentBatchService.ResolvePath(sourceImage.StripRelativePath);
+            if (!string.IsNullOrWhiteSpace(sourceImage.StripRelativePath) && File.Exists(sourceStripPath))
+            {
+                string stripName = $"strip-{nextId}-{Guid.NewGuid():N}{Path.GetExtension(sourceStripPath)}";
+                stripRelativePath = RelativeImagePath(storageKey, stripName);
+                string destination = AgentBatchService.ResolvePath(stripRelativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.Copy(sourceStripPath, destination, overwrite: true);
+            }
             document.Images.Add(new AgentBatchImage
             {
                 Id = nextId++,
@@ -345,6 +393,8 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
                 SafeName = sourceImage.SafeName,
                 OriginalFileName = sourceImage.OriginalFileName,
                 RelativePath = relativePath,
+                StripRelativePath = stripRelativePath,
+                StripOriginalFileName = sourceImage.StripOriginalFileName,
                 SortOrder = sourceImage.SortOrder,
                 PromptsText = sourceImage.PromptsText,
                 IsDeviceLocal = true
@@ -404,6 +454,8 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
             string json = await File.ReadAllTextAsync(path);
             var document = JsonSerializer.Deserialize<LocalAgentBatchDocument>(json, JsonOptions);
             if (document == null || string.IsNullOrWhiteSpace(document.Batch.StorageKey)) return null;
+            if (document.Batch.InstructionTemplate == AgentBatchService.PreviousDefaultInstructionTemplate)
+                document.Batch.InstructionTemplate = AgentBatchService.DefaultInstructionTemplate;
             MarkLocal(document);
             return document;
         }
@@ -457,6 +509,8 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
         destination.SafeName = source.SafeName;
         destination.OriginalFileName = source.OriginalFileName;
         destination.RelativePath = source.RelativePath;
+        destination.StripRelativePath = source.StripRelativePath;
+        destination.StripOriginalFileName = source.StripOriginalFileName;
         destination.SortOrder = source.SortOrder;
         destination.PromptsText = source.PromptsText;
         destination.IsDeviceLocal = true;
@@ -506,7 +560,9 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
     private static string GetRememberedTemplate(string username, string contextKey)
     {
         string template = Preferences.Default.Get(TemplatePreferenceKey(username, contextKey), "");
-        return string.IsNullOrWhiteSpace(template) ? AgentBatchService.DefaultInstructionTemplate : template;
+        return string.IsNullOrWhiteSpace(template) ||
+            template == AgentBatchService.PreviousDefaultInstructionTemplate
+            ? AgentBatchService.DefaultInstructionTemplate : template;
     }
 
     private static void RememberTemplate(string username, string contextKey, string template) =>

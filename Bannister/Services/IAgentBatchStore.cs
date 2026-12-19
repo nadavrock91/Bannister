@@ -9,6 +9,8 @@ public interface IAgentBatchStore
     bool CanCopyToDevice(AgentBatch batch);
     string GetImagePath(AgentBatchImage image);
     bool ImageFileExists(AgentBatchImage image);
+    string GetStripImagePath(AgentBatchImage image);
+    bool StripImageFileExists(AgentBatchImage image);
 
     Task<List<AgentBatch>> GetBatchesAsync(string username, string contextKey, bool archived = false);
     Task<AgentBatch> CreateBatchAsync(string username, string contextKey, string name, string settings, int target);
@@ -19,6 +21,7 @@ public interface IAgentBatchStore
     Task<List<AgentBatchImage>> GetImagesAsync(AgentBatch batch);
     Task AddFilesAsync(AgentBatch batch, IReadOnlyList<AgentBatchInputFile> files);
     Task UpdateImageAsync(AgentBatch batch, AgentBatchImage image);
+    Task SetStripImageAsync(AgentBatch batch, AgentBatchImage image, AgentBatchInputFile? input);
     Task MoveImageAsync(AgentBatch batch, AgentBatchImage image, int direction);
     Task RemoveImageAsync(AgentBatch batch, AgentBatchImage image);
     Task<List<AgentBatchPromptRow>> GetRowsAsync(AgentBatch batch);
