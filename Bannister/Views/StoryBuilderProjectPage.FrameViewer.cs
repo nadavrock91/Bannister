@@ -16,11 +16,13 @@ public sealed partial class StoryBuilderProjectPage
         var placeEnd = FrameIconButton("\u2935\u2935", "Place at end", ThemeKey.SuccessButtonBackground);
         var placeChoice = FrameIconButton("\u2935", "Place into strip", ThemeKey.SuccessButtonBackground);
         var replace = FrameIconButton("\U0001F504", "Replace a slot", ThemeKey.InfoButtonBackground);
+        var branch = FrameIconButton("\U0001F33F", "Branch: new strip with this frame",
+            ThemeKey.SuccessButtonBackground);
         var candidate = FrameIconButton("\u2606", "Frame candidate");
         var global = FrameIconButton("\u2606\u2606", "Global candidate", ThemeKey.HighlightIndigo);
         global.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
         var actions = new Grid { ColumnSpacing = 4 };
-        for (int i = 0; i < 6; i++) actions.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        for (int i = 0; i < 7; i++) actions.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
         ImageViewerNavigation navigation = null!;
         navigation = new ImageViewerNavigation(
             () => { index = Math.Max(0, index - 1); Display(); return Task.CompletedTask; },
@@ -38,7 +40,7 @@ public sealed partial class StoryBuilderProjectPage
         navigationRow.Children.Add(navigation.PreviousButton);
         navigationRow.Children.Add(navigation.NextButton);
         footer.Children.Add(navigationRow);
-        var actionButtons = new[] { select, placeChoice, placeEnd, candidate, global, replace };
+        var actionButtons = new[] { select, placeChoice, placeEnd, candidate, global, replace, branch };
         for (int i = 0; i < actionButtons.Length; i++)
         {
             actions.Add(actionButtons[i], i, 0);
@@ -133,6 +135,12 @@ public sealed partial class StoryBuilderProjectPage
         {
             int? slot = await PlaceAsync(page[index], replaceOnly: true);
             if (slot != null) status.Text = $"Replaced slot {slot.Value + 1}";
+        });
+        branch.Clicked += async (_, _) => await RunAsync(async () =>
+        {
+            if (!await BranchAsync(page[index])) return;
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult();
         });
         close.Clicked += async (_, _) =>
         {

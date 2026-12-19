@@ -324,7 +324,8 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         var buttons = new Grid { ColumnSpacing = 2,
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
                 new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star) } };
+                new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Star) } };
         var select = FrameIconButton("\U0001F446", "Select");
         select.BindingContextChanged += (_, _) =>
         {
@@ -346,7 +347,10 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         var candidate = FrameIconButton("\u2606", "Frame candidate");
         var global = FrameIconButton("\u2606\u2606", "Global candidate", ThemeKey.HighlightIndigo);
         global.ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
+        global.FontSize = _compact ? 11 : 14;
         var replace = FrameIconButton("\U0001F504", "Replace a slot", ThemeKey.InfoButtonBackground);
+        var branch = FrameIconButton("\U0001F33F", "Branch: new strip with this frame",
+            ThemeKey.SuccessButtonBackground);
         void UpdateTileVisual(FrameTile item)
         {
             select.ThemeColor(VisualElement.BackgroundColorProperty,
@@ -421,10 +425,16 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
             if ((sender as Button)?.BindingContext is FrameTile item)
                 await RunAsync(async () => { await PlaceAsync(item.Frame, replaceOnly: true); });
         };
+        branch.Clicked += async (sender, _) =>
+        {
+            if ((sender as Button)?.BindingContext is FrameTile item)
+                await RunAsync(async () => { await BranchAsync(item.Frame); });
+        };
         buttons.Add(place, 1, 0);
         buttons.Add(candidate, 2, 0);
         buttons.Add(global, 3, 0);
         buttons.Add(replace, 4, 0);
+        buttons.Add(branch, 5, 0);
         tile.Add(buttons, 0, 2);
         return surround;
     }
@@ -488,14 +498,7 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
     private async Task DuplicateStripAsync()
     {
         var original = ActiveStrip;
-        var copy = new StoryStrip { Name = original.Name + " alternative", Notes = original.Notes,
-            DerivedFromStripId = original.Id, Slots = [.. original.Slots],
-            SlotCaptions = [.. original.SlotCaptions], SlotAttempts = [.. original.SlotAttempts],
-            StartGridCount = original.StartGridCount,
-            CurrentFrameAttempts = original.CurrentFrameAttempts,
-            ImportTargetPosition = original.ImportTargetPosition,
-            FrameGridAttempts = new Dictionary<int, int>(original.FrameGridAttempts),
-            StartImageFile = original.StartImageFile };
+        var copy = CopyStripContents(original, original.Name + " alternative");
         var defaults = _store.LastQuotaChoice(_project.Username);
         copy.QuotaPresetId = _project.QuotaPresets.Any(item => item.Id == defaults.PresetId)
             ? defaults.PresetId : "";
@@ -505,6 +508,21 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         SelectImportTargetFolder();
         await SaveRefreshAsync();
     }
+
+    private static StoryStrip CopyStripContents(StoryStrip original, string name) => new()
+    {
+        Name = name, Notes = original.Notes, DerivedFromStripId = original.Id,
+        GeneratedFromGridId = original.GeneratedFromGridId,
+        Slots = [.. original.Slots], SlotCaptions = [.. original.SlotCaptions],
+        SlotAttempts = [.. original.SlotAttempts], StartGridCount = original.StartGridCount,
+        CurrentFrameAttempts = original.CurrentFrameAttempts,
+        ImportTargetPosition = original.ImportTargetPosition,
+        FrameGridAttempts = new Dictionary<int, int>(original.FrameGridAttempts),
+        StartImageFile = original.StartImageFile,
+        QuotaPresetId = original.QuotaPresetId,
+        BlockPlacingUntilQuota = original.BlockPlacingUntilQuota,
+        HasQuotaChoice = original.HasQuotaChoice
+    };
 
     private async Task RenameStripAsync()
     {
@@ -603,6 +621,13 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
 
     private void RefreshAll()
     {
+        RefreshStripPicker();
+        RefreshFrames();
+        RefreshStrip();
+    }
+
+    private void RefreshStripPicker()
+    {
         _updatingPicker = true;
         _stripPicker.ItemsSource = _project.Strips.Select(strip => strip.Name).ToList();
         _stripPicker.SelectedIndex = _project.Strips.FindIndex(strip => strip.Id == _project.ActiveStripId);
@@ -610,8 +635,6 @@ public sealed partial class StoryBuilderProjectPage : ModeThemedPage
         _pageSizePicker.SelectedItem = (_project.ReviewPageSize is 12 or 24 or 48 or 96
             ? _project.ReviewPageSize : 24).ToString();
         _updatingPicker = false;
-        RefreshFrames();
-        RefreshStrip();
     }
 
     private void RefreshFrames()

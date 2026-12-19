@@ -168,6 +168,55 @@ public sealed partial class StoryBuilderProjectPage
         return message;
     }
 
+    private async Task<bool> BranchAsync(StoryFrame frame)
+    {
+        var original = ActiveStrip;
+        int target = SelectedImportTargetPosition;
+        const string branchMarker = " · branch ";
+        string root = original.Name;
+        int marker = root.LastIndexOf(branchMarker, StringComparison.OrdinalIgnoreCase);
+        if (marker >= 0 && int.TryParse(root[(marker + branchMarker.Length)..], out _))
+            root = root[..marker];
+        string prefix = root + branchMarker;
+        int lastNumber = _project.Strips.Select(strip => strip.Name)
+            .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(name => int.TryParse(name[prefix.Length..], out int number) ? number : 0)
+            .DefaultIfEmpty(0).Max();
+        var branch = CopyStripContents(original, prefix + (lastNumber + 1));
+        int attempts = target > 0 ? TargetAttempts(original, target) : 0;
+        while (branch.Slots.Count < target) branch.InsertSlot(branch.Slots.Count, null);
+        if (target == branch.Slots.Count) branch.InsertSlot(target, frame.Id);
+        else branch.Slots[target] = frame.Id;
+        if (target > 0)
+        {
+            branch.SetAttempts(target, attempts);
+            branch.FrameGridAttempts[target] = attempts;
+            if (target >= original.Slots.Count)
+                branch.CurrentFrameAttempts = branch.FrameGridAttempts
+                    .GetValueOrDefault(NextEmptyPosition(branch));
+        }
+        var start = branch.Slots.Count > 0 ? FrameAt(branch.Slots[0]) : null;
+        branch.StartImageFile = start?.FullResolutionFile is { Length: > 0 } full
+            ? full : start?.ImageFile ?? "";
+        branch.ImportTargetPosition = null;
+        _project.Strips.Add(branch);
+        try { await _store.SaveAsync(_project); }
+        catch { _project.Strips.Remove(branch); throw; }
+        RefreshStripPicker();
+        string message = $"Created {branch.Name}";
+        _candidateStatus.Text = message;
+        _ = ClearCandidateStatusAsync(message);
+        string? choice = await MediaDialogs.ChooseAsync(this, "Branch created", message,
+            "Open", "Stay here");
+        if (choice != "Open") return false;
+        _project.ActiveStripId = branch.Id;
+        _project.SelectedSlot = target;
+        SelectImportTargetFolder();
+        await _store.SaveAsync(_project);
+        RefreshAll();
+        return true;
+    }
+
     private async Task ClearCandidateStatusAsync(string message)
     {
         await Task.Delay(2500);
