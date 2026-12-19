@@ -349,6 +349,13 @@ namespace Bannister.Services
             TrackCaps(db, username, game, CurrentTotalExp(db, username, game),
                 LoadCaps(db, username, game), DateTime.UtcNow);
 
+        internal async Task RefreshCapPeriodsAfterCompletionAsync(string username, string game)
+        {
+            if (_db.IsReadOnly) return;
+            var conn = await _db.GetConnectionAsync();
+            await conn.RunInTransactionAsync(db => RefreshCapPeriods(db, username, game));
+        }
+
         /// <summary>Current blocking period or latest closed period, measured in local calendar days.</summary>
         public async Task<List<LevelCapStatus>> GetLevelCapStatusesAsync(string username, string gameId)
         {

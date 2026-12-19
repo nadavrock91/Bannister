@@ -960,7 +960,7 @@ public partial class ActivityGamePage
         
         string result = await DisplayPromptAsync(
             "Times Completed",
-            $"Current: {activity.TimesCompleted}\n\nThis auto-increments when you gain EXP.",
+            $"Current: {activity.TimesCompleted}\n\nThis increases when the activity is completed, even if EXP is capped.",
             initialValue: activity.TimesCompleted.ToString(),
             keyboard: Keyboard.Numeric);
 

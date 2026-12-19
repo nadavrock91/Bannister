@@ -302,9 +302,15 @@ public sealed partial class ExpAwarder(
                 await streaks.RecordActivityUsageAsync(username, gameId, activity.Id, activity.Name, activity, loggedAt);
             if (activity.HabitType != "None")
                 await activities.RecordHabitCompletionAsync(activity, loggedAt);
-            await activities.RecordDisplayDayStreakAsync(activity, loggedAt);
+            bool requiredStreak = activity.HasLevelCap;
+            if (activity.OptOutDisplayDayStreak && !requiredStreak)
+                requiredStreak = (await escalationCaps.GetCapsAsync(username, gameId))
+                    .Any(cap => cap.TargetActivityId == activity.Id &&
+                        cap.RequirementType == LevelCapRequirementType.Streak && !cap.LiftedAt.HasValue);
+            await activities.RecordDisplayDayStreakAsync(activity, loggedAt, requiredStreak);
 
-            activity.TimesCompleted++;
+            activity.TimesCompleted = (int)Math.Min(int.MaxValue,
+                (long)activity.TimesCompleted + multiplier);
             if (firstZeroCount)
             {
                 activity.IsZeroCount = false;
@@ -313,6 +319,8 @@ public sealed partial class ExpAwarder(
             }
             await activities.UpdateActivityAsync(activity);
             escalationCapLifted = await escalationCaps.CompleteRequirementsForActivityAsync(username, activity);
+            if (activity.HasLevelCap)
+                await exp.RefreshCapPeriodsAfterCompletionAsync(username, gameId);
             if (firstZeroCount && onZeroCountCompleted != null)
                 await onZeroCountCompleted(activity);
 

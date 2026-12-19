@@ -640,14 +640,15 @@ namespace Bannister.Services
 
         /// <summary>
         /// Record that an activity was used today and update its display day streak.
-        /// Call this when EXP is awarded for an activity.
+        /// Call this when an activity is completed, including when its EXP is capped.
         /// </summary>
-        public async Task RecordDisplayDayStreakAsync(Activity activity, DateTime? usedAt = null)
+        public async Task RecordDisplayDayStreakAsync(Activity activity, DateTime? usedAt = null,
+            bool requiredForLevelCap = false)
         {
             if (activity == null) return;
             
             // Skip if opted out of streak tracking
-            if (activity.OptOutDisplayDayStreak) return;
+            if (activity.OptOutDisplayDayStreak && !requiredForLevelCap) return;
             
             var today = (usedAt ?? DateTime.Now).Date;
             
