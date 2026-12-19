@@ -2996,7 +2996,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     /// </summary>
     private List<TranscriptService> GetTranscriptServices()
     {
-        string json = Preferences.Get("TranscriptServices", "");
+        string json = DeviceLocalTextStore.Get("TranscriptServices");
         
         if (string.IsNullOrEmpty(json))
         {
@@ -3025,7 +3025,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     private void SaveTranscriptServices(List<TranscriptService> services)
     {
         string json = JsonSerializer.Serialize(services);
-        Preferences.Set("TranscriptServices", json);
+        DeviceLocalTextStore.Set("TranscriptServices", json);
     }
 
     /// <summary>
@@ -3209,7 +3209,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     /// </summary>
     private List<string> GetCategories()
     {
-        string json = Preferences.Get("VideoCategories", "");
+        string json = DeviceLocalTextStore.Get("VideoCategories");
         
         if (string.IsNullOrEmpty(json))
         {
@@ -3234,7 +3234,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     private void SaveCategories(List<string> categories)
     {
         string json = JsonSerializer.Serialize(categories);
-        Preferences.Set("VideoCategories", json);
+        DeviceLocalTextStore.Set("VideoCategories", json);
     }
 
     /// <summary>
@@ -3554,7 +3554,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     /// </summary>
     private Dictionary<string, string> GetChannelMappings()
     {
-        string json = Preferences.Get("ChannelCategoryMappings", "");
+        string json = DeviceLocalTextStore.Get("ChannelCategoryMappings");
         
         if (string.IsNullOrEmpty(json))
             return new Dictionary<string, string>();
@@ -3575,7 +3575,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     private void SaveChannelMappings(Dictionary<string, string> mappings)
     {
         string json = JsonSerializer.Serialize(mappings);
-        Preferences.Set("ChannelCategoryMappings", json);
+        DeviceLocalTextStore.Set("ChannelCategoryMappings", json);
     }
 
     /// <summary>
@@ -4626,7 +4626,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     /// </summary>
     private FocusSettings GetVideoFocusSettings()
     {
-        string json = Preferences.Get("VideoFocusSettings", "");
+        string json = DeviceLocalTextStore.Get("VideoFocusSettings");
         if (string.IsNullOrEmpty(json))
             return new FocusSettings();
         
@@ -4646,7 +4646,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     private void SaveVideoFocusSettings(FocusSettings settings)
     {
         string json = JsonSerializer.Serialize(settings);
-        Preferences.Set("VideoFocusSettings", json);
+        DeviceLocalTextStore.Set("VideoFocusSettings", json);
     }
 
     /// <summary>
@@ -4654,7 +4654,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     /// </summary>
     private FocusSettings GetBookFocusSettings()
     {
-        string json = Preferences.Get("BookFocusSettings", "");
+        string json = DeviceLocalTextStore.Get("BookFocusSettings");
         if (string.IsNullOrEmpty(json))
             return new FocusSettings();
         
@@ -4674,7 +4674,7 @@ public class LearningPage : Bannister.Views.ModeThemedPage
     private void SaveBookFocusSettings(FocusSettings settings)
     {
         string json = JsonSerializer.Serialize(settings);
-        Preferences.Set("BookFocusSettings", json);
+        DeviceLocalTextStore.Set("BookFocusSettings", json);
     }
 
     /// <summary>

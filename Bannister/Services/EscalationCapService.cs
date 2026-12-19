@@ -291,6 +291,9 @@ public sealed class EscalationCapService(
     {
         var caps = await GetCapsAsync(username, gameId);
         var conn = await _db.GetConnectionAsync();
+        int totalExp = (await conn.Table<ExpState>()
+            .Where(state => state.Username == username && state.Game == gameId)
+            .FirstOrDefaultAsync())?.TotalExp ?? 0;
         List<LevelCapPeriod> periods;
         try
         {
@@ -311,7 +314,7 @@ public sealed class EscalationCapService(
                 ? await _activities.GetActivityAsync(cap.TargetActivityId)
                 : null;
             int amount = await CurrentAmountAsync(cap, target);
-            var evaluation = ExpService.EvaluateLevelCap(cap, currentLevel, amount, enabled);
+            var evaluation = ExpService.EvaluateLevelCap(cap, currentLevel, amount, totalExp, enabled);
             bool reached = evaluation.IsBlocking || periods.Any(period => period.CapId == cap.Id);
             bool fulfilled = cap.LiftedAt.HasValue ||
                 (cap.RequirementType != LevelCapRequirementType.NotSetUp && amount >= cap.RequiredAmount);

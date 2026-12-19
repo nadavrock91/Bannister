@@ -235,13 +235,13 @@ public sealed class StoryStripStore
         try
         {
             return JsonSerializer.Deserialize<QuotaCatalog>(
-                Preferences.Default.Get(CatalogKey(username), ""), Json) ?? new();
+                DeviceLocalTextStore.Get(CatalogKey(username)), Json) ?? new();
         }
         catch (JsonException) { return new(); }
     }
 
     private static void WriteQuotaCatalog(string username, QuotaCatalog catalog) =>
-        Preferences.Default.Set(CatalogKey(username), JsonSerializer.Serialize(catalog, Json));
+        DeviceLocalTextStore.Set(CatalogKey(username), JsonSerializer.Serialize(catalog, Json));
 
     private static StoryQuotaPreset CopyQuotaPreset(StoryQuotaPreset item) => new()
     {

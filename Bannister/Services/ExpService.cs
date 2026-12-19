@@ -88,37 +88,51 @@ namespace Bannister.Services
             return ExpEngine.GetProgress(totalExp);
         }
 
-        public static LevelCapEvaluation EvaluateLevelCap(Activity activity, int currentLevel)
+        public static LevelCapEvaluation EvaluateLevelCap(Activity activity, int currentLevel, int totalExp)
         {
             if (!activity.IsActive)
                 return new(LevelCapState.Inactive, false);
             if (activity.DisplayDayStreak >= activity.LevelCapStreakRequired)
                 return new(LevelCapState.Satisfied, false);
-            if (currentLevel >= activity.LevelCapAt)
+            if (totalExp >= CapCeilingExp(activity.LevelCapAt, currentLevel))
                 return new(LevelCapState.Blocking, true);
             return new(LevelCapState.WillBlock, false);
         }
 
         public static LevelCapEvaluation EvaluateLevelCap(
-            EscalationLevelCap cap, int currentLevel, int currentAmount, bool enabled = true)
+            EscalationLevelCap cap, int currentLevel, int currentAmount, int totalExp, bool enabled = true)
         {
             if (!enabled)
                 return new(LevelCapState.Inactive, false);
             if (cap.LiftedAt.HasValue ||
                 cap.RequirementType != LevelCapRequirementType.NotSetUp && currentAmount >= cap.RequiredAmount)
                 return new(LevelCapState.Satisfied, false);
-            if (currentLevel >= cap.Level)
+            if (totalExp >= CapCeilingExp(cap.Level, currentLevel))
                 return new(LevelCapState.Blocking, true);
             return new(LevelCapState.WillBlock, false);
         }
 
+        // An existing player at or above the guarded level keeps all earned EXP.
+        // Their next level is held instead of moving their state backwards.
+        public static int CapCeilingExp(int capLevel, int currentLevel) =>
+            ExpEngine.CumulativeExpForLevel(Math.Max(capLevel, currentLevel + 1)) - 1;
+
+        public static string CapStatusText(int capLevel, int totalExp)
+        {
+            int level = ExpEngine.GetLevelFromTotalExp(totalExp);
+            int remaining = Math.Max(0, CapCeilingExp(capLevel, level) - totalExp);
+            return remaining == 0
+                ? $"Blocked · Lv {Math.Max(capLevel, level + 1)} locked until requirement met"
+                : $"Holding · Lv {Math.Max(capLevel, level + 1)} locked · {remaining:N0} EXP until blocked";
+        }
+
         /// <summary>
-        /// Check if there's an active level cap blocking EXP gain.
-        /// Returns the blocking activity if capped, null otherwise.
+        /// Find an active legacy cap whose EXP ceiling has been reached.
         /// </summary>
         public async Task<Activity?> GetBlockingLevelCapAsync(string username, string game, int currentLevel)
         {
             var conn = await _db.GetConnectionAsync();
+            int totalExp = await GetTotalExpAsync(username, game);
             
             // Find activities with level caps
             var cappedActivities = await conn.Table<Activity>()
@@ -127,8 +141,8 @@ namespace Bannister.Services
 
             foreach (var activity in cappedActivities)
             {
-                // Check if we're at or past the cap level AND streak requirement not met
-                if (EvaluateLevelCap(activity, currentLevel).IsBlocking)
+                // The cap is blocked only after the applicable EXP ceiling is reached.
+                if (EvaluateLevelCap(activity, currentLevel, totalExp).IsBlocking)
                 {
                     return activity;
                 }
@@ -143,6 +157,7 @@ namespace Bannister.Services
         public async Task<List<(Activity activity, bool isBlocking)>> GetAllLevelCapsAsync(string username, string game, int currentLevel)
         {
             var conn = await _db.GetConnectionAsync();
+            int totalExp = await GetTotalExpAsync(username, game);
             
             var cappedActivities = await conn.Table<Activity>()
                 .Where(a => a.Username == username && a.Game == game && a.HasLevelCap && a.IsActive)
@@ -151,7 +166,7 @@ namespace Bannister.Services
             var result = new List<(Activity, bool)>();
             foreach (var activity in cappedActivities)
             {
-                bool isBlocking = EvaluateLevelCap(activity, currentLevel).IsBlocking;
+                bool isBlocking = EvaluateLevelCap(activity, currentLevel, totalExp).IsBlocking;
                 result.Add((activity, isBlocking));
             }
 
@@ -162,24 +177,22 @@ namespace Bannister.Services
             Activity? Target = null, int Amount = 0, bool Enabled = true)
         {
             public LevelCapKey Key => Legacy?.CapKey ?? Escalation!.CapKey;
-            // Enforcement can apply throughout a level. Only time spent at its EXP ceiling counts.
+            // Only time spent at the applicable EXP ceiling counts.
             public LevelCapEvaluation TimingAt(int totalExp)
             {
-                int level = ExpEngine.GetLevelFromTotalExp(totalExp);
-                var evaluation = At(level);
-                return evaluation.IsBlocking && totalExp < MaxAllowedExp(level)
-                    ? new(LevelCapState.WillBlock, false)
-                    : evaluation;
+                return At(totalExp);
             }
 
             public int Level => Legacy?.LevelCapAt ?? Escalation!.Level;
-            public LevelCapEvaluation At(int level) => Legacy != null
-                ? EvaluateLevelCap(Legacy, level)
-                : EvaluateLevelCap(Escalation!, level, Amount, Enabled);
+            public LevelCapEvaluation At(int totalExp) => Legacy != null
+                ? EvaluateLevelCap(Legacy, ExpEngine.GetLevelFromTotalExp(totalExp), totalExp)
+                : EvaluateLevelCap(Escalation!, ExpEngine.GetLevelFromTotalExp(totalExp), Amount, totalExp, Enabled);
+            public bool IsUnmet => Legacy != null
+                ? Legacy.HasLevelCap && Legacy.IsActive && Legacy.DisplayDayStreak < Legacy.LevelCapStreakRequired
+                : Enabled && !Escalation!.LiftedAt.HasValue &&
+                  (Escalation.RequirementType == LevelCapRequirementType.NotSetUp || Amount < Escalation.RequiredAmount);
+            public int CeilingAt(int totalExp) => CapCeilingExp(Level, ExpEngine.GetLevelFromTotalExp(totalExp));
         }
-
-        private static int MaxAllowedExp(int currentLevel) =>
-            ExpEngine.CumulativeExpForLevel(currentLevel + 1) - 1;
 
         private static List<CapSnapshot> LoadCaps(SQLite.SQLiteConnection db, string username, string game)
         {
@@ -259,7 +272,7 @@ namespace Bannister.Services
         private static DateTime EstimateStart(List<ExpLog> logs, CapSnapshot cap, int totalExp, DateTime now)
         {
             int level = ExpEngine.GetLevelFromTotalExp(totalExp);
-            int ceiling = MaxAllowedExp(level);
+            int ceiling = cap.CeilingAt(totalExp);
             DateTime start = now;
             foreach (var log in logs)
             {
@@ -395,15 +408,17 @@ namespace Bannister.Services
                 var caps = LoadCaps(db, username, game);
                 if (deltaExp > 0)
                 {
-                    var blockingActivity = caps.FirstOrDefault(c => c.Legacy != null && c.At(currentLevel).IsBlocking)?.Legacy;
-                    var blocking = caps.FirstOrDefault(c => c.Escalation != null && c.At(currentLevel).IsBlocking);
+                    var unmetCaps = caps.Where(c => c.IsUnmet).OrderBy(c => c.CeilingAt(currentExp)).ToList();
+                    var limitingCap = unmetCaps.FirstOrDefault();
+                    var blockingActivity = limitingCap?.Legacy;
+                    var blocking = limitingCap?.Escalation != null ? limitingCap : null;
                     var blockingEscalationCap = blocking?.Escalation;
                     int escalationProgress = blocking?.Amount ?? 0;
                     var escalationTarget = blocking?.Target;
 
-                    if (blockingActivity != null || blockingEscalationCap != null)
+                    if (unmetCaps.Count > 0)
                     {
-                        int maxAllowedExp = MaxAllowedExp(currentLevel);
+                        int maxAllowedExp = unmetCaps[0].CeilingAt(currentExp);
                         if (currentExp + deltaExp > maxAllowedExp)
                         {
                             actualDeltaExp = Math.Max(0, maxAllowedExp - currentExp);

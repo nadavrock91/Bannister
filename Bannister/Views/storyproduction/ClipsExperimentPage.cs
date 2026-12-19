@@ -2915,30 +2915,85 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private static string RevisionNextIdKey(ClipsExperimentItem item) =>
         $"clips_experiment_revision_next_id_{item.Username}_{item.Id}";
 
+    private static string RevisionStateKey(ClipsExperimentItem item) =>
+        $"clips_experiment_revision_state_{item.Username}_{item.Id}";
+
+    private sealed class RevisionState
+    {
+        public RevisionState() { }
+        public string Notes { get; set; } = "";
+        public List<string[]> Ids { get; set; } = [];
+        public int NextId { get; set; } = 1;
+    }
+
+    private static RevisionState LoadRevisionState(ClipsExperimentItem item)
+    {
+        string json = DeviceLocalTextStore.Get(RevisionStateKey(item));
+        if (json.Length > 0)
+        {
+            try
+            {
+                var loaded = JsonSerializer.Deserialize<RevisionState>(json) ?? new();
+                loaded.Ids ??= [];
+                loaded.Notes ??= "";
+                loaded.NextId = Math.Max(1, loaded.NextId);
+                return loaded;
+            }
+            catch (JsonException ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Experiment revision file is invalid: {ex}");
+            }
+        }
+        var state = new RevisionState();
+        try { state.Notes = Preferences.Default.Get(RevisionNotesKey(item), ""); }
+        catch (Exception ex)
+        { System.Diagnostics.Debug.WriteLine($"Legacy revision notes could not be read: {ex}"); }
+        try
+        {
+            state.Ids = JsonSerializer.Deserialize<List<string[]>>(
+                Preferences.Default.Get(RevisionIdsKey(item), "[]")) ?? [];
+        }
+        catch (Exception ex)
+        { System.Diagnostics.Debug.WriteLine($"Legacy revision IDs could not be read: {ex}"); }
+        try { state.NextId = Math.Max(1, Preferences.Default.Get(RevisionNextIdKey(item), 1)); }
+        catch (Exception ex)
+        { System.Diagnostics.Debug.WriteLine($"Legacy revision ID counter could not be read: {ex}"); }
+        SaveRevisionState(item, state);
+        foreach (string key in new[] { RevisionNotesKey(item), RevisionIdsKey(item),
+                     RevisionNextIdKey(item) })
+        {
+            try { Preferences.Default.Remove(key); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Legacy revision setting could not be removed: {ex}");
+            }
+        }
+        return state;
+    }
+
+    private static void SaveRevisionState(ClipsExperimentItem item, RevisionState state) =>
+        DeviceLocalTextStore.Set(RevisionStateKey(item), JsonSerializer.Serialize(state));
+
     private static void SaveRevisionIds(ClipsExperimentItem item,
         IReadOnlyList<(string Id, string Text)> identities)
     {
-        Preferences.Default.Set(RevisionIdsKey(item), JsonSerializer.Serialize(
-            identities.Select(step => new[] { step.Id, step.Text }).ToList()));
+        var state = LoadRevisionState(item);
+        state.Ids = identities.Select(step => new[] { step.Id, step.Text }).ToList();
         int highest = identities.Select(step => int.TryParse(step.Id[1..], out int id)
             ? id : 0).DefaultIfEmpty(0).Max();
-        Preferences.Default.Set(RevisionNextIdKey(item), Math.Max(highest + 1,
-            Preferences.Default.Get(RevisionNextIdKey(item), 1)));
+        state.NextId = Math.Max(highest + 1, state.NextId);
+        SaveRevisionState(item, state);
     }
 
     private static List<(string Id, string Text)> GetRevisionIds(ClipsExperimentItem item,
         IReadOnlyList<string> steps)
     {
-        List<string[]> saved;
-        try
-        {
-            saved = JsonSerializer.Deserialize<List<string[]>>(
-                Preferences.Default.Get(RevisionIdsKey(item), "[]")) ?? [];
-        }
-        catch (JsonException) { saved = []; }
-        var available = saved.Where(row => row.Length >= 2 &&
+        var state = LoadRevisionState(item);
+        List<string[]> saved = state.Ids;
+        var available = saved.Where(row => row != null && row.Length >= 2 &&
+            row[0] != null && row[1] != null &&
             Regex.IsMatch(row[0], @"^S\d+$", RegexOptions.IgnoreCase)).ToList();
-        int next = Math.Max(Preferences.Default.Get(RevisionNextIdKey(item), 1),
+        int next = Math.Max(state.NextId,
             available.Select(row => int.TryParse(row[0][1..], out int id) ? id : 0)
                 .DefaultIfEmpty(0).Max() + 1);
         var identities = new List<(string Id, string Text)>();
@@ -3045,14 +3100,19 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var oldSteps = ClipsExperimentService.StepTexts(currentSteps);
         var identities = GetRevisionIds(item, oldSteps);
         var prompts = await _service.GetPromptsAsync(item);
+        var revisionState = LoadRevisionState(item);
         var notes = MediaDialogs.StyleEditor(new Editor
         {
-            Text = Preferences.Default.Get(RevisionNotesKey(item), ""),
+            Text = revisionState.Notes,
             Placeholder = "How did you actually run this experiment?",
             MinimumHeightRequest = 190, AutoSize = EditorAutoSizeOption.TextChanges
         });
-        notes.TextChanged += (_, _) => Preferences.Default.Set(RevisionNotesKey(item),
-            (notes.Text ?? "").ReplaceLineEndings("\n"));
+        notes.TextChanged += (_, _) =>
+        {
+            var current = LoadRevisionState(item);
+            current.Notes = (notes.Text ?? "").ReplaceLineEndings("\n");
+            SaveRevisionState(item, current);
+        };
         var result = MediaDialogs.StyleEditor(new Editor
         {
             Placeholder = "Paste the revised [S3] / [NEW] list here",
@@ -3181,7 +3241,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 string description = string.Join("\n", revised.Select((step, index) =>
                     $"{index + 1}. {step.Text}"));
                 await _service.ApplyRevisedStepsAsync(item, description, changes);
-                int nextId = Preferences.Default.Get(RevisionNextIdKey(item), 1);
+                int nextId = LoadRevisionState(item).NextId;
                 var newIds = revised.Select(step =>
                     (step.Id == "NEW" ? $"S{nextId++}" : step.Id, step.Text)).ToList();
                 SaveRevisionIds(item, newIds);

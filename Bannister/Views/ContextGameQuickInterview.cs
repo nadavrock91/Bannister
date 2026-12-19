@@ -84,7 +84,7 @@ public static class ContextGameQuickInterview
         }
 
         string? action;
-        string focusText = Preferences.Default.Get(key + ".focus", "");
+        string focusText = DeviceLocalTextStore.Get(key + ".focus");
         if (interview == null)
         {
             var questions = (new Entry
@@ -116,7 +116,7 @@ public static class ContextGameQuickInterview
             {
                 await service.SaveInterviewAsync(interview);
                 Preferences.Default.Set(key, interview.Id);
-                Preferences.Default.Set(key + ".focus", focusText);
+                DeviceLocalTextStore.Set(key + ".focus", focusText);
             }
             action = CopyInterview;
         }
@@ -317,7 +317,7 @@ public static class ContextGameQuickInterview
         var applied = await service.ApplyExtractionAsync(interview.Username, persona, interview, Scope(target),
             selectedAdds, selectedPriorities, selectedArchives, selectedUpdates);
         Preferences.Default.Remove(key);
-        Preferences.Default.Remove(key + ".focus");
+        DeviceLocalTextStore.Remove(key + ".focus");
         await TryLogAsync(page, service, persona, interview, target);
 
         var summary = $"Added {applied.Added}, reprioritized {applied.Reprioritized}, archived {applied.Archived}, replaced {applied.Updated}";

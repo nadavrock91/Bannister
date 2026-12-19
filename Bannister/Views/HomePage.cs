@@ -1106,13 +1106,6 @@ public class HomePage : Bannister.Views.ModeThemedPage
                         ? "Video Production"
                         : id)
                     .Distinct(StringComparer.OrdinalIgnoreCase));
-            if (!string.Equals(legacyPref, normalizedLegacyPref,
-                    StringComparison.Ordinal))
-            {
-                Preferences.Default.Set(
-                    $"home_quick_access_{_auth.CurrentUsername}",
-                    normalizedLegacyPref);
-            }
             await _homeQuickAccess.MigrateFromPreferencesAsync(
                 _auth.CurrentUsername, normalizedLegacyPref);
 

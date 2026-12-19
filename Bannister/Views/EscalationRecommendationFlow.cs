@@ -38,7 +38,7 @@ internal static class EscalationRecommendationFlow
             .Where(old => old.TargetActivity == null || ActivityDisplayRules.IsVisible(old.TargetActivity, mode)))
             sb.AppendLine($"- Lv {old.Cap.Level} | {old.Cap.RequirementType} | {old.RequirementText} | {old.ProgressText} | {(old.Cap.LiftedAt.HasValue ? "Lifted" : old.Evaluation.State.ToString())}");
         foreach (var old in activities.Where(item => item.HasLevelCap))
-            sb.AppendLine($"- Lv {old.LevelCapAt} | Streak | {old.Name} | streak {old.DisplayDayStreak}/{old.LevelCapStreakRequired} | {ExpService.EvaluateLevelCap(old, level).State}");
+            sb.AppendLine($"- Lv {old.LevelCapAt} | Streak | {old.Name} | streak {old.DisplayDayStreak}/{old.LevelCapStreakRequired} | {ExpService.EvaluateLevelCap(old, level, totalExp).State}");
         var meanings = Resolve<LevelMeaningService>();
         var tiers = await meanings.GetTiersAsync(cap.Username, cap.GameId);
         int currentTier = LevelMeaningService.TierStart(level);

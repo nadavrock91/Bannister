@@ -18,7 +18,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
     {
         get
         {
-            string folder = Preferences.Default.Get(LastFolderKey, "");
+            string folder = DeviceLocalTextStore.Get(LastFolderKey);
             return folder.Length > 0 && Directory.Exists(folder);
         }
     }
@@ -56,7 +56,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
 
     public Task<GridSourceFolder?> GetGridSourceFolderAsync()
     {
-        string path = Preferences.Default.Get(GridSourceFolderKey, "");
+        string path = DeviceLocalTextStore.Get(GridSourceFolderKey);
         return Task.FromResult<GridSourceFolder?>(Directory.Exists(path)
             ? new GridSourceFolder(Path.GetFileName(path), path) : null);
     }
@@ -66,7 +66,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
         var selected = await FolderPicker.Default.PickAsync(CancellationToken.None);
         if (!selected.IsSuccessful || !Directory.Exists(selected.Folder.Path)) return null;
         string path = selected.Folder.Path;
-        Preferences.Default.Set(GridSourceFolderKey, path);
+        DeviceLocalTextStore.Set(GridSourceFolderKey, path);
         return new GridSourceFolder(Path.GetFileName(path), path);
     }
 
@@ -127,7 +127,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
         var result = await FileSaver.Default.SaveAsync(suggestedName, stream, CancellationToken.None);
         if (!result.IsSuccessful || string.IsNullOrWhiteSpace(result.FilePath)) return null;
         string? folder = Path.GetDirectoryName(result.FilePath);
-        if (!string.IsNullOrWhiteSpace(folder)) Preferences.Default.Set(LastFolderKey, folder);
+        if (!string.IsNullOrWhiteSpace(folder)) DeviceLocalTextStore.Set(LastFolderKey, folder);
         return result.FilePath;
     }
 
@@ -141,7 +141,7 @@ public class WindowsAgentBatchFilePlatform : IAgentBatchFilePlatform
         for (int suffix = 2; File.Exists(target); suffix++)
             target = Path.Combine(folder, $"{baseName}_{suffix}{extension}");
         File.Copy(sourcePath, target);
-        Preferences.Default.Set(LastFolderKey, folder);
+        DeviceLocalTextStore.Set(LastFolderKey, folder);
         return Task.FromResult<string?>(target);
     }
 

@@ -125,7 +125,7 @@ public class MainPage : ContentPage
                     return;
 
                 await LogOutAsync();
-                Preferences.Default.Remove(DatabasePathPreferenceKey);
+                DeviceLocalTextStore.Remove(DatabasePathPreferenceKey);
                 DatabaseService.ClearDatabasePathOverride();
                 ShowDatabaseSelection();
                 return;
@@ -491,14 +491,13 @@ public class MainPage : ContentPage
 
     private static string? ResolveBannisterDbPath()
     {
-        string savedPath = Preferences.Default.Get(
-            DatabasePathPreferenceKey, "");
+        string savedPath = DeviceLocalTextStore.Get(DatabasePathPreferenceKey);
         if (!string.IsNullOrWhiteSpace(savedPath))
         {
             if (File.Exists(savedPath))
                 return savedPath;
 
-            Preferences.Default.Remove(DatabasePathPreferenceKey);
+            DeviceLocalTextStore.Remove(DatabasePathPreferenceKey);
         }
 
         // On Windows, Bannister (packaged/MSIX) stores its DB under:
@@ -515,7 +514,7 @@ public class MainPage : ContentPage
                 var candidate = Path.Combine(dir, "LocalState", "bannister.db");
                 if (File.Exists(candidate))
                 {
-                    Preferences.Default.Set(DatabasePathPreferenceKey, candidate);
+                    DeviceLocalTextStore.Set(DatabasePathPreferenceKey, candidate);
                     return candidate;
                 }
             }
@@ -556,7 +555,7 @@ public class MainPage : ContentPage
             return;
 
         string selectedPath = Path.GetFullPath(result.FullPath);
-        Preferences.Default.Set(DatabasePathPreferenceKey, selectedPath);
+        DeviceLocalTextStore.Set(DatabasePathPreferenceKey, selectedPath);
         ApplyDatabasePath(selectedPath);
         _databaseSelectionSection.IsVisible = false;
         _loginSection.IsVisible = true;
@@ -743,7 +742,7 @@ public class MainPage : ContentPage
     {
         if (!File.Exists(DatabaseService.DatabasePath))
         {
-            Preferences.Default.Remove(DatabasePathPreferenceKey);
+            DeviceLocalTextStore.Remove(DatabasePathPreferenceKey);
             DatabaseService.ClearDatabasePathOverride();
             ShowDatabaseSelection();
             return;

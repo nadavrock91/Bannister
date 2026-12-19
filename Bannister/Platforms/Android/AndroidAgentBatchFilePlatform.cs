@@ -50,7 +50,7 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
 
     public Task<GridSourceFolder?> GetGridSourceFolderAsync()
     {
-        string value = Preferences.Default.Get(SourceTreeKey, "");
+        string value = DeviceLocalTextStore.Get(SourceTreeKey);
         if (string.IsNullOrWhiteSpace(value)) return Task.FromResult<GridSourceFolder?>(null);
         var uri = Uri.Parse(value);
         if (uri == null || !HasTreeGrant(uri))
@@ -93,7 +93,7 @@ public class AndroidAgentBatchFilePlatform : IAgentBatchFilePlatform
             Resolver.TakePersistableUriPermission(uri, grants);
             if (!HasTreeGrant(uri))
                 throw new GridSourceFolderAccessException("Read and write access is needed. Choose a folder that allows both.");
-            Preferences.Default.Set(SourceTreeKey, uri.ToString());
+            DeviceLocalTextStore.Set(SourceTreeKey, uri.ToString());
             return await GetGridSourceFolderAsync();
         }
         finally

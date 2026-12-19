@@ -101,7 +101,7 @@ namespace Bannister.Views
                 await source.CopyToAsync(target);
 
             DatabaseService.SetDatabasePathOverride(destination);
-            Preferences.Default.Set(DatabasePathPreferenceKey, destination);
+            DeviceLocalTextStore.Set(DatabasePathPreferenceKey, destination);
             DatabaseMissingSection.IsVisible = false;
             LoginSection.IsVisible = true;
         }
@@ -115,7 +115,7 @@ namespace Bannister.Views
             }
             string destination = DatabaseService.DefaultDatabasePath;
             DatabaseService.SetDatabasePathOverride(destination);
-            Preferences.Default.Set(DatabasePathPreferenceKey, destination);
+            DeviceLocalTextStore.Set(DatabasePathPreferenceKey, destination);
             DatabaseMissingSection.IsVisible = false;
             LoginSection.IsVisible = true;
 

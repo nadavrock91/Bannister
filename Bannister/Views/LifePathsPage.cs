@@ -45,7 +45,7 @@ public class LifePathsPage : Bannister.Views.ModeThemedPage
     private void LoadPinnedGames()
     {
         string key = PinnedKeyPrefix + _auth.CurrentUsername;
-        string json = Preferences.Default.Get(key, "[]");
+        string json = DeviceLocalTextStore.Get(key, "[]");
         try
         {
             var ids = System.Text.Json.JsonSerializer
@@ -59,7 +59,7 @@ public class LifePathsPage : Bannister.Views.ModeThemedPage
         string key = PinnedKeyPrefix + _auth.CurrentUsername;
         string json = System.Text.Json.JsonSerializer
             .Serialize(_pinnedGameIds.ToList());
-        Preferences.Default.Set(key, json);
+        DeviceLocalTextStore.Set(key, json);
     }
     private void TogglePin(string gameId)
     {

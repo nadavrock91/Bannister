@@ -55,8 +55,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
     {
         base.OnAppearing();
 
-        string savedPath = Preferences.Default.Get(
-            DefaultImagePathKey, "");
+        string savedPath = DeviceLocalTextStore.Get(DefaultImagePathKey);
         if (lblDefaultPath != null)
             lblDefaultPath.Text =
                 string.IsNullOrWhiteSpace(savedPath)
@@ -563,8 +562,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             if (string.IsNullOrWhiteSpace(folder))
                 return;
 
-            Preferences.Default.Set(
-                DefaultImagePathKey, folder);
+            DeviceLocalTextStore.Set(DefaultImagePathKey, folder);
 
             if (lblDefaultPath != null)
                 lblDefaultPath.Text =
@@ -586,8 +584,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
     {
         try
         {
-            string defaultPath = Preferences.Default.Get(
-                DefaultImagePathKey, "");
+            string defaultPath = DeviceLocalTextStore.Get(DefaultImagePathKey);
             if (string.IsNullOrWhiteSpace(defaultPath) ||
                 !Directory.Exists(defaultPath))
             {

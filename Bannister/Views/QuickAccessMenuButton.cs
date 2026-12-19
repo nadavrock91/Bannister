@@ -734,7 +734,7 @@ internal static class QuickAccessMenuButton
     private static async Task WrapAsync(ModeThemedPage page, QuickAccessAction action)
     {
         string key = $"prompt_wrap_last_input_{action.Username}_{action.Id}";
-        string last = Preferences.Default.Get(key, "");
+        string last = DeviceLocalTextStore.Get(key);
         var input = (new Editor { AutoSize = EditorAutoSizeOption.Disabled, HeightRequest = 220,
             Placeholder = "Paste content to wrap here" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
@@ -764,7 +764,7 @@ internal static class QuickAccessMenuButton
         {
             string text = (input.Text ?? "").ReplaceLineEndings("\n").Trim();
             if (text.Length == 0) { await NoticeAsync(page, "Nothing to wrap", "Paste or type something first."); return; }
-            Preferences.Default.Set(key, text);
+            DeviceLocalTextStore.Set(key, text);
             string wrapped = action.PromptType == "prefix" ? $"{action.PromptText}\n\n{text}" : $"{text}\n\n{action.PromptText}";
             await ClipboardFeedback.CopyAsync(page, wrapped);
         };

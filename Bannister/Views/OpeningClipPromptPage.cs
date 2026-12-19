@@ -626,7 +626,7 @@ public partial class OpeningClipPromptPage : Bannister.Views.ModeThemedPage
             out int count)
             && count > 0) _requestedPromptCount = count;
         _lastDoNotReferences = CurrentDoNotReferences();
-        Preferences.Default.Set(DoNotTagReferenceKeyPrefix + _auth.CurrentUsername,
+        DeviceLocalTextStore.Set(DoNotTagReferenceKeyPrefix + _auth.CurrentUsername,
             JsonSerializer.Serialize(_lastDoNotReferences));
         prompt += "\n\nOUTPUT FORMAT AND AFTER-GENERATION TAGS\n" +
             PromptListTextParser.StrictFormatInstruction(_requestedPromptCount) +

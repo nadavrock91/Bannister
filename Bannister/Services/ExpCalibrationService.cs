@@ -135,7 +135,9 @@ public sealed class ExpCalibrationService(
         {
             var progress = await escalationCaps.GetProgressAsync(game.Username, game.GameId,
                 preview.AfterLevel, enabled: true);
-            foreach (var cap in progress.Where(item => item.Evaluation.IsBlocking))
+            // Calibration retains its historical level-based preview rule.
+            foreach (var cap in progress.Where(item => preview.AfterLevel >= item.Cap.Level &&
+                item.Evaluation.State is LevelCapState.Blocking or LevelCapState.WillBlock))
             {
                 int ceiling = ExpEngine.CumulativeExpForLevel(Math.Min(100, cap.Cap.Level + 1)) - 1;
                 if (preview.AfterTotalExp > Math.Max(preview.BeforeTotalExp, ceiling))

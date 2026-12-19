@@ -136,7 +136,8 @@ public partial class ActivityGamePage
             _game = await _games.GetGameAsync(_auth.CurrentUsername, _game.GameId);
             if (_game == null) return;
             // Get current level first
-            var (currentLevel, _, _) = await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId);
+            int totalExp = await _exp.GetTotalExpAsync(_auth.CurrentUsername, _game.GameId);
+            int currentLevel = ExpEngine.GetLevelFromTotalExp(totalExp);
             
             var levelCaps = await _exp.GetAllLevelCapsAsync(_auth.CurrentUsername, _game.GameId, currentLevel);
             var escalationCaps = await _escalationCaps.GetProgressAsync(
@@ -145,8 +146,7 @@ public partial class ActivityGamePage
                 .ToDictionary(tier => tier.StartLevel, tier => tier.Title);
             var capTimings = (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, _game.GameId))
                 .ToDictionary(status => status.CapKey);
-            int blockingCount = levelCaps.Count(cap =>
-                ExpService.EvaluateLevelCap(cap.activity, currentLevel).IsBlocking);
+            int blockingCount = levelCaps.Count(cap => cap.isBlocking);
             blockingCount += escalationCaps.Count(cap => cap.Evaluation.IsBlocking);
             if (btnLevelCaps != null)
             {
@@ -182,6 +182,7 @@ public partial class ActivityGamePage
             {
                 int daysNeeded = activity.LevelCapStreakRequired;
                 int currentStreak = activity.DisplayDayStreak;
+                bool isHolding = activity.IsActive && currentStreak < daysNeeded && !isBlocking;
                 
                 var itemFrame = (new Frame
                 {
@@ -189,7 +190,8 @@ public partial class ActivityGamePage
                     CornerRadius = 8,
                     HasShadow = false,
                     BorderColor = Colors.Transparent
-                }).ThemeColor(VisualElement.BackgroundColorProperty, isBlocking ? ThemeKey.ErrorBackground : ThemeKey.SuccessBackground);
+                }).ThemeColor(VisualElement.BackgroundColorProperty, isBlocking ? ThemeKey.ErrorBackground :
+                    isHolding ? ThemeKey.WarningBackground : ThemeKey.SuccessBackground);
 
                 var itemGrid = new Grid
                 {
@@ -223,7 +225,7 @@ public partial class ActivityGamePage
                 Grid.SetColumn(infoStack, 0);
                 itemGrid.Children.Add(infoStack);
 
-                if (isBlocking)
+                if (isBlocking || isHolding)
                 {
                     var blockingStack = new VerticalStackLayout
                     {
@@ -234,13 +236,16 @@ public partial class ActivityGamePage
                     var duration = capTimings.GetValueOrDefault(activity.CapKey)?.DurationText;
                     var cappedLabel = (new Label
                     {
-                        Text = duration ?? "Blocking now",
-                        FontSize = 16,
+                        Text = ExpService.CapStatusText(activity.LevelCapAt, totalExp),
+                        FontSize = 12,
                         FontAttributes = FontAttributes.Bold,
                         HorizontalOptions = LayoutOptions.End,
                         LineBreakMode = LineBreakMode.WordWrap
                     }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
                     blockingStack.Children.Add(cappedLabel);
+                    if (isBlocking && duration != null)
+                        blockingStack.Children.Add((new Label { Text = duration, FontSize = 10,
+                            HorizontalOptions = LayoutOptions.End }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                     
                     // Progress toward unlock
                     var progressLabel = (new Label
@@ -254,7 +259,7 @@ public partial class ActivityGamePage
                     // Status label
                     var statusLabel = (new Label
                     {
-                        Text = "⛔ BLOCKING",
+                        Text = isBlocking ? "BLOCKED" : "HOLDING",
                         FontSize = 9,
                         FontAttributes = FontAttributes.Bold,
                         HorizontalOptions = LayoutOptions.End
@@ -309,7 +314,8 @@ public partial class ActivityGamePage
                     BorderColor = Colors.Transparent
                 }).ThemeColor(VisualElement.BackgroundColorProperty,
                     cap.Evaluation.IsBlocking ? ThemeKey.ErrorBackground :
-                    cap.IsStale ? ThemeKey.WarningBackground : ThemeKey.SuccessBackground);
+                    cap.IsStale || cap.Evaluation.State == LevelCapState.WillBlock
+                        ? ThemeKey.WarningBackground : ThemeKey.SuccessBackground);
                 var capStack = new VerticalStackLayout { Spacing = 2 };
                 capStack.Children.Add((new Label
                 {
@@ -331,7 +337,7 @@ public partial class ActivityGamePage
                     Text = $"Lv {cap.Cap.Level} unlock" +
                         (tierNames.TryGetValue(LevelMeaningService.TierStart(cap.Cap.Level), out string? tierTitle)
                             && !string.IsNullOrWhiteSpace(tierTitle) ? $" · becoming {tierTitle}" : "") +
-                        $" · {EscalationStatusText(cap.Evaluation, cap.Cap.Level)}" +
+                        $" · {EscalationStatusText(cap.Evaluation, cap.Cap.Level, totalExp)}" +
                         (cap.RenewalText.Length == 0 ? "" : $" · {cap.RenewalText}"),
                     FontSize = 11,
                     LineBreakMode = LineBreakMode.WordWrap
@@ -339,7 +345,7 @@ public partial class ActivityGamePage
                 if (cap.Evaluation.IsBlocking)
                     capStack.Children.Add((new Label
                     {
-                        Text = capTimings.GetValueOrDefault(cap.Cap.CapKey)?.DurationText ?? "Blocking now",
+                        Text = capTimings.GetValueOrDefault(cap.Cap.CapKey)?.DurationText ?? "Blocked",
                         FontSize = 14,
                         FontAttributes = FontAttributes.Bold
                     }).ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText));
@@ -355,10 +361,9 @@ public partial class ActivityGamePage
         }
     }
 
-    private static string EscalationStatusText(LevelCapEvaluation evaluation, int level) => evaluation.State switch
+    private static string EscalationStatusText(LevelCapEvaluation evaluation, int level, int totalExp) => evaluation.State switch
     {
-        LevelCapState.Blocking => "Blocking now",
-        LevelCapState.WillBlock => $"Will block at Lv {level}",
+        LevelCapState.Blocking or LevelCapState.WillBlock => ExpService.CapStatusText(level, totalExp),
         LevelCapState.Satisfied => "Lifted",
         _ => "Not enforced"
     };
@@ -390,6 +395,9 @@ public partial class ActivityGamePage
                 .DefaultIfEmpty(10)
                 .Max();
             nextLevel = Math.Max(nextLevel, afterLifted);
+            var pendingCap = caps.FirstOrDefault(item => !item.LiftedAt.HasValue &&
+                item.Level <= currentLevel && item.RequirementType == LevelCapRequirementType.NotSetUp);
+            if (pendingCap != null) nextLevel = pendingCap.Level;
             var cap = caps.FirstOrDefault(item => item.Level == nextLevel);
             if (cap == null)
                 cap = await _escalationCaps.EnsurePlaceholderAsync(_auth.CurrentUsername, _game.GameId, nextLevel);

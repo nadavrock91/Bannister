@@ -34,8 +34,7 @@ public class AppMain : Application
 
     private static void ConfigureDatabasePath()
     {
-        string savedPath = Preferences.Default.Get(
-            DatabasePathPreferenceKey, "");
+        string savedPath = DeviceLocalTextStore.Get(DatabasePathPreferenceKey);
         if (!string.IsNullOrWhiteSpace(savedPath) && File.Exists(savedPath))
         {
             DatabaseService.SetDatabasePathOverride(savedPath);
@@ -43,12 +42,12 @@ public class AppMain : Application
         }
 
         if (!string.IsNullOrWhiteSpace(savedPath))
-            Preferences.Default.Remove(DatabasePathPreferenceKey);
+            DeviceLocalTextStore.Remove(DatabasePathPreferenceKey);
 
         string defaultPath = DatabaseService.DefaultDatabasePath;
         DatabaseService.SetDatabasePathOverride(defaultPath);
         if (File.Exists(defaultPath))
-            Preferences.Default.Set(DatabasePathPreferenceKey, defaultPath);
+            DeviceLocalTextStore.Set(DatabasePathPreferenceKey, defaultPath);
     }
 
     private void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)

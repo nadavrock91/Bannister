@@ -637,7 +637,7 @@ public class CommandsCasinoPage : Bannister.Views.ModeThemedPage
             initialValue: GetStartButtonLabel());
 
         if (string.IsNullOrWhiteSpace(label)) return;
-        Preferences.Set(GetStartLabelKey(), label.Trim());
+        DeviceLocalTextStore.Set(GetStartLabelKey(), label.Trim());
         UpdateStartState();
     }
 
@@ -1097,7 +1097,7 @@ public class CommandsCasinoPage : Bannister.Views.ModeThemedPage
 
     private string GetStartButtonLabel()
     {
-        return Preferences.Get(GetStartLabelKey(), "go");
+        return DeviceLocalTextStore.Get(GetStartLabelKey(), "go");
     }
 
     private string GetStartLabelKey() => $"commands_casino_start_label_{_auth.CurrentUsername}";

@@ -6,7 +6,7 @@ namespace Bannister.Services;
 /// flag survives across logins and so that switching a device between roles never
 /// depends on the encrypted DB being openable.
 ///
-/// Server URL is stored in Preferences too; server credentials live in SecureStorage.
+/// Server URL is stored in app data; server credentials live in SecureStorage.
 /// </summary>
 public class DeviceModeService
 {
@@ -51,8 +51,8 @@ public class DeviceModeService
     /// </summary>
     public string ServerUrl
     {
-        get => Preferences.Default.Get(PrefServerUrl, "");
-        set => Preferences.Default.Set(PrefServerUrl, value ?? "");
+        get => DeviceLocalTextStore.Get(PrefServerUrl);
+        set => DeviceLocalTextStore.Set(PrefServerUrl, value ?? "");
     }
 
     /// <summary>

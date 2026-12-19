@@ -11,6 +11,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         EscalationCapProgress? Escalation,
         string GameName,
         int CurrentLevel,
+        int TotalExp,
         LevelCapEvaluation Evaluation,
         LevelCapStatus? Timing,
         string GuardTitle = "")
@@ -438,8 +439,11 @@ public sealed class LevelCapsPage : ModeThemedPage
         if (e.Value)
         {
             int level = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
+            var pending = (await _escalationCaps.GetCapsAsync(_auth.CurrentUsername, game.GameId))
+                .FirstOrDefault(item => !item.LiftedAt.HasValue && item.Level <= level &&
+                    item.RequirementType == LevelCapRequirementType.NotSetUp);
             var cap = await _escalationCaps.EnsurePlaceholderAsync(
-                _auth.CurrentUsername, game.GameId, EscalationCapService.NextMilestone(level));
+                _auth.CurrentUsername, game.GameId, pending?.Level ?? EscalationCapService.NextMilestone(level));
             await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activitiesService, cap);
         }
         await LoadAsync();
@@ -453,6 +457,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             : _games.Where(game => string.Equals(game.GameId, gameId, StringComparison.OrdinalIgnoreCase)).ToList();
 
         var levels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var totals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var timings = new Dictionary<string, Dictionary<LevelCapKey, LevelCapStatus>>(StringComparer.OrdinalIgnoreCase);
         var meanings = new Dictionary<string, Dictionary<int, string>>(StringComparer.OrdinalIgnoreCase);
         var meaningService = (LevelMeaningService?)Application.Current?.Handler?.MauiContext?.Services
@@ -460,7 +465,9 @@ public sealed class LevelCapsPage : ModeThemedPage
             ?? throw new InvalidOperationException("Level meaning service is unavailable.");
         foreach (var game in relevantGames)
         {
-            levels[game.GameId] = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
+            int totalExp = await _exp.GetTotalExpAsync(_auth.CurrentUsername, game.GameId);
+            totals[game.GameId] = totalExp;
+            levels[game.GameId] = ExpEngine.GetLevelFromTotalExp(totalExp);
             timings[game.GameId] = (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, game.GameId))
                 .ToDictionary(status => status.CapKey);
             meanings[game.GameId] = (await meaningService.GetTiersAsync(_auth.CurrentUsername, game.GameId))
@@ -476,8 +483,9 @@ public sealed class LevelCapsPage : ModeThemedPage
             .Select(activity =>
             {
                 int level = levels.GetValueOrDefault(activity.Game, 1);
-                return new CapRow(activity, null, gameNames[activity.Game], level,
-                    ExpService.EvaluateLevelCap(activity, level),
+                int totalExp = totals.GetValueOrDefault(activity.Game);
+                return new CapRow(activity, null, gameNames[activity.Game], level, totalExp,
+                    ExpService.EvaluateLevelCap(activity, level, totalExp),
                     timings[activity.Game].GetValueOrDefault(activity.CapKey));
             })
             .ToList();
@@ -488,7 +496,7 @@ public sealed class LevelCapsPage : ModeThemedPage
             var escalationRows = await _escalationCaps.GetProgressAsync(
                 _auth.CurrentUsername, game.GameId, level, game.UseEscalationCaps);
             visibleRows.AddRange(escalationRows.Select(progress =>
-                new CapRow(null, progress, game.DisplayName, level, progress.Evaluation,
+                new CapRow(null, progress, game.DisplayName, level, totals.GetValueOrDefault(game.GameId), progress.Evaluation,
                     timings[game.GameId].GetValueOrDefault(progress.Cap.CapKey),
                     meanings[game.GameId].GetValueOrDefault(LevelMeaningService.TierStart(progress.Cap.Level)) ?? "")));
         }
@@ -602,14 +610,13 @@ public sealed class LevelCapsPage : ModeThemedPage
             _noCapsContent.Children.Add(CardText(game.DisplayName, 13, ThemeKey.CardText1));
     }
 
-    private static string StatusText(CapRow row) =>
-        row.IsEscalation && row.Escalation!.Cap.RequirementType == LevelCapRequirementType.NotSetUp
-            ? "Not set up"
-            : row.Escalation?.IsStale == true ? "Stale: waiting for your decision"
-            : row.Evaluation.State switch
+    private static string StatusText(CapRow row) => row.Evaluation.State switch
     {
-        LevelCapState.Blocking => "Blocking now",
-        LevelCapState.WillBlock => $"Will block at Lv {row.Level}",
+        LevelCapState.Blocking or LevelCapState.WillBlock =>
+            ExpService.CapStatusText(row.Level, row.TotalExp) +
+            (row.IsEscalation && row.Escalation!.Cap.RequirementType == LevelCapRequirementType.NotSetUp
+                ? " · Set up requirement" : row.Escalation?.IsStale == true
+                    ? " · Stale: review requirement" : ""),
         LevelCapState.Satisfied => row.IsEscalation ? "Lifted" : "Satisfied",
         _ => "Inactive"
     };

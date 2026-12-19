@@ -20,7 +20,7 @@ public partial class OpeningClipPromptPage
         try
         {
             var saved = System.Text.Json.JsonSerializer.Deserialize<List<string>>(
-                Preferences.Default.Get(DoNotTagReferenceKeyPrefix + _auth.CurrentUsername, "[]"));
+                DeviceLocalTextStore.Get(DoNotTagReferenceKeyPrefix + _auth.CurrentUsername, "[]"));
             if (saved is { Count: > 0 }) return _lastDoNotReferences = saved;
         }
         catch (System.Text.Json.JsonException) { }

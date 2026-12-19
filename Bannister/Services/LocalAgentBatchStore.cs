@@ -559,14 +559,14 @@ public sealed class LocalAgentBatchStore : IAgentBatchStore
 
     private static string GetRememberedTemplate(string username, string contextKey)
     {
-        string template = Preferences.Default.Get(TemplatePreferenceKey(username, contextKey), "");
+        string template = DeviceLocalTextStore.Get(TemplatePreferenceKey(username, contextKey));
         return string.IsNullOrWhiteSpace(template) ||
             template == AgentBatchService.PreviousDefaultInstructionTemplate
             ? AgentBatchService.DefaultInstructionTemplate : template;
     }
 
     private static void RememberTemplate(string username, string contextKey, string template) =>
-        Preferences.Default.Set(TemplatePreferenceKey(username, contextKey), template);
+        DeviceLocalTextStore.Set(TemplatePreferenceKey(username, contextKey), template);
 
     private static string TemplatePreferenceKey(string username, string contextKey)
     {

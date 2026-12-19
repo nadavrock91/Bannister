@@ -5,7 +5,7 @@ namespace Bannister.Views;
 
 public sealed class EscalationCapsByGamePage : ModeThemedPage
 {
-    private sealed record Row(Game Game, int Level, int Milestone, EscalationCapProgress? Cap,
+    private sealed record Row(Game Game, int Level, int TotalExp, int Milestone, EscalationCapProgress? Cap,
         LevelCapStatus? Timing)
     {
         public bool NeedsSetup => Game.UseEscalationCaps &&
@@ -17,9 +17,11 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
                 if (Cap == null) return Game.UseEscalationCaps ? "Not set up" : "Off";
                 if (!Game.UseEscalationCaps)
                     return Cap.RenewalText.Length > 0 ? $"Off · {Cap.RenewalText}" : "Off";
-                if (Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp) return "Not set up";
-                if (Cap.Evaluation.IsBlocking)
-                    return $"Blocking now · {EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}";
+                if (Cap.Evaluation.State is LevelCapState.Blocking or LevelCapState.WillBlock)
+                    return $"{ExpService.CapStatusText(Cap.Cap.Level, TotalExp)} · " +
+                        (Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp
+                            ? "Set up requirement"
+                            : $"{EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}");
                 if (Cap.Cap.LiftedAt.HasValue) return "Lifted";
                 if (Cap.IsStale) return Cap.RenewalText;
                 string status = $"Set up · {EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}";
@@ -112,13 +114,17 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
             var rows = new List<Row>();
             foreach (var game in games)
             {
-                int level = (await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId)).level;
+                int totalExp = await _exp.GetTotalExpAsync(_auth.CurrentUsername, game.GameId);
+                int level = ExpEngine.GetLevelFromTotalExp(totalExp);
                 int milestone = EscalationCapService.NextMilestone(level);
                 var progress = await _caps.GetProgressAsync(_auth.CurrentUsername, game.GameId, level, game.UseEscalationCaps);
+                var pending = progress.FirstOrDefault(item => !item.Cap.LiftedAt.HasValue &&
+                    item.Cap.Level <= level && item.Evaluation.State is LevelCapState.Blocking or LevelCapState.WillBlock);
+                if (pending != null) milestone = pending.Cap.Level;
                 var cap = progress.FirstOrDefault(item => item.Cap.Level == milestone);
                 var timing = cap == null ? null : (await _exp.GetLevelCapStatusesAsync(_auth.CurrentUsername, game.GameId))
                     .FirstOrDefault(status => status.CapKey == cap.Cap.CapKey);
-                rows.Add(new Row(game, level, milestone, cap, timing));
+                rows.Add(new Row(game, level, totalExp, milestone, cap, timing));
             }
             if (request != _request) return;
             _rows = rows;
