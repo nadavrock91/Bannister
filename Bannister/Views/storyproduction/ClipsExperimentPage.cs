@@ -1246,7 +1246,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
             stack.Children.Add(CreateStepsLlmButtons(item));
-            AddExperimentPrompts(stack, item);
+            AddExperimentPromptCards(stack, item);
             if (isUpNext)
                 AddDynamicExperimentControls(stack, item);
 
@@ -1503,7 +1503,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
             AddPastEndDateNote(activeStack, activeItem, onCard: true);
             activeStack.Children.Add(CreateStepsLlmButtons(activeItem));
-            AddExperimentPrompts(activeStack, activeItem);
+            AddExperimentPromptCards(activeStack, activeItem);
             AddDynamicExperimentControls(activeStack, activeItem);
             var activeButtons = new FlexLayout
             {
@@ -1944,7 +1944,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FontSize = 11
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
             stack.Children.Add(CreateStepsLlmButtons(item));
-            AddExperimentPrompts(stack, item);
+            AddExperimentPromptCards(stack, item);
             stack.Children.Add((new Label
             {
                 Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
@@ -2452,216 +2452,242 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
         };
 
-    private void AddEditableExperimentStepsAndPrompts(VerticalStackLayout stack,
-        ClipsExperimentItem item, Editor source, View stepTools, Func<Task> refresh)
+    private void AddExperimentPromptCards(VerticalStackLayout stack, ClipsExperimentItem item,
+        Editor? editableSteps = null, View? stepTools = null, Func<Task>? refreshStructure = null)
     {
-        var prompts = _promptEntriesByItem.GetValueOrDefault(item.Id) ?? [];
-        var steps = ClipsExperimentService.StepTexts(source.Text ?? "");
+        var steps = ClipsExperimentService.StepTexts(editableSteps?.Text ?? item.Description);
+        var groupRenderers = new List<Action>();
+        async Task RefreshGroupsAsync()
+        {
+            _promptEntriesByItem[item.Id] = await _service.GetPromptsAsync(item);
+            foreach (var render in groupRenderers) render();
+        }
+        void SaveSteps()
+        {
+            if (editableSteps != null)
+                editableSteps.Text = string.Join("\n", steps.Select((text, number) =>
+                    $"{number + 1}. {text.ReplaceLineEndings(" ")}"));
+        }
         stack.Children.Add(CreateFieldLabel("Steps and prompts"));
-        void SaveSteps() => source.Text = string.Join("\n", steps.Select((text, number) =>
-            $"{number + 1}. {text.ReplaceLineEndings(" ")}"));
         for (int index = 0; index < steps.Count; index++)
         {
             int current = index;
-            string step = steps[index];
-            string key = $"{item.Id}:{step}";
-            var attached = prompts.Where(prompt =>
-                string.Equals(prompt.StepText, step, StringComparison.OrdinalIgnoreCase)).ToList();
-            var row = new Grid
+            View stepText;
+            if (editableSteps == null)
+                stepText = (new Label { Text = steps[index], FontSize = 13,
+                    VerticalTextAlignment = TextAlignment.Center,
+                    LineBreakMode = LineBreakMode.WordWrap })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            else
             {
+                var entry = MakeEntry("Step text");
+                entry.Text = steps[index];
+                entry.TextChanged += (_, _) =>
+                {
+                    steps[current] = (entry.Text ?? "").ReplaceLineEndings(" ");
+                    SaveSteps();
+                };
+                entry.Unfocused += async (_, _) => await RefreshGroupsAsync();
+                stepText = entry;
+            }
+            AddGroup(() => steps[current], stepText, index + 1, false);
+        }
+        if (editableSteps != null)
+        {
+            var addStep = MakeButton("Add step", ThemeKey.InfoBackground, ThemeKey.InfoText);
+            addStep.Clicked += async (_, _) =>
+            {
+                steps.Add("New step");
+                SaveSteps();
+                if (refreshStructure != null) await refreshStructure();
+            };
+            stack.Children.Add(addStep);
+            if (stepTools != null) stack.Children.Add(stepTools);
+        }
+        AddGroup(() => "", (new Label { Text = "Unassigned prompts",
+            LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, true);
+
+        void AddGroup(Func<string> getStep, View stepText, int number, bool unassigned)
+        {
+            var header = new Grid { ColumnSpacing = 4,
                 ColumnDefinitions = { new ColumnDefinition(GridLength.Auto),
                     new ColumnDefinition(GridLength.Star),
                     new ColumnDefinition(GridLength.Auto),
-                    new ColumnDefinition(GridLength.Auto) },
-                ColumnSpacing = 5, Padding = new Thickness(4, 5)
-            };
-            row.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
-            row.Add(CreateFieldLabel($"{index + 1}."), 0, 0);
-            var entry = MakeEntry("Step text");
-            entry.Text = step;
-            entry.TextChanged += (_, _) =>
-            {
-                steps[current] = (entry.Text ?? "").ReplaceLineEndings(" ");
-                SaveSteps();
-            };
-            row.Add(entry, 1, 0);
-            var toggle = MakeButton($"\U0001F4CB {attached.Count}",
-                ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-            toggle.MinimumHeightRequest = 40;
-            toggle.Clicked += async (_, _) =>
-            {
-                if (!_expandedPromptSteps.Add(key)) _expandedPromptSteps.Remove(key);
-                await refresh();
-            };
-            row.Add(toggle, 2, 0);
-            var remove = MakeButton("\u2715", ThemeKey.ErrorButtonBackground,
-                ThemeKey.ButtonPrimaryText);
-            remove.WidthRequest = 40;
-            remove.MinimumHeightRequest = 40;
-            remove.Clicked += async (_, _) =>
-            {
-                if (!await MediaDialogs.ConfirmAsync(this, "Remove step",
-                    $"Remove step {current + 1}? Its prompts will become unassigned after saving.",
-                    "Remove")) return;
-                steps.RemoveAt(current);
-                SaveSteps();
-                await refresh();
-            };
-            row.Add(remove, 3, 0);
-            stack.Children.Add(row);
-            if (!_expandedPromptSteps.Contains(key)) continue;
-            foreach (var prompt in attached) AddPromptRow(stack, item, prompt, steps, refresh);
-            var addPrompt = MakeButton("Add prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
-            addPrompt.Clicked += async (_, _) => await AddStepPromptAsync(item, step, refresh);
-            stack.Children.Add(addPrompt);
-        }
-        var addStep = MakeButton("Add step", ThemeKey.InfoBackground, ThemeKey.InfoText);
-        addStep.Clicked += async (_, _) =>
-        {
-            steps.Add("New step");
-            SaveSteps();
-            await refresh();
-        };
-        stack.Children.Add(addStep);
-        stack.Children.Add(stepTools);
-        var unassigned = prompts.Where(prompt => string.IsNullOrWhiteSpace(prompt.StepText) ||
-            !steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase)).ToList();
-        string unassignedKey = $"{item.Id}:unassigned";
-        var unassignedToggle = MakeButton(
-            $"{(_expandedPromptSteps.Contains(unassignedKey) ? "\u25BC" : "\u25B6")} Unassigned prompts \u00B7 {unassigned.Count}",
-            ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-        unassignedToggle.Clicked += async (_, _) =>
-        {
-            if (!_expandedPromptSteps.Add(unassignedKey)) _expandedPromptSteps.Remove(unassignedKey);
-            await refresh();
-        };
-        stack.Children.Add(unassignedToggle);
-        if (!_expandedPromptSteps.Contains(unassignedKey)) return;
-        foreach (var prompt in unassigned) AddPromptRow(stack, item, prompt, steps, refresh);
-        var addUnassigned = MakeButton("Add unassigned prompt", ThemeKey.InfoBackground,
-            ThemeKey.InfoText);
-        addUnassigned.Clicked += async (_, _) => await AddStepPromptAsync(item, "", refresh);
-        stack.Children.Add(addUnassigned);
-    }
-
-    private void AddExperimentPrompts(
-        VerticalStackLayout stack,
-        ClipsExperimentItem item,
-        Func<Task>? refreshSection = null,
-        Func<string>? stepsSource = null)
-    {
-        refreshSection ??= RefreshAsync;
-        var prompts = _promptEntriesByItem.GetValueOrDefault(item.Id) ?? [];
-        var steps = ClipsExperimentService.StepTexts(stepsSource?.Invoke() ?? item.Description);
-        stack.Children.Add(CreateFieldLabel("Steps and prompts"));
-        for (int index = 0; index < steps.Count; index++)
-        {
-            string step = steps[index];
-            string key = $"{item.Id}:{step}";
-            var attached = prompts.Where(prompt =>
-                string.Equals(prompt.StepText, step, StringComparison.OrdinalIgnoreCase)).ToList();
-            var header = new Grid
-            {
-                ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
-                    new ColumnDefinition(GridLength.Auto) },
-                ColumnSpacing = 8, Padding = new Thickness(6, 7)
-            };
-            header.Add((new Label
-            {
-                Text = $"{index + 1}. {step}",
-                FontSize = 13, LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
-            var toggle = MakeButton($"\U0001F4CB {attached.Count}",
-                ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-            toggle.Clicked += async (_, _) =>
-            {
-                if (!_expandedPromptSteps.Add(key)) _expandedPromptSteps.Remove(key);
-                await refreshSection();
-            };
-            header.Add(toggle, 1, 0);
-            header.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
-            stack.Children.Add(header);
-            if (!_expandedPromptSteps.Contains(key)) continue;
-            foreach (var prompt in attached) AddPromptRow(stack, item, prompt, steps, refreshSection);
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Auto) } };
+            if (number > 0) header.Add(CreateFieldLabel($"{number}."), 0, 0);
+            header.Add(stepText, 1, 0);
+            var toggle = MakeButton("", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
+            toggle.Padding = new Thickness(5, 0);
+            header.Add(toggle, 2, 0);
             if (!_service.IsReadOnly)
             {
-                var add = MakeButton("Add prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
-                add.Clicked += async (_, _) => await AddStepPromptAsync(item, step, refreshSection);
-                stack.Children.Add(add);
+                var add = MakeButton("+", ThemeKey.InfoBackground, ThemeKey.InfoText);
+                add.WidthRequest = 38;
+                add.Padding = new Thickness(0);
+                add.Clicked += async (_, _) => await AddStepPromptAsync(item, getStep(),
+                    RefreshGroupsAsync, steps);
+                header.Add(add, 3, 0);
+                if (editableSteps != null && !unassigned)
+                {
+                    var remove = MakeButton("\u2715", ThemeKey.ErrorButtonBackground,
+                        ThemeKey.ButtonPrimaryText);
+                    remove.WidthRequest = 38;
+                    remove.Padding = new Thickness(0);
+                    remove.Clicked += async (_, _) =>
+                    {
+                        if (!await MediaDialogs.ConfirmAsync(this, "Remove step",
+                            $"Remove step {number}? Its prompts will become unassigned after saving.",
+                            "Remove")) return;
+                        steps.RemoveAt(number - 1);
+                        SaveSteps();
+                        if (refreshStructure != null) await refreshStructure();
+                    };
+                    header.Add(remove, 4, 0);
+                }
             }
-        }
-        var unassigned = prompts.Where(prompt => string.IsNullOrWhiteSpace(prompt.StepText) ||
-            !steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase)).ToList();
-        string unassignedKey = $"{item.Id}:unassigned";
-        var unassignedToggle = MakeButton(
-            $"{(_expandedPromptSteps.Contains(unassignedKey) ? "▼" : "▶")} Unassigned prompts · {unassigned.Count}",
-            ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-        unassignedToggle.Clicked += async (_, _) =>
-        {
-            if (!_expandedPromptSteps.Add(unassignedKey)) _expandedPromptSteps.Remove(unassignedKey);
-            await refreshSection();
-        };
-        stack.Children.Add(unassignedToggle);
-        if (_expandedPromptSteps.Contains(unassignedKey))
-        {
-            foreach (var prompt in unassigned) AddPromptRow(stack, item, prompt, steps, refreshSection);
-            if (!_service.IsReadOnly)
+            var promptRows = new VerticalStackLayout { Spacing = 4,
+                Padding = new Thickness(15, 4, 0, 0) };
+            var body = new VerticalStackLayout { Spacing = 4,
+                Children = { header, promptRows } };
+            var card = (new Frame { Padding = 8, CornerRadius = 8,
+                HasShadow = false, Content = body })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+                .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
+            stack.Children.Add(card);
+            string Key() => unassigned ? $"{item.Id}:unassigned" : $"{item.Id}:{getStep()}";
+            (int Id, string Title, string Text, string Step)[]? renderedItems = null;
+            bool renderedExpanded = false;
+            void Render()
             {
-                var add = MakeButton("Add unassigned prompt", ThemeKey.InfoBackground, ThemeKey.InfoText);
-                add.Clicked += async (_, _) => await AddStepPromptAsync(item, "", refreshSection);
-                stack.Children.Add(add);
+                var all = _promptEntriesByItem.GetValueOrDefault(item.Id) ?? [];
+                var attached = unassigned
+                    ? all.Where(prompt => string.IsNullOrWhiteSpace(prompt.StepText) ||
+                        !steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase)).ToList()
+                    : all.Where(prompt => string.Equals(prompt.StepText, getStep(),
+                        StringComparison.OrdinalIgnoreCase)).ToList();
+                toggle.Text = $"\U0001F4CB {attached.Count}";
+                bool expanded = _expandedPromptSteps.Contains(Key());
+                var currentItems = attached.Select(prompt =>
+                    (prompt.Id, prompt.Title, prompt.PromptText, prompt.StepText ?? "")).ToArray();
+                if (renderedItems != null && renderedExpanded == expanded &&
+                    renderedItems.SequenceEqual(currentItems)) return;
+                renderedItems = currentItems;
+                renderedExpanded = expanded;
+                promptRows.IsVisible = expanded;
+                promptRows.Children.Clear();
+                if (!expanded) return;
+                foreach (var prompt in attached)
+                    AddCompactPromptRow(promptRows, prompt, steps, RefreshGroupsAsync);
             }
+            toggle.Clicked += (_, _) =>
+            {
+                if (!_expandedPromptSteps.Add(Key())) _expandedPromptSteps.Remove(Key());
+                Render();
+            };
+            groupRenderers.Add(Render);
+            Render();
         }
     }
 
-    private void AddPromptRow(VerticalStackLayout stack, ClipsExperimentItem item,
-        ClipsExperimentPrompt prompt, IReadOnlyList<string> steps, Func<Task> refreshSection)
+    private void AddCompactPromptRow(VerticalStackLayout parent, ClipsExperimentPrompt prompt,
+        IReadOnlyList<string> steps, Func<Task> refreshGroups)
     {
-        var body = new VerticalStackLayout { Spacing = 4, Padding = new Thickness(10, 4) };
-        body.Children.Add((new Label { Text = prompt.Title, FontAttributes = FontAttributes.Bold,
+        var row = new Grid { ColumnSpacing = 4,
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Auto) } };
+        row.Add((new Label { Text = prompt.Title, FontAttributes = FontAttributes.Bold,
+            VerticalTextAlignment = TextAlignment.Center,
             LineBreakMode = LineBreakMode.WordWrap })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
-        body.Children.Add((new Label { Text = prompt.PromptText, FontSize = 12,
-            LineBreakMode = LineBreakMode.WordWrap })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
         var copy = MakeButton("Copy", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        copy.Padding = new Thickness(5, 0);
         copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this,
             prompt.PromptText, "Prompt copied.");
-        actions.Children.Add(copy);
+        row.Add(copy, 1, 0);
         if (!_service.IsReadOnly)
         {
-            var edit = MakeButton("Edit", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-            edit.Clicked += async (_, _) => await EditStepPromptAsync(prompt, refreshSection);
-            actions.Children.Add(edit);
-            if (string.IsNullOrWhiteSpace(prompt.StepText) ||
-                !steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase))
-            {
-                var move = MakeButton("Move to step…", ThemeKey.SecondaryButtonBackground,
-                    ThemeKey.ButtonPrimaryText);
-                move.Clicked += async (_, _) => await MoveStepPromptAsync(prompt, steps, refreshSection);
-                actions.Children.Add(move);
-            }
-            var remove = MakeButton("Remove", ThemeKey.ErrorButtonBackground,
+            var edit = MakeButton("Edit", ThemeKey.NeutralButtonBackground,
+                ThemeKey.CardText1);
+            edit.Padding = new Thickness(5, 0);
+            edit.Clicked += async (_, _) => await EditStepPromptAsync(prompt, refreshGroups);
+            row.Add(edit, 2, 0);
+            var remove = MakeButton("\u2715", ThemeKey.ErrorButtonBackground,
                 ThemeKey.ButtonPrimaryText);
+            remove.WidthRequest = 38;
+            remove.Padding = new Thickness(0);
             remove.Clicked += async (_, _) =>
             {
                 if (!await MediaDialogs.ConfirmAsync(this, "Remove prompt",
                     $"Remove {prompt.Title}?", "Remove")) return;
                 await _service.DeletePromptAsync(prompt);
-                await refreshSection();
+                await refreshGroups();
             };
-            actions.Children.Add(remove);
+            row.Add(remove, 3, 0);
         }
-        body.Children.Add(actions);
-        stack.Children.Add(body);
+        parent.Children.Add(row);
+        if (_service.IsReadOnly || !string.IsNullOrWhiteSpace(prompt.StepText) &&
+            steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase)) return;
+        var move = MakeButton("Move to step…", ThemeKey.SecondaryButtonBackground,
+            ThemeKey.ButtonPrimaryText);
+        move.HorizontalOptions = LayoutOptions.Start;
+        move.Clicked += async (_, _) => await MoveStepPromptAsync(prompt, steps, refreshGroups);
+        parent.Children.Add(move);
+    }
+
+    private async Task<(string Title, string Content)?> EditPromptFieldsAsync(
+        string initialTitle, string initialContent)
+    {
+        var title = MediaDialogs.StyleEntry(new Entry { Text = initialTitle,
+            Placeholder = "Short title" });
+        var content = MediaDialogs.StyleEditor(new Editor { Text = initialContent,
+            Placeholder = "Prompt content", MinimumHeightRequest = 210,
+            AutoSize = EditorAutoSizeOption.TextChanges });
+        var body = new VerticalStackLayout { Spacing = 7,
+            Children = { MediaDialogs.Label("Title"), title,
+                MediaDialogs.Label("Content"), content } };
+        var footer = new HorizontalStackLayout { Spacing = 8,
+            HorizontalOptions = LayoutOptions.End };
+        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var save = MediaDialogs.Button("Save", ThemeKey.SuccessButtonBackground);
+        footer.Children.Add(cancel);
+        footer.Children.Add(save);
+        void UpdateSave() => save.IsEnabled = !string.IsNullOrWhiteSpace(
+            (title.Text ?? "").ReplaceLineEndings(" ")) && !string.IsNullOrWhiteSpace(
+            (content.Text ?? "").ReplaceLineEndings("\n"));
+        title.TextChanged += (_, _) => UpdateSave();
+        content.TextChanged += (_, _) => UpdateSave();
+        UpdateSave();
+        var done = new TaskCompletionSource<(string Title, string Content)?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult(null);
+        };
+        save.Clicked += async (_, _) =>
+        {
+            content.Unfocus();
+            string name = (title.Text ?? "").ReplaceLineEndings(" ").Trim();
+            string text = (content.Text ?? "").ReplaceLineEndings("\n").Trim();
+            if (name.Length == 0 || text.Length == 0) return;
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult((name, text));
+        };
+        popup = ViewportPopup.Show(this, body, footer,
+            MediaDialogs.Label("Prompt", ThemeKey.CardText1, 18), 700, 650);
+        return await done.Task;
     }
 
     private async Task AddStepPromptAsync(ClipsExperimentItem item, string step,
-        Func<Task> refreshSection)
+        Func<Task> refreshSection, IReadOnlyList<string> steps)
     {
         var existingUnassigned = (_promptEntriesByItem.GetValueOrDefault(item.Id) ?? [])
-            .Where(prompt => string.IsNullOrWhiteSpace(prompt.StepText)).ToList();
+            .Where(prompt => string.IsNullOrWhiteSpace(prompt.StepText) ||
+                !steps.Contains(prompt.StepText, StringComparer.OrdinalIgnoreCase)).ToList();
         string? source = await MediaDialogs.ChooseAsync(this, "Add prompt",
             "Create a prompt or copy an existing prompt.",
             existingUnassigned.Count > 0 && step.Length > 0
@@ -2704,10 +2730,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
         else
         {
-            title = await MediaDialogs.TextAsync(this, "Prompt title", "") ?? "";
-            if (title.Length == 0) return;
-            text = await MediaDialogs.TextAsync(this, "Prompt text", "", multiline: true) ?? "";
-            if (text.Length == 0) return;
+            var fields = await EditPromptFieldsAsync("", "");
+            if (fields == null) return;
+            title = fields.Value.Title;
+            text = fields.Value.Content;
         }
         await _service.SavePromptAsync(new ClipsExperimentPrompt
         {
@@ -2721,12 +2747,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task EditStepPromptAsync(ClipsExperimentPrompt prompt, Func<Task> refreshSection)
     {
-        string? title = await MediaDialogs.TextAsync(this, "Prompt title", prompt.Title);
-        if (title == null) return;
-        string? text = await MediaDialogs.TextAsync(this, "Prompt text", prompt.PromptText, multiline: true);
-        if (text == null) return;
-        prompt.Title = title;
-        prompt.PromptText = text;
+        var fields = await EditPromptFieldsAsync(prompt.Title, prompt.PromptText);
+        if (fields == null) return;
+        prompt.Title = fields.Value.Title;
+        prompt.PromptText = fields.Value.Content;
         await _service.SavePromptAsync(prompt);
         await refreshSection();
     }
@@ -2934,10 +2958,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             _promptEntriesByItem[item.Id] = await _service.GetPromptsAsync(item);
             promptSection.Children.Clear();
-            AddEditableExperimentStepsAndPrompts(promptSection, item, steps,
+            AddExperimentPromptCards(promptSection, item, steps,
                 stepsLlmButtons, RefreshPromptSectionAsync);
         }
-        AddEditableExperimentStepsAndPrompts(promptSection, item, steps,
+        AddExperimentPromptCards(promptSection, item, steps,
             stepsLlmButtons, RefreshPromptSectionAsync);
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
