@@ -58,13 +58,13 @@ internal static class MediaDialogs
     }
 
     public static async Task<string?> TextAsync(ModeThemedPage page, string title, string value,
-        bool multiline = false)
+        bool multiline = false, string cancelText = "Cancel")
     {
         var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var editor = StyleEditor(new Editor { Text = value, AutoSize = EditorAutoSizeOption.TextChanges,
             MinimumHeightRequest = multiline ? 120 : 46 });
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
-        var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = Button(cancelText, ThemeKey.NeutralButtonBackground);
         var save = Button("Save", ThemeKey.SuccessButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(save);
         ViewportPopupHandle? popup = null;
@@ -84,11 +84,11 @@ internal static class MediaDialogs
     }
 
     public static async Task<bool> ConfirmAsync(ModeThemedPage page, string title, string message,
-        string action = "Continue")
+        string action = "Continue", string cancelText = "Cancel")
     {
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
-        var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = Button(cancelText, ThemeKey.NeutralButtonBackground);
         var proceed = Button(action, ThemeKey.WarningButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(proceed);
         ViewportPopupHandle? popup = null;

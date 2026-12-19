@@ -53,7 +53,7 @@ internal static class QuickAccessActionManager
             TextLabel("View only on this device. Copy actions from the Quick Access menu."));
         var done = new TaskCompletionSource();
         ViewportPopupHandle? popup = null;
-        var close = ActionButton("Close", ThemeKey.NeutralButtonBackground);
+        var close = ActionButton("← Back", ThemeKey.NeutralButtonBackground);
         close.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
 
         async Task RefreshAsync()
@@ -92,7 +92,8 @@ internal static class QuickAccessActionManager
                     rename.Margin = new Thickness(0, 0, 4, 4);
                     rename.Clicked += async (_, _) =>
                     {
-                        string? name = await MediaDialogs.TextAsync(page, "Rename category", category.Name);
+                        string? name = await MediaDialogs.TextAsync(page, "Rename category", category.Name,
+                            cancelText: "← Back");
                         if (name != null) { await service.RenameCategoryAsync(username, category.Id, name); await RefreshAsync(); }
                     };
                     buttons.Children.Add(rename);
@@ -114,7 +115,8 @@ internal static class QuickAccessActionManager
                     deleteCategory.Clicked += async (_, _) =>
                     {
                         if (!await MediaDialogs.ConfirmAsync(page, "Delete category",
-                            $"Delete '{category.Name}'? Its actions will stay in Quick Access.", "Delete")) return;
+                            $"Delete '{category.Name}'? Its actions will stay in Quick Access.", "Delete",
+                            "← Back")) return;
                         await service.DeleteCategoryAsync(username, category.Id);
                         await RefreshAsync();
                     };
@@ -246,7 +248,8 @@ internal static class QuickAccessActionManager
         addCategory.IsVisible = !service.IsReadOnly;
         addCategory.Clicked += async (_, _) =>
         {
-            string? name = await MediaDialogs.TextAsync(page, "Add category", "");
+            string? name = await MediaDialogs.TextAsync(page, "Add category", "",
+                cancelText: "← Back");
             if (name != null) { await service.CreateCategoryAsync(username, name); await RefreshAsync(); }
         };
 
@@ -278,7 +281,7 @@ internal static class QuickAccessActionManager
         body.Children.Add(new HorizontalStackLayout { Spacing = 4,
             Children = { favorite, TextLabel("Favorite") } });
         var footer = new HorizontalStackLayout { Spacing = 8 };
-        var cancel = ActionButton("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = ActionButton("← Back", ThemeKey.NeutralButtonBackground);
         var save = ActionButton("Save", ThemeKey.SuccessButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(save);
         var done = new TaskCompletionSource();
@@ -324,7 +327,7 @@ internal static class QuickAccessActionManager
     {
         var (body, checks) = await CreateCategorySelectorAsync(service, username, action.Id);
         var footer = new HorizontalStackLayout { Spacing = 8 };
-        var cancel = ActionButton("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = ActionButton("← Back", ThemeKey.NeutralButtonBackground);
         var save = ActionButton("Save", ThemeKey.SuccessButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(save);
         var done = new TaskCompletionSource();
@@ -345,7 +348,7 @@ internal static class QuickAccessActionManager
     {
         var done = new TaskCompletionSource<bool>();
         var footer = new HorizontalStackLayout { Spacing = 8 };
-        var cancel = ActionButton("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = ActionButton("← Back", ThemeKey.NeutralButtonBackground);
         var delete = ActionButton("Delete", ThemeKey.ErrorButtonBackground);
         footer.Children.Add(cancel); footer.Children.Add(delete);
         ViewportPopupHandle? popup = null;

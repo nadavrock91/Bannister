@@ -74,10 +74,18 @@ internal static class QuickAccessMenuButton
             var button = Button(name);
             button.Clicked += async (_, _) =>
             {
-                if (popup != null) await popup.CloseAsync();
-                done.TrySetResult(run);
+                await run();
+                await ReloadAsync();
+                ShowTopLevel();
             };
             target.Children.Add(button);
+        }
+        async Task ReloadAsync()
+        {
+            actions = await service.GetAllAsync(username);
+            categories = await service.GetCategoriesAsync(username);
+            links = await service.GetCategoryLinksAsync(username);
+            validRecentIds = RecentIds(username).Where(id => actions.Any(action => action.Id == id)).ToList();
         }
         async Task EditCategoriesAsync(QuickAccessAction action)
         {
@@ -186,7 +194,7 @@ internal static class QuickAccessMenuButton
             }
             var doneEditing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             ViewportPopupHandle? editor = null;
-            var closeEditor = Button("Done", ThemeKey.NeutralButtonBackground);
+            var closeEditor = Button("← Back", ThemeKey.NeutralButtonBackground);
             doneButton = closeEditor;
             closeEditor.Clicked += async (_, _) =>
             {
@@ -224,6 +232,14 @@ internal static class QuickAccessMenuButton
             var runTap = new TapGestureRecognizer();
             runTap.Tapped += async (_, _) =>
             {
+                if (action.ActionType == "prompt_wrap" ||
+                    action.ActionType == "open_video" && !File.Exists(action.FilePath))
+                {
+                    try { RecordUsage(action); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Quick Access recent history: {ex}"); }
+                    await ExecuteAsync(page, service, action);
+                    return;
+                }
                 if (popup != null) await popup.CloseAsync();
                 done.TrySetResult(async () =>
                 {
@@ -267,17 +283,27 @@ internal static class QuickAccessMenuButton
             row.Children.Add(tag);
             return row;
         }
-        void ShowActions(int? categoryId, string title)
+        void ShowActions(int? categoryId, string title, string initialSearch = "")
         {
             list.Children.Clear();
-            var back = Button("← Categories", ThemeKey.NeutralButtonBackground);
+            var back = Button("← Back", ThemeKey.NeutralButtonBackground);
             back.Clicked += (_, _) => ShowCategories();
             list.Children.Add(back);
-            list.Children.Add(Label(title));
-            var search = (new Entry { Placeholder = "Search prompts by name" })
+            var search = (new Entry { Placeholder = "Search prompts by name", Text = initialSearch })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
                 .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
                 .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
+            var add = Button("+ Add action here", ThemeKey.SuccessButtonBackground);
+            add.Clicked += async (_, _) =>
+            {
+                string query = (search.Text ?? "").ReplaceLineEndings("\n");
+                await AddAsync(page, service, username, categoryId is > 0 ? categoryId : null);
+                await ReloadAsync();
+                ShowActions(categoryId, title, query);
+            };
+            add.IsVisible = !service.IsReadOnly;
+            list.Children.Add(add);
+            list.Children.Add(Label(title));
             list.Children.Add(search);
             var matches = new VerticalStackLayout { Spacing = 6 };
             list.Children.Add(matches);
@@ -366,7 +392,7 @@ internal static class QuickAccessMenuButton
             list.Children.Add(categoriesButton);
         }
         ShowTopLevel();
-        var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = Button("← Back", ThemeKey.NeutralButtonBackground);
         cancel.Clicked += async (_, _) =>
         {
             if (popup != null) await popup.CloseAsync();
@@ -392,7 +418,7 @@ internal static class QuickAccessMenuButton
             };
             body.Children.Add(button);
         }
-        var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
+        var cancel = Button("← Back", ThemeKey.NeutralButtonBackground);
         cancel.Clicked += async (_, _) =>
         {
             if (popup != null) await popup.CloseAsync();
@@ -402,71 +428,201 @@ internal static class QuickAccessMenuButton
         return await done.Task;
     }
 
-    private static async Task<string?> InputAsync(ModeThemedPage page, string title, string hint, bool multiline)
+    private static async Task<QuickAccessAction?> PickExistingAsync(ModeThemedPage page,
+        QuickAccessActionService service, string username)
     {
-        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var body = new VerticalStackLayout { Spacing = 8 };
-        body.Children.Add(Label(hint));
-        InputView input;
-        if (multiline)
-            input = new Editor { AutoSize = EditorAutoSizeOption.Disabled, HeightRequest = 260,
-                Placeholder = "Paste or type text here" };
-        else
-            input = new Entry { Placeholder = "Name" };
-        input.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
-        body.Children.Add(input);
-        var footer = new HorizontalStackLayout { Spacing = 8 };
-        var cancel = Button("Cancel", ThemeKey.NeutralButtonBackground);
-        var save = Button("Save", ThemeKey.SuccessButtonBackground);
+        var choices = await service.GetAllAsync(username);
+        var done = new TaskCompletionSource<QuickAccessAction?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var body = new VerticalStackLayout { Spacing = 6 };
+        var search = (new Entry { Placeholder = "Search existing actions" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.InputText);
+        var results = new VerticalStackLayout { Spacing = 5 };
+        body.Children.Add(search);
+        body.Children.Add(results);
         ViewportPopupHandle? popup = null;
-        cancel.Clicked += async (_, _) =>
+        void Refresh()
+        {
+            results.Children.Clear();
+            string query = (search.Text ?? "").ReplaceLineEndings(" ").Trim();
+            foreach (var action in choices.Where(item =>
+                item.Title.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            {
+                var selected = action;
+                var button = Button($"{action.Title} ({action.ActionType})");
+                button.Clicked += async (_, _) =>
+                {
+                    if (popup != null) await popup.CloseAsync();
+                    done.TrySetResult(selected);
+                };
+                results.Children.Add(button);
+            }
+            if (results.Children.Count == 0) results.Children.Add(Label("No matching actions."));
+        }
+        search.TextChanged += (_, _) => Refresh();
+        Refresh();
+        var back = Button("← Back", ThemeKey.NeutralButtonBackground);
+        back.Clicked += async (_, _) =>
         {
             if (popup != null) await popup.CloseAsync();
             done.TrySetResult(null);
         };
-        save.Clicked += async (_, _) =>
-        {
-            string value = (input.Text ?? "").ReplaceLineEndings("\n").Trim();
-            if (popup != null) await popup.CloseAsync();
-            done.TrySetResult(value);
-        };
-        footer.Children.Add(cancel); footer.Children.Add(save);
-        popup = ViewportPopup.Show(page, body, footer, Label(title), 600, multiline ? 580 : 300);
+        popup = ViewportPopup.Show(page, body, back, Label("Copy from existing"), 600, 650);
         return await done.Task;
     }
 
-    private static async Task AddAsync(ModeThemedPage page, QuickAccessActionService service, string username)
+    private static async Task AddAsync(ModeThemedPage page, QuickAccessActionService service,
+        string username, int? initialCategoryId = null)
     {
         if (service.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
-        string? kind = await ChooseAsync(page, "Action type", "Open video", "Prompt wrap (prefix)",
-            "Prompt wrap (suffix)", "Copy to clipboard");
-        if (kind == null) return;
-        string? title = await InputAsync(page, "Action title", "Give this action a display name:", false);
-        if (string.IsNullOrWhiteSpace(title)) return;
-        if (kind == "Open video")
+        string[] types = ["Open video", "Prompt wrap (prefix)", "Prompt wrap (suffix)", "Copy to clipboard"];
+        var body = new VerticalStackLayout { Spacing = 7 };
+        var title = (new Entry { Placeholder = "Action name" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText);
+        var kind = (new Picker { Title = "Action type", ItemsSource = types, SelectedIndex = 3 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
+        var prompt = (new Editor { Placeholder = "Prompt or clipboard text", AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 160 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+        var videoPath = (new Entry { Placeholder = "Video file path" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText);
+        var pickVideo = Button("Pick video…");
+        pickVideo.Clicked += async (_, _) =>
         {
-            var types = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
+            var fileTypes = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
             {
                 [DevicePlatform.WinUI] = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".m4v"],
                 [DevicePlatform.Android] = ["video/*"],
                 [DevicePlatform.iOS] = ["public.movie"]
             });
-            var file = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "Pick video file", FileTypes = types });
-            if (file == null) return;
-            if (!File.Exists(file.FullPath)) { await NoticeAsync(page, "File not found", "That file does not exist."); return; }
-            await service.CreateAsync(username, title, "open_video", file.FullPath);
-        }
-        else
+            var file = await FilePicker.Default.PickAsync(new PickOptions
+                { PickerTitle = "Pick video file", FileTypes = fileTypes });
+            if (file != null) videoPath.Text = file.FullPath;
+        };
+        void UpdateType()
         {
-            bool wrap = kind.StartsWith("Prompt wrap", StringComparison.Ordinal);
-            string? prompt = await InputAsync(page, wrap ? "Fixed prompt text" : "Clipboard text",
-                wrap ? "Enter the text to add before or after pasted content:" : "Enter the text to copy when tapped:", true);
-            if (string.IsNullOrWhiteSpace(prompt)) return;
-            await service.CreateAsync(username, title, wrap ? "prompt_wrap" : "copy_to_clipboard", "",
-                kind == "Prompt wrap (prefix)" ? "prefix" : kind == "Prompt wrap (suffix)" ? "suffix" : null, prompt);
+            bool video = kind.SelectedIndex == 0;
+            prompt.IsVisible = !video;
+            videoPath.IsVisible = video;
+            pickVideo.IsVisible = video;
         }
-        await NoticeAsync(page, "Added", $"Quick access action '{title}' saved.");
+        kind.SelectedIndexChanged += (_, _) => UpdateType();
+        body.Children.Add(Label("Name"));
+        body.Children.Add(title);
+        var categoryChecks = new List<(int Id, CheckBox Box)>();
+        var copy = Button("Copy from existing…");
+        copy.Clicked += async (_, _) =>
+        {
+            var source = await PickExistingAsync(page, service, username);
+            if (source == null) return;
+            title.Text = source.Title + " copy";
+            kind.SelectedIndex = source.ActionType switch
+            {
+                "open_video" => 0,
+                "prompt_wrap" when source.PromptType == "suffix" => 2,
+                "prompt_wrap" => 1,
+                _ => 3
+            };
+            prompt.Text = source.PromptText;
+            videoPath.Text = source.FilePath;
+            var sourceLinks = await service.GetCategoryLinksAsync(username);
+            foreach (var check in categoryChecks)
+                check.Box.IsChecked = check.Id == initialCategoryId ||
+                    sourceLinks.GetValueOrDefault(source.Id)?.Contains(check.Id) == true;
+        };
+        body.Children.Add(copy);
+        body.Children.Add(Label("Type"));
+        body.Children.Add(kind);
+        body.Children.Add(prompt);
+        body.Children.Add(videoPath);
+        body.Children.Add(pickVideo);
+        UpdateType();
+        body.Children.Add(Label("Categories"));
+        var checklist = new VerticalStackLayout { Spacing = 3 };
+        void AddCategory(QuickAccessCategory category, bool selected)
+        {
+            var box = (new CheckBox { IsChecked = selected })
+                .ThemeColor(CheckBox.ColorProperty, ThemeKey.ButtonPrimaryBackground);
+            checklist.Children.Add(new HorizontalStackLayout { Spacing = 4,
+                Children = { box, Label(category.Name) } });
+            categoryChecks.Add((category.Id, box));
+        }
+        foreach (var category in await service.GetCategoriesAsync(username))
+            AddCategory(category, category.Id == initialCategoryId);
+        body.Children.Add(checklist);
+        var newName = (new Entry { Placeholder = "New category name" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText);
+        var newCategory = Button("+ New category");
+        newCategory.Clicked += async (_, _) =>
+        {
+            string name = (newName.Text ?? "").ReplaceLineEndings(" ").Trim();
+            if (name.Length == 0) return;
+            var categories = await service.GetCategoriesAsync(username);
+            int id = categories.FirstOrDefault(item =>
+                string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))?.Id
+                ?? await service.CreateCategoryAsync(username, name);
+            if (id > 0)
+            {
+                var existing = categoryChecks.FirstOrDefault(item => item.Id == id);
+                if (existing.Box != null) existing.Box.IsChecked = true;
+                else
+                {
+                    var category = (await service.GetCategoriesAsync(username)).First(item => item.Id == id);
+                    AddCategory(category, true);
+                }
+                newName.Text = "";
+            }
+        };
+        body.Children.Add(newName);
+        body.Children.Add(newCategory);
+        var footer = new HorizontalStackLayout { Spacing = 8 };
+        var back = Button("← Back", ThemeKey.NeutralButtonBackground);
+        var save = Button("Save", ThemeKey.SuccessButtonBackground);
+        footer.Children.Add(back);
+        footer.Children.Add(save);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        back.Clicked += async (_, _) =>
+        {
+            if (popup != null) await popup.CloseAsync();
+            done.TrySetResult();
+        };
+        save.Clicked += async (_, _) =>
+        {
+            string name = (title.Text ?? "").ReplaceLineEndings(" ").Trim();
+            string content = (prompt.Text ?? "").ReplaceLineEndings("\n").Trim();
+            string path = (videoPath.Text ?? "").ReplaceLineEndings(" ").Trim();
+            if (name.Length == 0) { await NoticeAsync(page, "Name required", "Enter an action name."); return; }
+            bool video = kind.SelectedIndex == 0;
+            if (video && !File.Exists(path))
+            { await NoticeAsync(page, "File not found", "Pick an existing video file."); return; }
+            if (!video && content.Length == 0)
+            { await NoticeAsync(page, "Text required", "Enter the action text."); return; }
+            save.IsEnabled = false;
+            try
+            {
+                string actionType = video ? "open_video" : kind.SelectedIndex is 1 or 2
+                    ? "prompt_wrap" : "copy_to_clipboard";
+                string? promptType = kind.SelectedIndex == 1 ? "prefix" : kind.SelectedIndex == 2 ? "suffix" : null;
+                int created = await service.CreateAsync(username, name, actionType, video ? path : "",
+                    promptType, video ? "" : content);
+                if (created > 0)
+                    await service.SetActionCategoriesAsync(username, created,
+                        categoryChecks.Where(item => item.Box.IsChecked).Select(item => item.Id));
+                if (popup != null) await popup.CloseAsync();
+                done.TrySetResult();
+            }
+            finally { save.IsEnabled = true; }
+        };
+        popup = ViewportPopup.Show(page, body, footer, Label("Add quick access action"), 650, 740);
+        await done.Task;
     }
 
     private static async Task ExecuteAsync(ModeThemedPage page, QuickAccessActionService service, QuickAccessAction action)
@@ -521,7 +677,7 @@ internal static class QuickAccessMenuButton
         tools.Children.Add(paste); tools.Children.Add(clear); tools.Children.Add(restore);
         body.Children.Add(tools);
         var footer = new HorizontalStackLayout { Spacing = 8 };
-        var close = Button("Close", ThemeKey.NeutralButtonBackground);
+        var close = Button("← Back", ThemeKey.NeutralButtonBackground);
         var copy = Button("Wrap and Copy", ThemeKey.SuccessButtonBackground);
         var done = new TaskCompletionSource();
         ViewportPopupHandle? popup = null;
