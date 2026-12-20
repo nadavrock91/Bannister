@@ -99,6 +99,7 @@ public partial class ActivityGamePage
         var capReasons = new HashSet<string>(StringComparer.Ordinal);
         var blockedAwards = new List<(Models.Activity Activity, ExpCapBlock Block)>();
         var awardedActivityIds = new HashSet<int>();
+        var setupBefore = await CaptureEscalationSetupStateAsync();
 
         await using (ExpAwarder.Current.BeginBatch())
         {
@@ -166,6 +167,7 @@ public partial class ActivityGamePage
             await RefreshExpAsync();
             await RefreshActivitiesAsync();
             await CheckTierCrossingAsync();
+            await CheckEscalationSetupAfterAwardAsync(setupBefore);
         }
     }
 

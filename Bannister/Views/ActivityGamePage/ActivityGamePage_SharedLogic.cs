@@ -458,6 +458,7 @@ public partial class ActivityGamePage
                     int totalExp = 0;
                     var capReasons = new HashSet<string>(StringComparer.Ordinal);
                     var blockedAwards = new List<(Activity Activity, ExpCapBlock Block)>();
+                    var setupBefore = await CaptureEscalationSetupStateAsync();
                     await using (times > 1 ? ExpAwarder.Current.BeginBatch() : null)
                     {
                         for (int i = 0; i < times; i++)
@@ -485,6 +486,7 @@ public partial class ActivityGamePage
                             (capReasons.Count > 0 ? $"\n\n{string.Join("\n", capReasons)}" : ""),
                             "OK");
                     await CheckTierCrossingAsync();
+                    await CheckEscalationSetupAfterAwardAsync(setupBefore);
                 }
                 else if (activityVM != null)
                 {

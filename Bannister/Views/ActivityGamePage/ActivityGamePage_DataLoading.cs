@@ -126,7 +126,6 @@ public partial class ActivityGamePage
             await RefreshActivitiesAsync();
             await CheckAndShowMissingImagesPopup();
             await LoadChartDataAsync();
-            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
             
             System.Diagnostics.Debug.WriteLine($"[LOAD GAME] LoadGameAsync complete");
         }

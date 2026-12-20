@@ -20,6 +20,42 @@ public partial class ActivityGamePage
     private VerticalStackLayout? _levelCapsStack;
     private Button? _setupEscalationButton;
     private bool _showingEscalationSetup;
+    private sealed record EscalationSetupState(int EffectiveLevel, string CapStates);
+    private EscalationSetupState? _lastCheckedEscalationState;
+
+    private async Task<EscalationSetupState?> CaptureEscalationSetupStateAsync()
+    {
+        if (_game == null || _isGroupingMode || _db.IsReadOnly) return null;
+        string username = _auth.CurrentUsername;
+        int totalExp = await _exp.GetTotalExpAsync(username, _game.GameId);
+        int level = ExpEngine.GetLevelFromTotalExp(totalExp);
+        var escalation = await _escalationCaps.GetProgressAsync(
+            username, _game.GameId, level, _game.UseEscalationCaps);
+        var legacy = await _exp.GetAllLevelCapsAsync(username, _game.GameId, level);
+        string states = string.Join(";", escalation.OrderBy(cap => cap.Cap.Id)
+            .Select(cap => $"E{cap.Cap.Id}:{cap.Evaluation.State}:{cap.IsStale}")) + "|" +
+            string.Join(";", legacy.OrderBy(cap => cap.activity.Id)
+                .Select(cap => $"L{cap.activity.Id}:" +
+                    ExpService.EvaluateLevelCap(cap.activity, level, totalExp).State));
+        return new(level, states);
+    }
+
+    private async Task CheckEscalationSetupAfterAwardAsync(EscalationSetupState? before)
+    {
+        var after = await CaptureEscalationSetupStateAsync();
+        if (before != null && after != null && before != after)
+            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
+        _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
+    }
+
+    private async Task CheckEscalationSetupOnReturnAsync()
+    {
+        var current = await CaptureEscalationSetupStateAsync();
+        if (_lastCheckedEscalationState != null && current != null &&
+            _lastCheckedEscalationState != current)
+            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
+        _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
+    }
 
     private void AddLevelCapsButton(VerticalStackLayout stack)
     {
@@ -407,7 +443,11 @@ public partial class ActivityGamePage
             if (automaticPrompt && EscalationCapSetupPopup.SuppressedToday(_auth.CurrentUsername, _game.GameId))
                 return;
             if (cap.RequirementType == LevelCapRequirementType.NotSetUp)
+            {
+                if (automaticPrompt && EscalationCapSetupPopup.DeferredThisSession(
+                    _auth.CurrentUsername, _game.GameId, cap.Level)) return;
                 await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activities, cap);
+            }
             await RefreshLevelCapsPanelAsync();
             await RefreshActivitiesAsync();
         }

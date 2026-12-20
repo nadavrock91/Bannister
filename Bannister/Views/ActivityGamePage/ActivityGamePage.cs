@@ -207,6 +207,8 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                     InjectConversationButtonIfNeeded();
                     _isInitialLoad = false; // Mark as loaded
                     await CheckTierCrossingAsync();
+                    await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
+                    _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
                 }
                 finally
                 {
@@ -224,6 +226,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                 await RefreshActivitiesAsync();
                 await RefreshLevelCapsPanelAsync();
                 await CheckTierCrossingAsync();
+                await CheckEscalationSetupOnReturnAsync();
             }
         }
         catch (Exception ex)

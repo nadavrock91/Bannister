@@ -41,10 +41,10 @@ public partial class ActivityGamePage
 
         // Get current state BEFORE applying EXP
         var (levelBefore, _, _) = await _exp.GetProgressAsync(_auth.CurrentUsername, _game!.GameId);
+        var setupBefore = await CaptureEscalationSetupStateAsync();
 
         // Calculate totals and process each activity
         int totalExp = 0;
-        bool escalationCapLifted = false;
         var details = new List<string>();
         var blockedAwards = new List<(Activity Activity, ExpCapBlock Block)>();
 
@@ -66,7 +66,6 @@ public partial class ActivityGamePage
                 var displayName = activityVM.Activity.IsImageOnly ? "" : activityVM.Name;
                 string bonusDetails = award.BonusDetails;
                 totalExp += award.ExpAwarded;
-                escalationCapLifted |= award.EscalationCapLifted;
 
                 // Update ViewModel with new values from activity
                 activityVM.DisplayDayStreak = activityVM.Activity.DisplayDayStreak;
@@ -113,6 +112,7 @@ public partial class ActivityGamePage
 
             string signPrefix = totalExp >= 0 ? "+" : "";
             await DisplayAlert("EXP Applied", $"Total: {signPrefix}{totalExp} EXP\n\n⚠️ You're in negative EXP territory!\nCurrent Total: {totalExpValue:N0}\n\n{string.Join("\n", details)}", "OK");
+            await CheckEscalationSetupAfterAwardAsync(setupBefore);
             await PromptForAutoAwardSuggestionsAsync();
             return;
         }
@@ -136,8 +136,7 @@ public partial class ActivityGamePage
         else
             await DisplayAlert("EXP Applied", $"Total: {sign2}{totalExp} EXP{levelUpMsg}\n\n{string.Join("\n", details)}", "OK");
         if (leveledUp) await CheckTierCrossingAsync();
-        if (escalationCapLifted)
-            await ShowNextEscalationSetupAsync(automaticPrompt: true);
+        await CheckEscalationSetupAfterAwardAsync(setupBefore);
         await PromptForAutoAwardSuggestionsAsync();
     }
 

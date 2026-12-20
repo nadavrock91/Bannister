@@ -6,6 +6,15 @@ namespace Bannister.Views;
 
 public static class EscalationCapSetupPopup
 {
+    private static readonly HashSet<string> DeferredMilestones = new(StringComparer.Ordinal);
+    private static readonly object DeferredMilestonesLock = new();
+
+    public static bool DeferredThisSession(string username, string gameId, int level)
+    {
+        lock (DeferredMilestonesLock)
+            return DeferredMilestones.Contains($"{username}:{gameId}:{level}");
+    }
+
     private static readonly LevelCapRequirementType[] Types =
     [
         LevelCapRequirementType.UnlockOnce,
@@ -183,7 +192,13 @@ public static class EscalationCapSetupPopup
         condition.TextChanged += (_, _) => Refresh();
         amount.TextChanged += (_, _) => Refresh();
         activityPicker.SelectedIndexChanged += (_, _) => Refresh();
-        later.Clicked += (_, _) => { popup?.Close(); completion.TrySetResult(false); };
+        later.Clicked += (_, _) =>
+        {
+            lock (DeferredMilestonesLock)
+                DeferredMilestones.Add($"{cap.Username}:{cap.GameId}:{cap.Level}");
+            popup?.Close();
+            completion.TrySetResult(false);
+        };
         today.Clicked += (_, _) =>
         {
             SuppressToday(cap.Username, cap.GameId);
@@ -211,6 +226,8 @@ public static class EscalationCapSetupPopup
             try
             {
                 await service.SaveAsync(cap, normalizedCondition, activityId, type, Math.Max(1, required));
+                lock (DeferredMilestonesLock)
+                    DeferredMilestones.Remove($"{cap.Username}:{cap.GameId}:{cap.Level}");
                 popup?.Close();
                 completion.TrySetResult(true);
             }

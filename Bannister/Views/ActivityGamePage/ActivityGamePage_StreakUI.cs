@@ -584,6 +584,7 @@ public partial class ActivityGamePage
             dayLabel = activity.IsImageOnly ? "" : $"{streakDisplayName} (Day {attempt.DaysAchieved + 1})";
         }
 
+        var setupBefore = await CaptureEscalationSetupStateAsync();
         var (totalExp, bonusDetails, capReason, capBlock) = await ProcessActivityCompletionAsync(
             activity,
             attemptVM.CurrentLevel,
@@ -615,8 +616,14 @@ public partial class ActivityGamePage
                     "Nice!");
 
             await CheckTierCrossingAsync();
+            await CheckEscalationSetupAfterAwardAsync(setupBefore);
 
             await PromptForNextStreakTargetIfNeededAsync(activity, updatedAttempt);
+        }
+        else
+        {
+            await CheckTierCrossingAsync();
+            await CheckEscalationSetupAfterAwardAsync(setupBefore);
         }
     }
 
