@@ -1429,6 +1429,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         ExpGain = pickerRewardType.SelectedIndex == 1 ? 0 :
             switchCustomExp.IsToggled ? (int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp) ? fixedExp : 0) :
             int.TryParse((txtMeaningful.Text ?? "").ReplaceLineEndings("\n"), out int level) && level is >= 1 and <= 100 ? ExpAwarder.FixedExpForMeaningfulLevel(level) : 0,
+        IsCustomExpOverride = pickerRewardType.SelectedIndex != 1 && switchCustomExp.IsToggled,
         PercentOfLevel = double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) ? percent : 0,
         PercentCutoffLevel = int.TryParse((txtPercentCutoff.Text ?? "").ReplaceLineEndings("\n"), out int cutoff) ? cutoff : 100,
         StopsContributingAtLevel = int.TryParse((txtStopContributing.Text ?? "").ReplaceLineEndings("\n"), out int stop) ? stop : null
@@ -1589,6 +1590,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 IsZeroCount = isZeroCount && !isStreakContainer,
                 ExpGain = expGain,
                 MeaningfulUntilLevel = meaningfulLevel,
+                IsCustomExpOverride = !isPercentType && switchCustomExp.IsToggled,
                 StopsContributingAtLevel = stopLevel,
                 RewardType = isPercentType ? "PercentOfLevel" : "Fixed",
                 PercentOfLevel = percentOfLevel,

@@ -547,6 +547,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<User>();
             await _db!.CreateTableAsync<Game>();
             await _db!.CreateTableAsync<Activity>();
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN IsCustomExpOverride INTEGER NOT NULL DEFAULT 0"); } catch { }
+            await _db!.ExecuteAsync("UPDATE game_activities SET IsCustomExpOverride = 0 WHERE IsCustomExpOverride IS NULL");
             await _db!.CreateTableAsync<EscalationLevelCap>();
             await _db!.CreateTableAsync<EscalationCapRetirement>();
             await _db!.ExecuteAsync(

@@ -11,6 +11,18 @@ public sealed class ExpCalibrationService(
     EscalationCapService escalationCaps, LevelMeaningService meanings, ExpAwarder awarder,
     PrivacyModeService privacy)
 {
+    public static string ActivityDisplayName(Activity activity)
+    {
+        string name = (activity.Name ?? "").Trim();
+        if (name.Length == 0) return "";
+        if (name.Contains('_') && !name.Contains(' '))
+        {
+            name = name.Replace('_', ' ');
+            name = char.ToUpperInvariant(name[0]) + name[1..];
+        }
+        return name;
+    }
+
     public async Task<List<ExpCalibrationIteration>> GetHistoryAsync(string username, string gameId)
     {
         try
@@ -67,10 +79,10 @@ public sealed class ExpCalibrationService(
             foreach (var tier in tiers)
                 levelPrompt.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | {tier.InRealLife} | {tier.Example}");
             levelPrompt.AppendLine("Activities (current MeaningfulUntilLevel and context):");
-            foreach (var activity in activityRows)
+            foreach (var activity in activityRows.Where(item => ActivityDisplayName(item).Length > 0))
             {
                 var own = logs.Where(item => item.ActivityId == activity.Id).ToList();
-                levelPrompt.AppendLine($"- ID {activity.Id} | {activity.Name} | current Lv {activity.MeaningfulUntilLevel} | {activity.Category} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded awards | {own.Sum(item => item.DeltaExp)} historical EXP");
+                levelPrompt.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | current Lv {activity.MeaningfulUntilLevel} | {activity.Category} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded awards | {own.Sum(item => item.DeltaExp)} historical EXP");
             }
             levelPrompt.AppendLine("Return only one row per activity, with no Markdown or extra fields:");
             levelPrompt.AppendLine($"GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
@@ -94,7 +106,7 @@ public sealed class ExpCalibrationService(
         sb.AppendLine("Activities and current EXP settings:");
         sb.AppendLine("Award rules: a first zero-count completion expands base EXP tenfold; streak milestone bonuses are +5/+10/+20/+30/+50/+75/+100/+200/+300/+500/+1000 EXP at 3/5/7/10/14/21/30/60/90/180/365 days respectively. Negative and penalty log rows are retained during replay.");
         foreach (var activity in activityRows)
-            sb.AppendLine($"- ID {activity.Id} | {activity.Name} | category {activity.Category} | {(activity.IsActive ? "Active" : "Inactive")} | {activity.RewardType} | meaningful until Lv {activity.MeaningfulUntilLevel} | {(ExpAwarder.UsesMeaningfulLevelFormula(activity) ? "level formula" : "custom/other")} | flat {activity.ExpGain} | percent {activity.PercentOfLevel.ToString(CultureInfo.InvariantCulture)} | cutoff Lv {activity.PercentCutoffLevel} | stops giving EXP at Lv {activity.StopsContributingAtLevel?.ToString() ?? "none"} | multiplier {activity.Multiplier} | zero-count {activity.IsZeroCount} | streak tracked {activity.IsStreakTracked} | current display streak {activity.DisplayDayStreak} | auto-award {activity.AutoAwardFrequency} {activity.AutoAwardDays} | display {activity.DisplayDaysOfWeek} day {activity.DisplayDayOfMonth}");
+            sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | category {activity.Category} | {(activity.IsActive ? "Active" : "Inactive")} | {activity.RewardType} | meaningful until Lv {activity.MeaningfulUntilLevel} | {(activity.RewardType != "Fixed" ? "other" : activity.IsCustomExpOverride ? "explicit custom" : ExpAwarder.UsesMeaningfulLevelFormula(activity) ? "level formula" : "legacy EXP value (unmarked)")} | flat {activity.ExpGain} | percent {activity.PercentOfLevel.ToString(CultureInfo.InvariantCulture)} | cutoff Lv {activity.PercentCutoffLevel} | stops giving EXP at Lv {activity.StopsContributingAtLevel?.ToString() ?? "none"} | multiplier {activity.Multiplier} | zero-count {activity.IsZeroCount} | streak tracked {activity.IsStreakTracked} | current display streak {activity.DisplayDayStreak} | auto-award {activity.AutoAwardFrequency} {activity.AutoAwardDays} | display {activity.DisplayDaysOfWeek} day {activity.DisplayDayOfMonth}");
         sb.AppendLine("EXP history by activity (awards, total, first/last, share of current total, last 30 days):");
         foreach (var activity in activityRows)
         {

@@ -66,7 +66,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         txtActivityName.Text = _activity.Name;
         txtMeaningfulLevel.Text = Math.Clamp(_activity.MeaningfulUntilLevel, 1, 100).ToString();
         txtFixedExp.Text = _activity.RewardType == "Fixed" ? _activity.ExpGain.ToString() : "";
-        switchCustomExp.IsToggled = _activity.RewardType == "Fixed" && !ExpAwarder.UsesMeaningfulLevelFormula(_activity);
+        switchCustomExp.IsToggled = _activity.RewardType == "Fixed" && _activity.IsCustomExpOverride;
         customExpSection.IsVisible = switchCustomExp.IsToggled;
         txtStopContributing.Text = _activity.StopsContributingAtLevel?.ToString() ?? "";
 
@@ -840,6 +840,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             }
 
             _activity.RewardType = "PercentOfLevel";
+            _activity.IsCustomExpOverride = false;
             _activity.PercentOfLevel = percent;
             _activity.PercentCutoffLevel = cutoff;
             _activity.ExpGain = 0; // Dynamic calculation
@@ -854,6 +855,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                 return;
             }
             _activity.MeaningfulUntilLevel = meaningful;
+            _activity.IsCustomExpOverride = switchCustomExp.IsToggled;
             if (switchCustomExp.IsToggled)
             {
                 if (!int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp))

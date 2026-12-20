@@ -15,6 +15,7 @@ public sealed record LlmTableReviewSort<T>(
     Func<T, T, IReadOnlyList<T>, int> Comparison);
 
 public sealed record LlmTableReviewSelection<T>(string Label, Func<T, bool> Matches);
+public sealed record LlmTableReviewBulkAction<T>(string Label, Action<IReadOnlyList<T>, bool[]> Run);
 
 public sealed class LlmTableImportRequest<T>
 {
@@ -35,6 +36,7 @@ public sealed class LlmTableImportRequest<T>
     public bool SingleSelection { get; init; }
     public Func<T, bool>? ReviewInitiallyChecked { get; init; }
     public IReadOnlyList<LlmTableReviewSelection<T>> ReviewQuickSelections { get; init; } = [];
+    public IReadOnlyList<LlmTableReviewBulkAction<T>> ReviewBulkActions { get; init; } = [];
     public string ReviewTitle { get; init; } = "Review estimates";
     public Func<string>? ReviewIntroText { get; init; }
     public required Func<T, string> ReviewPrimaryText { get; init; }
@@ -308,14 +310,16 @@ public static class LlmTableImportFlow
                     Spacing = 2,
                     HorizontalOptions = LayoutOptions.Fill
                 };
-                text.Children.Add((new Label
+                var primaryLabel = (new Label
                 {
                     Text = request.ReviewPrimaryText(row),
                     FontAttributes = FontAttributes.Bold,
                     LineBreakMode = LineBreakMode.WordWrap,
                     HorizontalOptions = LayoutOptions.Fill
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+                text.Children.Add(primaryLabel);
 
+                Label? secondaryLabel = null;
                 var reviewLines = request.ReviewLinesForSelection?.Invoke(row, checkedRows)
                     ?? request.ReviewLines?.Invoke(row);
                 if (reviewLines != null)
@@ -339,13 +343,16 @@ public static class LlmTableImportFlow
                 {
                     string secondary = request.ReviewSecondaryText?.Invoke(row) ?? "";
                     if (!string.IsNullOrWhiteSpace(secondary))
-                        text.Children.Add((new Label
+                    {
+                        secondaryLabel = (new Label
                         {
                             Text = secondary,
                             FontSize = 11,
                             LineBreakMode = LineBreakMode.WordWrap,
                             HorizontalOptions = LayoutOptions.Fill
-                        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+                        text.Children.Add(secondaryLabel);
+                    }
                 }
                 Label? validationLabel = null;
                 if (request.ReviewValidation != null)
@@ -360,6 +367,9 @@ public static class LlmTableImportFlow
                 }
                 void RefreshValidation()
                 {
+                    primaryLabel.Text = request.ReviewPrimaryText(row);
+                    if (secondaryLabel != null)
+                        secondaryLabel.Text = request.ReviewSecondaryText?.Invoke(row) ?? "";
                     string? error = request.ReviewValidation?.Invoke(row);
                     if (validationLabel != null)
                     {
@@ -522,6 +532,19 @@ public static class LlmTableImportFlow
                 for (int index = 0; index < rows.Count; index++)
                     if (option.Matches(rows[index]) && request.ReviewValidation?.Invoke(rows[index]) == null)
                         selected[index] = true;
+                ApplySort(activeSortIndex, resetPage: false);
+            };
+            selectionControls.Children.Add(button);
+        }
+        foreach (var bulkAction in request.ReviewBulkActions)
+        {
+            var option = bulkAction;
+            var button = (new Button { Text = option.Label, CornerRadius = 6, FontSize = 11 })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            button.Clicked += (_, _) =>
+            {
+                option.Run(rows, selected);
                 ApplySort(activeSortIndex, resetPage: false);
             };
             selectionControls.Children.Add(button);

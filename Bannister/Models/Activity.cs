@@ -16,6 +16,9 @@ public class Activity
 
     public int ExpGain { get; set; } = 10;
 
+    /// <summary>Whether the user explicitly selected Custom EXP amount for a Fixed reward.</summary>
+    public bool IsCustomExpOverride { get; set; }
+
     /// <summary>At this game level and above, completion still counts but awards no EXP.</summary>
     public int? StopsContributingAtLevel { get; set; }
 

@@ -23,6 +23,7 @@ public sealed partial class ExpAwarder
         public string Name { get; set; } = "";
         public string RewardType { get; set; } = "Fixed";
         public int ExpGain { get; set; }
+        public bool IsCustomExpOverride { get; set; }
         public int? StopsContributingAtLevel { get; set; }
         public int MeaningfulUntilLevel { get; set; }
         public double PercentOfLevel { get; set; }
@@ -93,12 +94,15 @@ public sealed partial class ExpAwarder
                             throw new InvalidOperationException($"{activity.Name} is not a Fixed reward activity.");
                         activity.MeaningfulUntilLevel = meaningfulLevel;
                         activity.ExpGain = flatExp;
+                        activity.IsCustomExpOverride = false;
                         connection.Update(activity);
                         continue;
                     }
                     activity.RewardType = change.RewardType;
                     activity.MeaningfulUntilLevel = meaningfulLevel;
                     activity.ExpGain = flatExp;
+                    activity.IsCustomExpOverride = change.RewardType == "Fixed" &&
+                        change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase);
                     activity.PercentOfLevel = change.PercentOfLevel;
                     activity.PercentCutoffLevel = change.PercentCutoffLevel;
                     activity.Multiplier = change.Multiplier;
@@ -174,6 +178,7 @@ public sealed partial class ExpAwarder
                         throw new InvalidOperationException($"Activity {setting.Id} no longer exists; this snapshot cannot be restored exactly.");
                     activity.RewardType = setting.RewardType;
                     activity.ExpGain = setting.ExpGain;
+                    activity.IsCustomExpOverride = setting.IsCustomExpOverride;
                     activity.StopsContributingAtLevel = setting.StopsContributingAtLevel;
                     activity.MeaningfulUntilLevel = setting.MeaningfulUntilLevel;
                     activity.PercentOfLevel = setting.PercentOfLevel;
@@ -203,7 +208,8 @@ public sealed partial class ExpAwarder
             Activities = activityRows.Select(item => new ActivityExpSetting
             {
                 Id = item.Id, Name = item.Name, RewardType = item.RewardType,
-                ExpGain = item.ExpGain, PercentOfLevel = item.PercentOfLevel,
+                ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
+                PercentOfLevel = item.PercentOfLevel,
                 StopsContributingAtLevel = item.StopsContributingAtLevel,
                 MeaningfulUntilLevel = item.MeaningfulUntilLevel,
                 PercentCutoffLevel = item.PercentCutoffLevel, Multiplier = item.Multiplier,
