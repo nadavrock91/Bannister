@@ -87,6 +87,15 @@ public sealed partial class ExpAwarder
                     string? rewardError = ResolveFixedCalibrationReward(change,
                         activity.MeaningfulUntilLevel, out int meaningfulLevel, out int flatExp);
                     if (rewardError != null) throw new InvalidOperationException(rewardError);
+                    if (change.MeaningfulLevelOnly)
+                    {
+                        if (activity.RewardType != "Fixed")
+                            throw new InvalidOperationException($"{activity.Name} is not a Fixed reward activity.");
+                        activity.MeaningfulUntilLevel = meaningfulLevel;
+                        activity.ExpGain = flatExp;
+                        connection.Update(activity);
+                        continue;
+                    }
                     activity.RewardType = change.RewardType;
                     activity.MeaningfulUntilLevel = meaningfulLevel;
                     activity.ExpGain = flatExp;

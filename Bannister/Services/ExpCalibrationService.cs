@@ -28,7 +28,7 @@ public sealed class ExpCalibrationService(
         }
     }
 
-    public async Task<string> BuildPromptAsync(Game game)
+    public async Task<string> BuildPromptAsync(Game game, bool meaningfulLevelOnly = false)
     {
         var tiers = await meanings.GetTiersAsync(game.Username, game.GameId);
         if (tiers.Count != 10)
@@ -58,6 +58,25 @@ public sealed class ExpCalibrationService(
         var periods = (await ReadCapPeriodsAsync(conn, game.Username, game.GameId, db.IsReadOnly))
             .Where(period => period.IsEscalation ? !hiddenCapIds.Contains(period.CapId) :
                 !hiddenActivityIds.Contains(period.CapId)).ToList();
+        if (meaningfulLevelOnly)
+        {
+            var levelPrompt = new StringBuilder();
+            levelPrompt.AppendLine("Recommend only a MeaningfulUntilLevel (1-100) for each activity in this game. This is the level-first sizing input in the activity editor; the app derives EXP gain as level × 2. Do not recommend changes to any other activity setting. Do not invent activities.");
+            levelPrompt.AppendLine($"Game: {game.DisplayName} (key {game.GameId}); current Lv {level}; total EXP {total}.");
+            levelPrompt.AppendLine("Level meaning ladder:");
+            foreach (var tier in tiers)
+                levelPrompt.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | {tier.InRealLife} | {tier.Example}");
+            levelPrompt.AppendLine("Activities (current MeaningfulUntilLevel and context):");
+            foreach (var activity in activityRows)
+            {
+                var own = logs.Where(item => item.ActivityId == activity.Id).ToList();
+                levelPrompt.AppendLine($"- ID {activity.Id} | {activity.Name} | current Lv {activity.MeaningfulUntilLevel} | {activity.Category} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded awards | {own.Sum(item => item.DeltaExp)} historical EXP");
+            }
+            levelPrompt.AppendLine("Return only one row per activity, with no Markdown or extra fields:");
+            levelPrompt.AppendLine($"GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
+            levelPrompt.AppendLine("LEVEL|activity ID|activity name|new MeaningfulUntilLevel (integer 1-100)");
+            return levelPrompt.ToString();
+        }
         var sb = new StringBuilder();
         sb.AppendLine("Assess whether my game level matches my real-world behaviour. Be honest, not flattering. Recommend activity EXP settings that make the level meaning ladder reflect what I actually do. Do not invent activities.");
         sb.AppendLine($"Game: {game.DisplayName} (key {game.GameId}); current Lv {level}; total EXP {total}.");

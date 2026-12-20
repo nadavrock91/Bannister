@@ -14,6 +14,8 @@ public sealed class ExpCalibrationChange
     public string StopLevelDirective { get; set; } = "KEEP";
     public int TargetLevel { get; set; }
     public string Reason { get; set; } = "";
+    public bool MeaningfulLevelOnly { get; set; }
+    public bool SwitchCustomToLevelFirst { get; set; }
 
     public string? ResolveStopLevel(int? existing, out int? stop)
     {
