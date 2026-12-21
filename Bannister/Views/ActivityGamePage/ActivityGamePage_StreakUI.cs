@@ -82,34 +82,7 @@ public partial class ActivityGamePage
         if (imageOnly)
         {
             titleLabel.IsVisible = false;
-
-            if (!string.IsNullOrWhiteSpace(imagePath))
-            {
-                string resolvedHeaderPath = Path.IsPathRooted(imagePath)
-                    ? (File.Exists(imagePath)
-                        ? imagePath
-                        : Path.Combine(FileSystem.AppDataDirectory,
-                            "ActivityImages",
-                            Path.GetFileName(imagePath)))
-                    : Path.Combine(FileSystem.AppDataDirectory,
-                        "ActivityImages",
-                        imagePath);
-
-                if (imageFileExists)
-                {
-                    var headerImg = new Image
-                    {
-                        Source = ImageSource.FromFile(resolvedHeaderPath),
-                        HeightRequest = 50,
-                        WidthRequest = 50,
-                        Aspect = Aspect.AspectFit,
-                        VerticalOptions = LayoutOptions.Center,
-                        HorizontalOptions = LayoutOptions.Start,
-                        Margin = new Thickness(0, 0, 0, 2)
-                    };
-                    infoStack.Children.Insert(0, headerImg);
-                }
-            }
+            infoStack.Children.Insert(0, ActivityNameView.Create(this, streakActivity));
         }
         
         var activeAttempt = attempts.FirstOrDefault(a => a.IsActive);
@@ -203,7 +176,7 @@ public partial class ActivityGamePage
     private async Task ShowStreakContainerMenu(Activity streakActivity)
     {
         string action = await DisplayActionSheet(
-            streakActivity.Name,
+            ActivityNameView.Text(streakActivity),
             "Cancel",
             null,
             "🔄 Convert to Normal Activity",
@@ -299,7 +272,7 @@ public partial class ActivityGamePage
         bool confirm = await DisplayAlert(
             "Convert to Normal Activity?",
             $"This will:\n" +
-            $"• Move '{streakActivity.Name}' to category '{targetCategory}'\n" +
+            $"• Move '{ActivityNameView.Text(streakActivity)}' to category '{targetCategory}'\n" +
             $"• Stop tracking as streak attempts\n" +
             $"• Keep existing {attempts.Count} attempt(s) in history\n\n" +
             $"Continue?",
@@ -315,7 +288,7 @@ public partial class ActivityGamePage
         await _activities.UpdateActivityAsync(streakActivity);
 
         await DisplayAlert("Converted!", 
-            $"'{streakActivity.Name}' is now a normal activity in '{targetCategory}'.", 
+            $"'{ActivityNameView.Text(streakActivity)}' is now a normal activity in '{targetCategory}'.",
             "OK");
 
         await LoadCategoriesAsync();
@@ -531,9 +504,7 @@ public partial class ActivityGamePage
         if (gapDays > 1 && activity.ShowStreakAsDaysSinceStarted != true)
         {
             // Gap detected — ask user if streak broke
-            string activityLabel = (activity.IsImageOnly && !string.IsNullOrWhiteSpace(activity.ImagePath))
-                ? "(image activity)"
-                : $"'{activity.Name}'";
+            string activityLabel = $"'{ActivityNameView.Text(activity)}'";
 
             streakBroke = await DisplayAlert(
                 "Streak Gap Detected",

@@ -31,7 +31,10 @@ public partial class ActivityGamePage
         var location = await _lastCalculated.GetAsync(_auth.CurrentUsername);
         if (location == null) { btnLastCalculated.IsVisible = false; return; }
         var game = await _games.GetGameAsync(_auth.CurrentUsername, location.GameId);
-        btnLastCalculated.Text = location.GetButtonText(game?.DisplayName ?? location.GameId);
+        var activity = location.ActivityId > 0 ? await _activities.GetActivityAsync(location.ActivityId) : null;
+        btnLastCalculated.Text = activity?.IsImageOnly == true
+            ? $"↩ Last: {game?.DisplayName ?? location.GameId} / 🔒 Private activity"
+            : location.GetButtonText(game?.DisplayName ?? location.GameId);
         btnLastCalculated.IsVisible = true;
     }
 

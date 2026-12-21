@@ -20,6 +20,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private const string ScopePreference = "exp_calibration_scope";
     private bool MeaningfulOnly => _scope.IsVisible && _scope.SelectedIndex == 1;
     private List<ExpCalibrationIteration> _history = [];
+    private Dictionary<int, Activity> _displayActivities = [];
     private DataGridView? _grid;
     private bool _loading;
 
@@ -64,6 +65,10 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         try
         {
             var tiers = await _meanings.GetTiersAsync(_game.Username, _game.GameId);
+            _displayActivities = (await Resolve<ActivityService>()
+                .GetActivitiesIncludingInactiveAsync(_game.Username))
+                .Where(activity => activity.Game == _game.GameId)
+                .ToDictionary(activity => activity.Id);
             _history = await _calibration.GetHistoryAsync(_game.Username, _game.GameId);
             bool hasLadder = tiers.Count == 10;
             _paste.IsEnabled = hasLadder && !_db.IsReadOnly;
@@ -146,15 +151,15 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                         })]
                     : [],
                 ReviewPrimaryText = row => meaningfulOnly
-                    ? LevelReviewText(row, activityRows[row.ActivityId])
-                    : $"{row.ActivityName}: {Format(activityRows[row.ActivityId])} → {Format(row)}",
+                    ? LevelReviewText(row, activityRows[row.ActivityId]).Replace(row.ActivityName, SafeName(row.ActivityId, row.ActivityName))
+                    : $"{SafeName(row.ActivityId, row.ActivityName)}: {Format(activityRows[row.ActivityId])} → {Format(row)}",
                 ReviewSecondaryText = row => meaningfulOnly
                     ? LevelReviewStatus(row, activityRows[row.ActivityId])
                     : $"Target Lv {row.TargetLevel} · {row.Reason}",
                 ReviewValidation = row => meaningfulOnly ? ValidateLevel(row, activityRows) : Validate(row, activityRows),
                 ReviewEditorWithValidationRefresh = meaningfulOnly
-                    ? (row, refresh) => EditLevel(row, activityRows[row.ActivityId], refresh)
-                    : Edit,
+                    ? (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], EditLevel(row, activityRows[row.ActivityId], refresh))
+                    : (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], Edit(row, refresh)),
                 ApplyButtonText = "Preview selected",
                 ApplyAsync = async selected =>
                 {
@@ -400,27 +405,45 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         }
     }
 
+    private string SafeName(int id, string fallback) =>
+        _displayActivities.TryGetValue(id, out var activity)
+            ? ActivityNameView.Text(activity) : fallback;
+
+    private string SafeName(string fallback)
+    {
+        var activity = _displayActivities.Values.FirstOrDefault(item =>
+            string.Equals(item.Name, fallback, StringComparison.OrdinalIgnoreCase));
+        return activity == null ? fallback : ActivityNameView.Text(activity);
+    }
+
+    private View ReviewEditor(ExpCalibrationChange row, Activity activity, View editor)
+    {
+        if (!activity.IsImageOnly) return editor;
+        return new VerticalStackLayout { Spacing = 4,
+            Children = { ActivityNameView.Create(this, activity), editor } };
+    }
+
     private async Task<bool> ShowPreviewAsync(ExpCalibrationPreview preview)
     {
         var body = new VerticalStackLayout { Spacing = 7 };
         foreach (var change in preview.Changes.Where(item => item.MeaningfulLevelOnly))
         {
             var level = int.Parse(change.FixedRewardDirective, CultureInfo.InvariantCulture);
-            body.Children.Add(Card($"{change.ActivityName}: Meaningful until Lv {level} · resulting {ExpAwarder.FixedExpForMeaningfulLevel(level)} EXP" +
+            body.Children.Add(Card($"{SafeName(change.ActivityId, change.ActivityName)}: Meaningful until Lv {level} · resulting {ExpAwarder.FixedExpForMeaningfulLevel(level)} EXP" +
                 (change.SwitchCustomToLevelFirst ? " · Custom override switched to level-first" : ""), 13));
         }
         body.Children.Add(Card($"Total EXP: {preview.BeforeTotalExp:N0} → {preview.AfterTotalExp:N0}", 16));
         body.Children.Add(Card($"Lv {preview.BeforeLevel} → Lv {preview.AfterLevel} (tier: {preview.BeforeTier} → {preview.AfterTier})", 15));
         body.Children.Add(Card($"{preview.ChangedLogs.Count} log entries change; {preview.UnchangedLogs.Count} selected entries stay unchanged.", 13));
         foreach (var total in preview.ActivityTotals)
-            body.Children.Add(Card($"{total.ActivityName}: {total.BeforeExp:N0} → {total.AfterExp:N0} EXP", 12));
+            body.Children.Add(Card($"{SafeName(total.ActivityName)}: {total.BeforeExp:N0} → {total.AfterExp:N0} EXP", 12));
         foreach (var warning in preview.Warnings)
             body.Children.Add(Card("⚠ " + warning, 12));
         if (preview.UnchangedLogs.Count > 0)
         {
             body.Children.Add(Card("Entries kept unchanged because their original inputs are missing:", 13));
             foreach (var row in preview.UnchangedLogs)
-                body.Children.Add(Card($"#{row.LogId} · {row.LoggedAt.ToLocalTime():d} · {row.ActivityName}: {row.Reason}", 11));
+                body.Children.Add(Card($"#{row.LogId} · {row.LoggedAt.ToLocalTime():d} · {SafeName(row.ActivityName)}: {row.Reason}", 11));
         }
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
         var cancel = Button("Cancel", ThemeKey.SecondaryButtonBackground);
@@ -495,7 +518,9 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         foreach (var activity in details.Activities)
         {
             var card = new VerticalStackLayout { Spacing = 5 };
-            card.Children.Add(Card(activity.ActivityName, 14));
+            if (_displayActivities.TryGetValue(activity.ActivityId, out var displayActivity))
+                card.Children.Add(ActivityNameView.Create(this, displayActivity));
+            else card.Children.Add(Card(activity.ActivityName, 14));
             var table = new Grid { ColumnSpacing = 8, RowSpacing = 3,
                 ColumnDefinitions = { new(GridLength.Star), new(GridLength.Star), new(GridLength.Star) } };
             for (int row = 0; row <= activity.Fields.Count; row++)
@@ -546,7 +571,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 {
                     logHost.Children.Remove(more);
                     foreach (var log in details.Logs.Skip(shown).Take(50))
-                        logHost.Children.Add(Card($"{log.LoggedAt.ToLocalTime():g} · {log.ActivityName}: " +
+                        logHost.Children.Add(Card($"{log.LoggedAt.ToLocalTime():g} · {SafeName(log.ActivityName)}: " +
                             $"{log.BeforeExp?.ToString() ?? "—"} → {log.AfterExp?.ToString() ?? "—"} EXP", 11));
                     shown = Math.Min(shown + 50, details.Logs.Count);
                     more.IsVisible = shown < details.Logs.Count;

@@ -447,7 +447,8 @@ public sealed class EscalationCapService(
         await _activities.UpdateActivityAsync(activity);
     }
 
-    public static string RequirementText(EscalationLevelCap cap, Activity? target) => cap.RequirementType switch
+    public static string RequirementText(EscalationLevelCap cap, Activity? target) => target?.IsImageOnly == true
+        ? "Private activity" : cap.RequirementType switch
     {
         LevelCapRequirementType.NotSetUp => $"Set up your Lv {cap.Level} unlock",
         LevelCapRequirementType.UnlockOnce => cap.Condition,

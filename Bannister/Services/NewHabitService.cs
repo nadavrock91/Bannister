@@ -843,7 +843,7 @@ public class NewHabitService
             HabitType = frequency,
             StartDate = DateTime.Now
         };
-        await conn.InsertAsync(positiveActivity);
+        await _activities.CreateActivityAsync(positiveActivity);
 
         // Create the negative activity
         var negativeActivity = new Activity
@@ -858,7 +858,7 @@ public class NewHabitService
             HabitType = "None",
             StartDate = DateTime.Now
         };
-        await conn.InsertAsync(negativeActivity);
+        await _activities.CreateActivityAsync(negativeActivity);
 
         // Create the new habit tracker
         var newHabit = new NewHabit

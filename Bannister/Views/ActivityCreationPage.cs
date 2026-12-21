@@ -360,7 +360,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 if (!string.IsNullOrWhiteSpace(_prefillPercent))
                     txtPercentOfLevel.Text = _prefillPercent;
 
-                if (_prefillIsImageOnly)
+                var creationGame = await _games.GetGameAsync(_auth.CurrentUsername, GameId);
+                if (_prefillIsImageOnly || ActivityService.UseImageOnlyDefault(creationGame))
                 {
                     _isImageOnly = true;
                     imageOnlyCheck.IsChecked = true;
@@ -1640,7 +1641,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 activity.EndDate = dateEnd.Date.Add(timeEnd.Time);
             }
 
-            await _activities.CreateActivityAsync(activity, requireUniqueName: true);
+            await _activities.CreateActivityAsync(activity, requireUniqueName: true,
+                preserveImageOnlyChoice: true);
             
             _activities.LastCreatedActivityId = activity.Id;
 

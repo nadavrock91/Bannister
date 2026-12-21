@@ -207,8 +207,7 @@ public class StaleActivitiesConfirmationPage : ContentPage
             ? $"Created: {activity.StartDate.Value:MMM dd, yyyy}" 
             : "No start date";
 
-        bool hidesImageOnlyName = activity.IsImageOnly &&
-            !string.IsNullOrWhiteSpace(activity.ImagePath);
+        bool hidesImageOnlyName = activity.IsImageOnly;
         var subtitleLabel = (new Label
         {
             Text = hidesImageOnlyName
@@ -256,48 +255,14 @@ public class StaleActivitiesConfirmationPage : ContentPage
         return frame;
     }
 
-    private static View BuildActivityVisual(
+    private View BuildActivityVisual(
         Activity activity,
         Label subtitleLabel,
         string dateText)
     {
-        if (activity.IsImageOnly && !string.IsNullOrWhiteSpace(activity.ImagePath))
+        if (activity.IsImageOnly)
         {
-            var stack = new VerticalStackLayout { Spacing = 4 };
-            var img = new Image
-            {
-                Source = ImageSource.FromFile(ResolveImagePath(activity.ImagePath)),
-                WidthRequest = 60,
-                HeightRequest = 60,
-                Aspect = Aspect.AspectFill
-            };
-            stack.Children.Add(img);
-
-            var nameLabel = (new Label
-            {
-                Text = activity.Name,
-                FontSize = 11,
-                IsVisible = false,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true);
-            var expandLabel = (new Label
-            {
-                Text = "▼ show name",
-                FontSize = 10
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3, classifyPageText: true);
-            var tap = new TapGestureRecognizer();
-            tap.Tapped += (_, _) =>
-            {
-                nameLabel.IsVisible = !nameLabel.IsVisible;
-                expandLabel.Text = nameLabel.IsVisible ? "▲ hide" : "▼ show name";
-                subtitleLabel.Text = nameLabel.IsVisible
-                    ? $"📁 {activity.Category} • {dateText}"
-                    : dateText;
-            };
-            expandLabel.GestureRecognizers.Add(tap);
-            stack.Children.Add(expandLabel);
-            stack.Children.Add(nameLabel);
-            return stack;
+            return ActivityNameView.Create(this, activity);
         }
 
         return (new Label
@@ -307,15 +272,6 @@ public class StaleActivitiesConfirmationPage : ContentPage
             FontAttributes = FontAttributes.Bold,
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
-    }
-
-    private static string? ResolveImagePath(string? storedPath)
-    {
-        if (string.IsNullOrWhiteSpace(storedPath)) return null;
-        if (Path.IsPathRooted(storedPath) && File.Exists(storedPath)) return storedPath;
-        var filename = Path.IsPathRooted(storedPath) ? Path.GetFileName(storedPath) : storedPath;
-        var fullPath = Path.Combine(FileSystem.AppDataDirectory, "ActivityImages", filename);
-        return File.Exists(fullPath) ? fullPath : null;
     }
 
     private void SetAllSwitches(bool value)

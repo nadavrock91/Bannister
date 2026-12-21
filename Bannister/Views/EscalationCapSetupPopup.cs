@@ -37,8 +37,17 @@ public static class EscalationCapSetupPopup
 
         var conditionLabel = Label("Condition", FontAttributes.Bold);
         var condition = Entry(cap.Condition, "Set up a weekly review system");
+        condition.IsPassword = true;
+        var revealCondition = Button("👁", ThemeKey.SecondaryButtonBackground);
+        revealCondition.IsVisible = false;
+        revealCondition.Clicked += (_, _) => condition.IsPassword = !condition.IsPassword;
+        var conditionRow = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
+        conditionRow.Add(condition, 0, 0);
+        conditionRow.Add(revealCondition, 1, 0);
+        var unlockVisual = new ContentView();
         var activityLabel = Label("Target activity", FontAttributes.Bold);
         var activityPicker = Picker("Choose an activity");
+        var selectedActivityVisual = new VerticalStackLayout { Spacing = 3 };
         var amountLabel = Label("Required amount", FontAttributes.Bold);
         var amount = Entry(cap.RequiredAmount.ToString(CultureInfo.InvariantCulture), "1", Keyboard.Numeric);
         var validation = Label("", FontAttributes.None, ThemeKey.CardText2);
@@ -49,9 +58,18 @@ public static class EscalationCapSetupPopup
         body.Children.Add(Label("Requirement type", FontAttributes.Bold));
         body.Children.Add(typePicker);
         body.Children.Add(conditionLabel);
-        body.Children.Add(condition);
+        body.Children.Add(conditionRow);
+        body.Children.Add(unlockVisual);
         body.Children.Add(activityLabel);
         body.Children.Add(activityPicker);
+        body.Children.Add(selectedActivityVisual);
+        activityPicker.SelectedIndexChanged += (_, _) =>
+        {
+            selectedActivityVisual.Children.Clear();
+            int index = activityPicker.SelectedIndex;
+            if (index >= 0 && index < candidates.Count)
+                selectedActivityVisual.Children.Add(ActivityNameView.Create(page, candidates[index]));
+        };
         body.Children.Add(amountLabel);
         body.Children.Add(amount);
         body.Children.Add(validation);
@@ -160,11 +178,17 @@ public static class EscalationCapSetupPopup
 
         async Task LoadActivitiesAsync()
         {
+            var unlockActivity = cap.TargetActivityId > 0
+                ? await activities.GetActivityAsync(cap.TargetActivityId) : null;
+            condition.IsPassword = unlockActivity?.IsImageOnly == true;
+            revealCondition.IsVisible = unlockActivity?.IsImageOnly == true;
+            unlockVisual.Content = unlockActivity?.IsImageOnly == true
+                ? ActivityNameView.Create(page, unlockActivity) : null;
             candidates = (await activities.GetActivitiesIncludingInactiveAsync(cap.Username))
                 .Where(activity => activity.Game == cap.GameId && activity.IsActive && !activity.IsLevelUnlock)
                 .OrderBy(activity => activity.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            activityPicker.ItemsSource = candidates.Select(activity => activity.Name).ToList();
+            activityPicker.ItemsSource = candidates.Select(activity => ActivityNameView.Text(activity)).ToList();
             int selected = candidates.FindIndex(activity => activity.Id == cap.TargetActivityId);
             activityPicker.SelectedIndex = selected >= 0 ? selected : (candidates.Count > 0 ? 0 : -1);
             Refresh();
@@ -174,7 +198,8 @@ public static class EscalationCapSetupPopup
         {
             var type = Types[Math.Max(0, typePicker.SelectedIndex)];
             bool unlock = type == LevelCapRequirementType.UnlockOnce;
-            conditionLabel.IsVisible = condition.IsVisible = unlock;
+            conditionLabel.IsVisible = conditionRow.IsVisible = unlock;
+            unlockVisual.IsVisible = unlock && unlockVisual.Content != null;
             activityLabel.IsVisible = activityPicker.IsVisible = !unlock;
             amountLabel.IsVisible = amount.IsVisible = !unlock;
             bool validAmount = int.TryParse((amount.Text ?? "").ReplaceLineEndings("\n").Trim(),

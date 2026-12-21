@@ -19,6 +19,9 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout _activityList;
     private Picker _gamePicker;
     private Picker _categoryPicker;
+    private List<string> _categoryValues = [];
+    private Dictionary<string, Activity> _privateCategories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ContentView _categoryVisual = new();
     private SearchBar _searchBar;
     private List<Game> _allGames = new();
     private List<Activity> _currentActivities = new();
@@ -158,6 +161,7 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
         filterGrid.Children.Add(_categoryPicker);
 
         contentStack.Children.Add(filterGrid);
+        contentStack.Children.Add(_categoryVisual);
 
         // Activity list
         _activityList = new VerticalStackLayout { Spacing = 8 };
@@ -280,6 +284,9 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
             _updatingCategoryPicker = true;
             _categoryPicker.IsEnabled = false;
             _categoryPicker.ItemsSource = null;
+            _categoryValues.Clear();
+            _privateCategories.Clear();
+            _categoryVisual.Content = null;
             _updatingCategoryPicker = false;
         }
         else
@@ -289,9 +296,14 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
             
             var activities = await _activities.GetActivitiesAsync(_username, _selectedGameId);
             var categories = activities.Select(a => a.Category).Distinct().OrderBy(c => c).ToList();
+            _privateCategories = activities.Where(activity => activity.IsStreakContainer && activity.IsImageOnly)
+                .GroupBy(activity => activity.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+            _categoryValues = categories;
             
             var categoryOptions = new List<string> { "All Categories" };
-            categoryOptions.AddRange(categories);
+            categoryOptions.AddRange(categories.Select(category => _privateCategories.ContainsKey(category)
+                ? "🔒 Private activity" : category));
             _updatingCategoryPicker = true;
             _categoryPicker.ItemsSource = categoryOptions;
             _categoryPicker.SelectedIndex = 0;
@@ -305,6 +317,11 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
     private async void OnCategoryFilterChanged(object? sender, EventArgs e)
     {
         if (_updatingCategoryPicker) return;
+        _categoryVisual.Content = null;
+        int index = _categoryPicker.SelectedIndex - 1;
+        if (index >= 0 && index < _categoryValues.Count &&
+            _privateCategories.TryGetValue(_categoryValues[index], out var activity))
+            _categoryVisual.Content = ActivityNameView.Create(this, activity);
         await LoadActivitiesAsync();
     }
 
@@ -336,8 +353,9 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
             {
                 allActivities = await _activities.GetActivitiesAsync(_username, _selectedGameId);
                 
-                if (_categoryPicker.SelectedIndex > 0 && _categoryPicker.SelectedItem is string category)
+                if (_categoryPicker.SelectedIndex > 0 && _categoryPicker.SelectedIndex - 1 < _categoryValues.Count)
                 {
+                    string category = _categoryValues[_categoryPicker.SelectedIndex - 1];
                     allActivities = allActivities.Where(a => a.Category == category).ToList();
                 }
             }
@@ -451,49 +469,7 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
             });
         }
         
-        if (activity.IsImageOnly &&
-            !string.IsNullOrWhiteSpace(activity.ImagePath))
-        {
-            string resolvedPath =
-                Path.IsPathRooted(activity.ImagePath)
-                ? (File.Exists(activity.ImagePath)
-                    ? activity.ImagePath
-                    : Path.Combine(
-                        FileSystem.AppDataDirectory,
-                        "ActivityImages",
-                        Path.GetFileName(activity.ImagePath)))
-                : Path.Combine(
-                    FileSystem.AppDataDirectory,
-                    "ActivityImages",
-                    activity.ImagePath);
-
-            if (File.Exists(resolvedPath))
-                nameStack.Children.Add(new Image
-                {
-                    Source = ImageSource.FromFile(resolvedPath),
-                    HeightRequest = 50,
-                    WidthRequest = 50,
-                    Aspect = Aspect.AspectFit,
-                    HorizontalOptions = LayoutOptions.Start
-                });
-            else
-                nameStack.Children.Add((new Label
-                {
-                    Text = "",
-                    FontSize = 24
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2, classifyPageText: true));
-        }
-        else
-        {
-            nameStack.Children.Add((new Label
-            {
-                Text = activity.Name,
-                FontSize = 14,
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.TailTruncation,
-                MaxLines = 2
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
-        }
+        nameStack.Children.Add(ActivityNameView.Create(this, activity));
         grid.Add(nameStack, 0, 0);
 
         // Show EXP or streak info

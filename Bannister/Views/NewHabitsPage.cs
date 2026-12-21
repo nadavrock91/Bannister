@@ -12,6 +12,17 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     private readonly ActivityService _activities;
     private readonly ExpService _exp;
     private readonly DatabaseService _db;
+    private Dictionary<int, Activity> _habitActivities = [];
+
+    private string HabitDisplayName(NewHabit habit) =>
+        _habitActivities.TryGetValue(habit.PositiveActivityId, out var activity)
+            ? ActivityNameView.Text(activity) : habit.HabitName;
+
+    private View HabitNameView(NewHabit habit) =>
+        _habitActivities.TryGetValue(habit.PositiveActivityId, out var activity)
+            ? ActivityNameView.Create(this, activity)
+            : (new Label { Text = habit.HabitName })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
 
     private string _frequency = "Daily";
     public string Frequency
@@ -398,6 +409,8 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
     private async Task LoadHabitsAsync()
     {
+        _habitActivities = (await _activities.GetActivitiesIncludingInactiveAsync(_auth.CurrentUsername))
+            .ToDictionary(activity => activity.Id);
         // Check for missed habits across all games - but only for this frequency
         var allActiveHabits = await _newHabits.GetAllActiveHabitsAsync(_auth.CurrentUsername);
         var frequencyHabits = allActiveHabits.Where(h => h.Frequency == _frequency).ToList();
@@ -417,8 +430,8 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         
         if (missedHabits.Count > 0)
         {
-            string habitNames = string.Join("\n", missedHabits.Select(h => $"• {h.HabitName}"));
-            string habitTitleNames = string.Join(", ", missedHabits.Select(h => h.HabitName));
+            string habitNames = string.Join("\n", missedHabits.Select(h => $"• {HabitDisplayName(h)}"));
+            string habitTitleNames = string.Join(", ", missedHabits.Select(HabitDisplayName));
             if (habitTitleNames.Length > 120)
                 habitTitleNames = habitTitleNames.Substring(0, 117) + "...";
 
@@ -546,7 +559,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 var options = remaining.Select(h =>
                 {
                     string streak = h.ConsecutiveDays > 0 ? $" (streak: {h.ConsecutiveDays})" : "";
-                    return $"{h.HabitName}{streak}";
+                    return $"{HabitDisplayName(h)}{streak} · #{h.Id}";
                 }).ToArray();
 
                 string? selected = await DisplayActionSheet(
@@ -557,8 +570,9 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
                 if (string.IsNullOrEmpty(selected)) break;
 
-                var habitToRemove = remaining.FirstOrDefault(h =>
-                    selected.StartsWith(h.HabitName));
+                int selectedIndex = Array.IndexOf(options, selected);
+                var habitToRemove = selectedIndex >= 0 && selectedIndex < remaining.Count
+                    ? remaining[selectedIndex] : null;
 
                 if (habitToRemove != null)
                 {
@@ -722,13 +736,13 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
             if (appCount >= 7)
             {
-                results.Add($"'{habit.HabitName}': {appCount}/7 days applied. Allowance rewarded.");
+                results.Add($"'{HabitDisplayName(habit)}': {appCount}/7 days applied. Allowance rewarded.");
                 continue;
             }
 
             // Less than 7 — ask reason
             string reason = await DisplayActionSheet(
-                $"{habit.HabitName} ({appCount}/7 days applied)",
+                $"{HabitDisplayName(habit)} ({appCount}/7 days applied)",
                 null, // no cancel — must choose
                 null,
                 "Forgot to log (still counts)",
@@ -738,7 +752,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
             if (reason == "Forgot to log (still counts)" || reason == "No opportunity (still counts)")
             {
-                results.Add($"'{habit.HabitName}': {appCount}/7 — {reason}. Allowance preserved.");
+                results.Add($"'{HabitDisplayName(habit)}': {appCount}/7 — {reason}. Allowance preserved.");
                 continue;
             }
 
@@ -749,7 +763,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 allowance.CurrentAllowance = Math.Max(1, allowance.CurrentAllowance - 1);
                 await _newHabits.UpdateAllowanceAsync(allowance);
                 anyLoss = true;
-                results.Add($"'{habit.HabitName}': {appCount}/7 — Too weak. Allowance reduced to {allowance.CurrentAllowance}.");
+                results.Add($"'{HabitDisplayName(habit)}': {appCount}/7 — Too weak. Allowance reduced to {allowance.CurrentAllowance}.");
                 continue;
             }
 
@@ -764,12 +778,12 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                     await _newHabits.UpdateAllowanceAsync(allowance);
                     anyLoss = true;
                     double chance = (1.0 - Math.Pow(0.9, missedDays)) * 100;
-                    results.Add($"'{habit.HabitName}': {appCount}/7 — Forgot to apply. Dice roll LOST ({chance:F0}% chance). Allowance reduced to {allowance.CurrentAllowance}.");
+                    results.Add($"'{HabitDisplayName(habit)}': {appCount}/7 — Forgot to apply. Dice roll LOST ({chance:F0}% chance). Allowance reduced to {allowance.CurrentAllowance}.");
                 }
                 else
                 {
                     double chance = (1.0 - Math.Pow(0.9, missedDays)) * 100;
-                    results.Add($"'{habit.HabitName}': {appCount}/7 — Forgot to apply. Dice roll WON ({chance:F0}% chance). Allowance preserved.");
+                    results.Add($"'{HabitDisplayName(habit)}': {appCount}/7 — Forgot to apply. Dice roll WON ({chance:F0}% chance). Allowance preserved.");
                 }
             }
             else
@@ -779,7 +793,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 allowance.CurrentAllowance = Math.Max(1, allowance.CurrentAllowance - 1);
                 await _newHabits.UpdateAllowanceAsync(allowance);
                 anyLoss = true;
-                results.Add($"'{habit.HabitName}': {appCount}/7 — Forgot to apply. Allowance reduced to {allowance.CurrentAllowance}.");
+                results.Add($"'{HabitDisplayName(habit)}': {appCount}/7 — Forgot to apply. Allowance reduced to {allowance.CurrentAllowance}.");
             }
         }
 
@@ -808,7 +822,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             // Confirmation dialog for each graduation
             bool confirm = await DisplayAlert(
                 "🎓 Ready to Graduate!",
-                $"'{habit.HabitName}' has completed {habit.DaysToGraduate} {GetUnitText()}!\n\n" +
+                $"'{HabitDisplayName(habit)}' has completed {habit.DaysToGraduate} {GetUnitText()}!\n\n" +
                 $"Graduate this habit?",
                 "Graduate",
                 "Not Yet");
@@ -818,7 +832,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 await _newHabits.GraduateHabitAsync(habit);
                 
                 await DisplayAlert("🎉 Congratulations!",
-                    $"'{habit.HabitName}' has graduated!\n\n" +
+                    $"'{HabitDisplayName(habit)}' has graduated!\n\n" +
                     $"Great work completing {habit.DaysToGraduate} {GetUnitText()} in a row!",
                     "Awesome!");
             }
@@ -895,12 +909,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         };
 
         // Habit name
-        grid.Add((new Label
-        {
-            Text = habit.HabitName,
-            FontSize = 16,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), 0, 0);
+        grid.Add(HabitNameView(habit), 0, 0);
 
         // Game
         grid.Add((new Label
@@ -1028,12 +1037,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
         // Info stack
         var infoStack = new VerticalStackLayout { Spacing = 2 };
-        infoStack.Children.Add((new Label
-        {
-            Text = habit.HabitName,
-            FontSize = 14,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
+        infoStack.Children.Add(HabitNameView(habit));
         infoStack.Children.Add((new Label
         {
             Text = $"📁 {habit.Game}",
@@ -1185,12 +1189,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         }, 0, 0);
 
         var infoStack = new VerticalStackLayout();
-        infoStack.Children.Add((new Label
-        {
-            Text = habit.HabitName,
-            FontSize = 14,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText, ThemeKey.PageText1));
+        infoStack.Children.Add(HabitNameView(habit));
         infoStack.Children.Add((new Label
         {
             Text = habit.Game,
@@ -1213,7 +1212,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     {
         bool confirm = await DisplayAlert(
             "Move to Pending",
-            $"Move '{habit.HabitName}' to pending?\n\nThis will pause the habit (no penalty) and free up your slot.",
+            $"Move '{HabitDisplayName(habit)}' to pending?\n\nThis will pause the habit (no penalty) and free up your slot.",
             "Move to Pending",
             "Cancel");
 
@@ -1235,7 +1234,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
         await _newHabits.ActivatePendingHabitAsync(habit);
         await DisplayAlert("Habit Activated!",
-            $"'{habit.HabitName}' is now active!\n\nRemember to complete it regularly to avoid penalties.",
+            $"'{HabitDisplayName(habit)}' is now active!\n\nRemember to complete it regularly to avoid penalties.",
             "Got it!");
         await LoadHabitsAsync();
     }
@@ -1244,7 +1243,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     {
         bool confirm = await DisplayAlert(
             "Graduate from Pending?",
-            $"Graduate '{habit.HabitName}' directly?\n\n" +
+            $"Graduate '{HabitDisplayName(habit)}' directly?\n\n" +
             "Use this when you've already established this habit outside Bannister " +
             "and just want to record the graduation.\n\n" +
             "This will count toward your graduation total and allowance increase progress.",
@@ -1257,7 +1256,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
         await DisplayAlert(
             "\U0001F389 Graduated!",
-            $"'{habit.HabitName}' graduated directly from pending.\n\n" +
+            $"'{HabitDisplayName(habit)}' graduated directly from pending.\n\n" +
             "It now appears in your graduated list.",
             "OK");
 
@@ -1303,7 +1302,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     {
         bool confirm = await DisplayAlert(
             "Remove from Queue",
-            $"Remove '{habit.HabitName}' from the pending queue?\n\n(The activities will NOT be deleted)",
+            $"Remove '{HabitDisplayName(habit)}' from the pending queue?\n\n(The activities will NOT be deleted)",
             "Remove",
             "Cancel");
 
@@ -1318,7 +1317,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     {
         bool confirm = await DisplayAlert(
             "Remove Habit",
-            $"Remove '{habit.HabitName}' from habit tracking?\n\nThis will count as a failure and reduce your allowance.\n\n(The activities themselves will NOT be deleted)",
+            $"Remove '{HabitDisplayName(habit)}' from habit tracking?\n\nThis will count as a failure and reduce your allowance.\n\n(The activities themselves will NOT be deleted)",
             "Remove",
             "Cancel");
 
@@ -1332,7 +1331,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     private async Task EditHabitProgressAsync(NewHabit habit)
     {
         string result = await DisplayActionSheet(
-            $"Edit: {habit.HabitName}",
+            $"Edit: {HabitDisplayName(habit)}",
             "Cancel",
             null,
             $"✏️ Edit Days ({habit.ConsecutiveDays}/{habit.DaysToGraduate})",
@@ -1396,7 +1395,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         {
             bool confirm = await DisplayAlert(
                 "Reset Progress",
-                $"Reset '{habit.HabitName}' progress to 0 days?\n\nThis will NOT count as a failure.",
+                $"Reset '{HabitDisplayName(habit)}' progress to 0 days?\n\nThis will NOT count as a failure.",
                 "Reset",
                 "Cancel");
 
@@ -1463,7 +1462,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             if (positiveActivity == null) return;
             
             await DisplayAlert("Now Create Penalty Activity",
-                $"Great! '{positiveActivity.Name}' created.\n\n" +
+                $"Great! '{ActivityNameView.Text(positiveActivity)}' created.\n\n" +
                 "Now let's create the penalty activity for when you miss.",
                 "Continue");
             
@@ -1523,7 +1522,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             await conn.InsertAsync(newHabit);
 
             await DisplayAlert("Added to Queue!",
-                $"'{positiveActivity.Name}' added to {_frequency.ToLower()} pending.\n\nActivate it when you have an available slot!",
+                $"'{ActivityNameView.Text(positiveActivity)}' added to {_frequency.ToLower()} pending.\n\nActivate it when you have an available slot!",
                 "OK");
 
             await LoadHabitsAsync();
@@ -1583,7 +1582,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             if (positiveActivity == null) return;
             
             await DisplayAlert("Now Create Penalty Activity",
-                $"Great! '{positiveActivity.Name}' created.\n\n" +
+                $"Great! '{ActivityNameView.Text(positiveActivity)}' created.\n\n" +
                 "Now let's create the penalty activity for when you miss.\n\n" +
                 "The name and image will be pre-filled for you.",
                 "Continue");
@@ -1718,7 +1717,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         };
 
         await DisplayAlert("Habit Created!",
-            $"'{positive.Name}' is now being tracked!\n\n" +
+            $"'{ActivityNameView.Text(positive)}' is now being tracked!\n\n" +
             $"📁 Game: {positive.Game}\n" +
             $"✅ Complete it: {positive.ExpGain:+#;-#;0} EXP\n" +
             $"❌ Miss it: {negative.ExpGain:+#;-#;0} EXP\n\n" +

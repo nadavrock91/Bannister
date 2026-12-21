@@ -298,6 +298,21 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         escalationCapsRow.Add(_newGameEscalationCapsSwitch, 1, 0);
         homeStack.Children.Add(escalationCapsRow);
+        var privateImageRow = new Grid
+        {
+            ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
+            ColumnSpacing = 12
+        };
+        privateImageRow.Add((new Label
+        {
+            Text = "New private activities are image-only (default for games)",
+            VerticalOptions = LayoutOptions.Center,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+        var privateImageSwitch = new Switch { IsToggled = ActivityService.PrivateImageOnlyDefault };
+        privateImageSwitch.Toggled += (_, args) => ActivityService.PrivateImageOnlyDefault = args.Value;
+        privateImageRow.Add(privateImageSwitch, 1, 0);
+        homeStack.Children.Add(privateImageRow);
         var capSoundRow = new Grid
         {
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },

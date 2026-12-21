@@ -13,6 +13,18 @@ public partial class ActivityGamePage
     private PrivacyModeService _privacyMode = null!;
     private HashSet<string> _imageOnlyCategoryNames =
         new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, Activity> _imageOnlyCategoryActivities =
+        new(StringComparer.OrdinalIgnoreCase);
+    private ContentView? _categoryThumbnail;
+    private Button? _categoryRevealButton;
+    private string? _revealedCategory;
+
+    protected override void OnDisappearing()
+    {
+        _revealedCategory = null;
+        UpdateCategoryDisplay();
+        base.OnDisappearing();
+    }
 
     private async Task LoadGameAsync()
     {
@@ -312,6 +324,10 @@ public partial class ActivityGamePage
             .Where(a => a.IsStreakContainer && a.IsImageOnly)
             .Select(a => a.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _imageOnlyCategoryActivities = allActivities
+            .Where(activity => activity.IsStreakContainer && activity.IsImageOnly)
+            .GroupBy(activity => activity.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
         // Group categories case-insensitively, keeping the first occurrence's casing
         _categories = allActivities
@@ -374,7 +390,7 @@ public partial class ActivityGamePage
         categoryPicker.ItemsSource = _categories
             .Select(category =>
                 _imageOnlyCategoryNames.Contains(category)
-                    ? "\U0001F5BC"
+                    ? "🔒 Private activity"
                     : category)
             .ToList();
         
@@ -791,7 +807,7 @@ public partial class ActivityGamePage
         {
             // Show that we're viewing a category that has no activities today
             if (_imageOnlyCategoryNames.Contains(
-                _tempNonNavigableCategory))
+                _tempNonNavigableCategory) && _revealedCategory != _tempNonNavigableCategory)
                 lblPageInfo.Text =
                     $"—/{_navigableCategories.Count}: ";
             else
@@ -800,6 +816,8 @@ public partial class ActivityGamePage
                     _tempNonNavigableCategory;
             btnPrevPage.IsEnabled = _navigableCategories.Count > 0;
             btnNextPage.IsEnabled = _navigableCategories.Count > 0;
+            if (_categoryRevealButton != null) _categoryRevealButton.IsVisible = _imageOnlyCategoryNames.Contains(_tempNonNavigableCategory);
+            UpdateCategoryThumbnail(_tempNonNavigableCategory);
             
             // Update picker to match
             int tempPickerIndex = _categories.FindIndex(c => 
@@ -827,7 +845,7 @@ public partial class ActivityGamePage
         string currentCategory = _navigableCategories[_currentCategoryIndex];
         // Show navigable count for arrows, but display current category
         if (_imageOnlyCategoryNames.Contains(
-            currentCategory))
+            currentCategory) && _revealedCategory != currentCategory)
             lblPageInfo.Text =
                 $"{_currentCategoryIndex + 1}/" +
                 $"{_navigableCategories.Count}: ";
@@ -838,6 +856,8 @@ public partial class ActivityGamePage
                 currentCategory;
         btnPrevPage.IsEnabled = _currentCategoryIndex > 0;
         btnNextPage.IsEnabled = _currentCategoryIndex < _navigableCategories.Count - 1;
+        if (_categoryRevealButton != null) _categoryRevealButton.IsVisible = _imageOnlyCategoryNames.Contains(currentCategory);
+        UpdateCategoryThumbnail(currentCategory);
 
         // Update picker to match current category (find in full categories list)
         int pickerIndex = _categories.FindIndex(c => 
@@ -850,6 +870,17 @@ public partial class ActivityGamePage
             categoryPicker.SelectedIndexChanged +=
                 OnCategoryChanged;
         }
+    }
+
+    private void UpdateCategoryThumbnail(string category)
+    {
+        if (_categoryThumbnail == null) return;
+        _categoryThumbnail.Content = null;
+        if (!_imageOnlyCategoryActivities.TryGetValue(category, out var activity)) return;
+        var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity);
+        _categoryThumbnail.Content = visual is Image ? visual :
+            (new Label { Text = "🔒 Private activity", VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
     }
 
     private async Task CheckAndShowMissingImagesPopup()

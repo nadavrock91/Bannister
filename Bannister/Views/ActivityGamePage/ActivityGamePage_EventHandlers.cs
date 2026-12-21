@@ -153,7 +153,7 @@ public partial class ActivityGamePage
             int requested = group.Sum(a => a.Block.Requested);
             int added = group.Sum(a => a.Block.Added);
             int blocked = requested - added;
-            string activityName = group.First().Activity.Name;
+            string activityName = ActivityNameView.Text(group.First().Activity);
             lines.Add(added == 0
                 ? $"You earned {requested:N0} EXP for {activityName}, but it wasn't added: Lv {group.First().Block.Level} is locked."
                 : $"You earned {requested:N0} EXP for {activityName}; {added:N0} was added and {blocked:N0} was blocked by the Lv {group.First().Block.Level} lock.");
@@ -164,6 +164,17 @@ public partial class ActivityGamePage
 
         var message = (new Label { Text = string.Join("\n\n", lines), LineBreakMode = LineBreakMode.WordWrap })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add(message);
+        foreach (var awarded in awards.Select(item => item.Activity).DistinctBy(item => item.Id)
+            .Where(item => item.IsImageOnly))
+            body.Children.Add(ActivityNameView.Create(this, awarded));
+        if (first.RequiredActivityId > 0)
+        {
+            var required = await _activities.GetActivityAsync(first.RequiredActivityId);
+            if (required?.IsImageOnly == true && awards.All(item => item.Activity.Id != required.Id))
+                body.Children.Add(ActivityNameView.Create(this, required, "Unlock activity: "));
+        }
         var title = (new Label { Text = $"🔒 Level {first.Level} locked", FontSize = 20,
             FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         var footer = new HorizontalStackLayout { Spacing = 10, HorizontalOptions = LayoutOptions.End };
@@ -178,7 +189,7 @@ public partial class ActivityGamePage
             footer.Children.Add(go);
         }
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var popup = ViewportPopup.Show(this, message, footer, title);
+        var popup = ViewportPopup.Show(this, body, footer, title);
         ok.Clicked += (_, _) => { popup.Close(); done.TrySetResult(false); };
         if (go != null)
             go.Clicked += (_, _) => { popup.Close(); done.TrySetResult(true); };
@@ -478,7 +489,7 @@ public partial class ActivityGamePage
     {
         return await AutoAwardPostponePromptPage.ShowAsync(
             Navigation,
-            activity.Name,
+            ActivityNameView.Text(activity),
             Math.Max(activity.AutoSuggestThreshold, 30));
     }
 
@@ -571,7 +582,7 @@ public partial class ActivityGamePage
             options.Add(" Dev Edit");
 
         var popup = new ActivityContextMenuPopup(
-            activity.Name, options);
+            ActivityNameView.Text(activity), options);
         this.ShowPopup(popup);
         string? result =
             await popup.GetResultAsync();
@@ -656,7 +667,7 @@ public partial class ActivityGamePage
                 activityVM.UpdateActivity(activity);
                 await RefreshActivitiesAsync();
                 await DisplayAlert("Success",
-                    $"Auto-award configured for '{activity.Name}'", "OK");
+                    $"Auto-award configured for '{ActivityNameView.Text(activity)}'", "OK");
             }
         }
         else if (result == "Move to Another Game")
@@ -686,7 +697,7 @@ public partial class ActivityGamePage
                 " Both"
             };
             string? vis = await DisplayActionSheet(
-                "Set Visibility for " + activity.Name,
+                "Set Visibility for " + ActivityNameView.Text(activity),
                 "Cancel", null, visOptions);
             if (vis == null || vis == "Cancel") return;
             activity.ActivityVisibility = vis switch
@@ -705,7 +716,7 @@ public partial class ActivityGamePage
                 _ => "Private"
             };
             await DisplayAlert("Visibility Set",
-                $"\"{activity.Name}\" → {visLabel}.", "OK");
+                $"\"{ActivityNameView.Text(activity)}\" → {visLabel}.", "OK");
             await RefreshActivitiesAsync();
         }
         else if (result == " Image Only: ON (tap to disable)" ||
@@ -1048,7 +1059,7 @@ public partial class ActivityGamePage
         {
             await RefreshActivitiesAsync();
         }
-        else if (result == "Escalation Caps")
+        else if (result == "Game settings")
         {
             ShowEscalationCapsOption();
         }
@@ -1678,61 +1689,7 @@ internal class AutoAwardSuggestionPromptPage : ContentPage
         Content = root;
     }
 
-    private static View BuildActivityVisual(Activity activity)
-    {
-        if (activity.IsImageOnly && !string.IsNullOrWhiteSpace(activity.ImagePath))
-        {
-            var stack = new VerticalStackLayout { Spacing = 4 };
-            var img = new Image
-            {
-                Source = ImageSource.FromFile(ResolveImagePath(activity.ImagePath)),
-                WidthRequest = 60,
-                HeightRequest = 60,
-                Aspect = Aspect.AspectFill
-            };
-            stack.Children.Add(img);
-
-            var nameLabel = (new Label
-            {
-                Text = activity.Name,
-                FontSize = 11,
-                IsVisible = false,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true);
-            var expandLabel = (new Label
-            {
-                Text = "▼ show name",
-                FontSize = 10
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3, classifyPageText: true);
-            var tap = new TapGestureRecognizer();
-            tap.Tapped += (_, _) =>
-            {
-                nameLabel.IsVisible = !nameLabel.IsVisible;
-                expandLabel.Text = nameLabel.IsVisible ? "▲ hide" : "▼ show name";
-            };
-            expandLabel.GestureRecognizers.Add(tap);
-            stack.Children.Add(expandLabel);
-            stack.Children.Add(nameLabel);
-            return stack;
-        }
-
-        return (new Label
-        {
-            Text = activity.Name,
-            FontSize = 18,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
-    }
-
-    private static string? ResolveImagePath(string? storedPath)
-    {
-        if (string.IsNullOrWhiteSpace(storedPath)) return null;
-        if (Path.IsPathRooted(storedPath) && File.Exists(storedPath)) return storedPath;
-        var filename = Path.IsPathRooted(storedPath) ? Path.GetFileName(storedPath) : storedPath;
-        var fullPath = Path.Combine(FileSystem.AppDataDirectory, "ActivityImages", filename);
-        return File.Exists(fullPath) ? fullPath : null;
-    }
+    private View BuildActivityVisual(Activity activity) => ActivityNameView.Create(this, activity);
 
     private Button BuildButton(string text, ThemeKey background, ThemeKey textColor, string? result)
     {

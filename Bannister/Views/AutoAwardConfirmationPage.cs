@@ -144,53 +144,7 @@ public class AutoAwardConfirmationPage : ContentPage
         int totalExp = expPerDay * pendingDays;
 
         var infoStack = new VerticalStackLayout { Spacing = 4 };
-        if (activity.IsImageOnly &&
-            !string.IsNullOrWhiteSpace(activity.ImagePath))
-        {
-            string resolvedPath =
-                Path.IsPathRooted(activity.ImagePath)
-                ? (File.Exists(activity.ImagePath)
-                    ? activity.ImagePath
-                    : Path.Combine(
-                        FileSystem.AppDataDirectory,
-                        "ActivityImages",
-                        Path.GetFileName(activity.ImagePath)))
-                : Path.Combine(
-                    FileSystem.AppDataDirectory,
-                    "ActivityImages",
-                    activity.ImagePath);
-
-            if (File.Exists(resolvedPath))
-            {
-                infoStack.Children.Add(new Image
-                {
-                    Source = ImageSource.FromFile(resolvedPath),
-                    HeightRequest = 60,
-                    WidthRequest = 60,
-                    Aspect = Aspect.AspectFit,
-                    HorizontalOptions = LayoutOptions.Start,
-                    Margin = new Thickness(0, 0, 0, 4)
-                });
-            }
-            else
-            {
-                infoStack.Children.Add((new Label
-                {
-                    Text = "",
-                    FontSize = 28
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2, classifyPageText: true));
-            }
-        }
-        else
-        {
-            infoStack.Children.Add((new Label
-            {
-                Text = activity.Name,
-                FontSize = 14,
-                FontAttributes = FontAttributes.Bold,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
-        }
+        infoStack.Children.Add(ActivityNameView.Create(this, activity));
         infoStack.Children.Add((new Label
         {
             Text = $"{GetFrequencyDescription(activity)} - {pendingDays} pending day{(pendingDays == 1 ? "" : "s")}",

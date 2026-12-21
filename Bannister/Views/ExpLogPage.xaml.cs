@@ -60,11 +60,12 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
             System.Diagnostics.Debug.WriteLine($"ExpLogPage: First log entry: {logs[0].ActivityName}, {logs[0].DeltaExp} EXP");
         }
         
-        var conn = await _db.GetConnectionAsync();
-        var activities = await conn.Table<Activity>()
-            .Where(a => a.Username == _auth.CurrentUsername &&
-                        a.Game == _gameId)
-            .ToListAsync();
+        var activities = _db.IsReadOnly
+            ? await _db.ReadExistingColumnsAsync<Activity>(
+                "WHERE [Username] = ? AND [Game] = ?", _auth.CurrentUsername, _gameId)
+            : await (await _db.GetConnectionAsync()).Table<Activity>()
+                .Where(a => a.Username == _auth.CurrentUsername && a.Game == _gameId)
+                .ToListAsync();
         var activityMap = activities.ToDictionary(
             a => a.Id, a => a);
 
@@ -118,11 +119,23 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
         }
     }
 
+    protected override void OnDisappearing()
+    {
+        foreach (var item in _viewModels) item.Revealed = false;
+        base.OnDisappearing();
+    }
+
+    private void OnRevealClicked(object sender, EventArgs e)
+    {
+        if (sender is Button { BindingContext: ExpLogViewModel item })
+            item.Revealed = !item.Revealed;
+    }
+
     private async Task DeleteLogEntryAsync(ExpLogViewModel vm)
     {
         bool confirm = await DisplayAlert(
             "Delete Entry?",
-            $"Delete '{vm.ActivityName}' ({vm.ExpEarned:+#;-#;0} EXP)?\n\nThis will remove the EXP from your total.",
+            $"Delete '{(vm.IsImageOnly && !vm.Revealed ? "Private activity" : vm.ActivityName)}' ({vm.ExpEarned:+#;-#;0} EXP)?\n\nThis will remove the EXP from your total.",
             "Delete",
             "Cancel");
 
@@ -159,16 +172,30 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
     }
 }
 
-public class ExpLogViewModel
+public class ExpLogViewModel : System.ComponentModel.INotifyPropertyChanged
 {
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    private bool _revealed;
+    public bool Revealed
+    {
+        get => _revealed;
+        set
+        {
+            if (_revealed == value) return;
+            _revealed = value;
+            PropertyChanged?.Invoke(this, new(nameof(Revealed)));
+            PropertyChanged?.Invoke(this, new(nameof(ShowName)));
+            PropertyChanged?.Invoke(this, new(nameof(ShowPlaceholder)));
+        }
+    }
     public int Id { get; set; }
     public int ActivityId { get; set; }
     public string ActivityName { get; set; } = string.Empty;
     public bool IsImageOnly { get; set; }
     public string ImagePath { get; set; } = "";
-    public bool ShowImage =>
-        IsImageOnly && !string.IsNullOrWhiteSpace(ImagePath);
-    public bool ShowName => !ShowImage;
+    public bool ShowImage => IsImageOnly && File.Exists(ResolvedImagePath);
+    public bool ShowName => !IsImageOnly || Revealed;
+    public bool ShowPlaceholder => IsImageOnly && !ShowImage && !Revealed;
     public string ResolvedImagePath
     {
         get

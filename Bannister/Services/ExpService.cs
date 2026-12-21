@@ -481,11 +481,11 @@ namespace Bannister.Services
                             {
                                 capLevel = blockingActivity.LevelCapAt;
                                 requiredActivityId = blockingActivity.Id;
-                                unlockText = $"Reach a {blockingActivity.LevelCapStreakRequired}-day streak on '{blockingActivity.Name}' " +
+                                unlockText = $"Reach a {blockingActivity.LevelCapStreakRequired}-day streak on '{(blockingActivity.IsImageOnly ? "Private activity" : blockingActivity.Name)}' " +
                                     $"({blockingActivity.DisplayDayStreak} / {blockingActivity.LevelCapStreakRequired} days).";
-                                blockedReason = $"Level capped at {blockingActivity.LevelCapAt} by '{blockingActivity.Name}' " +
+                                blockedReason = $"Level capped at {blockingActivity.LevelCapAt} by '{(blockingActivity.IsImageOnly ? "Private activity" : blockingActivity.Name)}' " +
                                                $"(need {blockingActivity.LevelCapStreakRequired}-day streak, current: {blockingActivity.DisplayDayStreak})";
-                                capReason = $"Capped: Lv {blockingActivity.LevelCapAt} needs a {blockingActivity.LevelCapStreakRequired}-day streak on {blockingActivity.Name}";
+                                capReason = $"Capped: Lv {blockingActivity.LevelCapAt} needs a {blockingActivity.LevelCapStreakRequired}-day streak on {(blockingActivity.IsImageOnly ? "Private activity" : blockingActivity.Name)}";
                             }
                             else
                             {

@@ -3,11 +3,36 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Bannister.Models;
+using Microsoft.Maui.Storage;
 
 namespace Bannister.Services
 {
     public class ActivityService
     {
+        public const string PrivateImageOnlyDefaultKey = "new_private_activities_image_only";
+
+        public static bool PrivateImageOnlyDefault
+        {
+            get => Preferences.Default.Get(PrivateImageOnlyDefaultKey, true);
+            set => Preferences.Default.Set(PrivateImageOnlyDefaultKey, value);
+        }
+
+        public static bool UseImageOnlyDefault(Game? game) =>
+            game?.GameVisibility == 0 &&
+            (game.NewPrivateActivitiesImageOnly ?? PrivateImageOnlyDefault);
+
+        private static async Task ApplyPrivateGameDefaultsAsync(SQLite.ISQLiteAsyncConnection conn,
+            Activity activity, bool preserveImageOnlyChoice)
+        {
+            var username = activity.Username;
+            var gameId = activity.Game;
+            var game = await conn.Table<Game>().Where(row =>
+                row.Username == username && row.GameId == gameId).FirstOrDefaultAsync();
+            if (game?.GameVisibility != 0) return;
+            activity.ActivityVisibility = 0;
+            if (!preserveImageOnlyChoice && UseImageOnlyDefault(game))
+                activity.IsImageOnly = true;
+        }
         private readonly DatabaseService _db;
         private readonly IdeaLoggerService _ideaLogger;
 
@@ -174,6 +199,7 @@ namespace Bannister.Services
                 IsActive = true,
                 StartDate = DateTime.Now  // Set creation date
             };
+            await ApplyPrivateGameDefaultsAsync(conn, activity, false);
             await conn.InsertAsync(activity);
 
             // Log to ideas
@@ -189,9 +215,11 @@ namespace Bannister.Services
             return activity;
         }
 
-        public async Task<Activity> CreateActivityAsync(Activity activity, bool requireUniqueName = false)
+        public async Task<Activity> CreateActivityAsync(Activity activity, bool requireUniqueName = false,
+            bool preserveImageOnlyChoice = false)
         {
             var conn = await _db.GetConnectionAsync();
+            await ApplyPrivateGameDefaultsAsync(conn, activity, preserveImageOnlyChoice);
             activity.IsActive = true;
             if (requireUniqueName)
             {

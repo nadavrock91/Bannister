@@ -48,6 +48,9 @@ public class Game
     /// </summary>
     public int GameVisibility { get; set; } = 1;
 
+    /// <summary>Null inherits the device's default for new activities in private games.</summary>
+    public bool? NewPrivateActivitiesImageOnly { get; set; }
+
     /// <summary>Whether milestone escalation caps are enforced for this game.</summary>
     public bool UseEscalationCaps { get; set; } = false;
 

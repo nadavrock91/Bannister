@@ -25,7 +25,10 @@ public sealed class LevelCapsPage : ModeThemedPage
             LevelCapRequirementType.TotalDays => "Total days",
             _ => "Streak"
         };
-        public string Requirement => Activity?.Name ?? EscalationCapService.PlainRequirementText(Escalation!.Cap, Escalation.TargetActivity);
+        public Activity? RequirementActivity => Activity ?? Escalation?.TargetActivity;
+        public string Requirement => RequirementActivity?.IsImageOnly == true
+            ? ActivityNameView.Text(RequirementActivity)
+            : Activity?.Name ?? EscalationCapService.PlainRequirementText(Escalation!.Cap, Escalation.TargetActivity);
         public string Progress => Activity != null
             ? $"streak {Activity.DisplayDayStreak} / {Activity.LevelCapStreakRequired}"
             : Escalation!.ProgressText;
@@ -199,10 +202,10 @@ public sealed class LevelCapsPage : ModeThemedPage
         foreach (var item in unusual)
         {
             var activity = item.Activity;
-            body.Children.Add(CardText(
-                $"{visibleGames[activity.Game]} · {activity.Name}" +
+            body.Children.Add(CardText(visibleGames[activity.Game] +
                 (activity.IsActive ? "" : " (inactive)"), 14, ThemeKey.CardText1,
                 FontAttributes.Bold));
+            body.Children.Add(ActivityNameView.Create(this, activity));
             body.Children.Add(CardText(
                 $"{activity.RewardType}: flat {activity.ExpGain}, percent {activity.PercentOfLevel}, " +
                 $"cutoff Lv {activity.PercentCutoffLevel}, multiplier {activity.Multiplier}, " +
@@ -568,6 +571,8 @@ public sealed class LevelCapsPage : ModeThemedPage
             .WithSortableTextColumn("Marker", index => _visibleRows[index].IsEscalation ? "Escalation" : "Legacy")
             .WithWrappedColumn("Status", 360)
             .WithWrappedColumn("Requirement", 300)
+            .WithCellView((index, column) => column == 3 && _visibleRows[index].RequirementActivity?.IsImageOnly == true
+                ? ActivityNameView.Create(this, _visibleRows[index].RequirementActivity!) : null)
             .WithFillColumn("Requirement")
             .WithRowBackgroundColor(index => _visibleRows[index].Evaluation.IsBlocking
                 ? AppColors.Get(ThemeKey.ErrorBackground)
@@ -761,6 +766,15 @@ public sealed class LevelCapsPage : ModeThemedPage
             body.Children.Add(CardText("Activity", 12, ThemeKey.CardText2, FontAttributes.Bold));
             activityPicker = InputPicker("Choose an activity");
             body.Children.Add(activityPicker);
+            var activityVisual = new VerticalStackLayout { Spacing = 3 };
+            body.Children.Add(activityVisual);
+            activityPicker.SelectedIndexChanged += (_, _) =>
+            {
+                activityVisual.Children.Clear();
+                int selected = activityPicker.SelectedIndex;
+                if (selected >= 0 && selected < candidates.Count)
+                    activityVisual.Children.Add(ActivityNameView.Create(this, candidates[selected]));
+            };
 
             void RefreshActivities()
             {
@@ -770,7 +784,7 @@ public sealed class LevelCapsPage : ModeThemedPage
                     .Where(activity => string.Equals(activity.Game, selectedGame, StringComparison.OrdinalIgnoreCase) && !activity.HasLevelCap)
                     .OrderBy(activity => activity.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList();
-                activityPicker.ItemsSource = candidates.Select(activity => activity.Name).ToList();
+                activityPicker.ItemsSource = candidates.Select(activity => ActivityNameView.Text(activity)).ToList();
                 activityPicker.SelectedIndex = candidates.Count > 0 ? 0 : -1;
             }
 

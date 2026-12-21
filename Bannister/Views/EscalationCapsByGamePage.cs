@@ -21,10 +21,10 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
                     return $"{ExpService.CapStatusText(Cap.Cap.Level, TotalExp)} · " +
                         (Cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp
                             ? "Set up requirement"
-                            : $"{EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}");
+                            : $"{(Cap.TargetActivity?.IsImageOnly == true ? ActivityNameView.Text(Cap.TargetActivity) : EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity))} · {Cap.ProgressText}");
                 if (Cap.Cap.LiftedAt.HasValue) return "Lifted";
                 if (Cap.IsStale) return Cap.RenewalText;
-                string status = $"Set up · {EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity)} · {Cap.ProgressText}";
+                string status = $"Set up · {(Cap.TargetActivity?.IsImageOnly == true ? ActivityNameView.Text(Cap.TargetActivity) : EscalationCapService.PlainRequirementText(Cap.Cap, Cap.TargetActivity))} · {Cap.ProgressText}";
                 return Cap.RenewalText.Length > 0 ? $"{status} · {Cap.RenewalText}" : status;
             }
         }
@@ -183,6 +183,13 @@ public sealed class EscalationCapsByGamePage : ModeThemedPage
 
     private View? Cell(Row row, int column)
     {
+        if (column == 4 && row.Cap?.TargetActivity?.IsImageOnly == true)
+        {
+            var stack = new VerticalStackLayout { Spacing = 2 };
+            stack.Children.Add(ActivityNameView.Create(this, row.Cap.TargetActivity));
+            stack.Children.Add(Text(row.Status, ThemeKey.CardText2, 12));
+            return stack;
+        }
         if (column == 1)
         {
             var toggle = new Switch { IsToggled = row.Game.UseEscalationCaps, IsEnabled = !_db.IsReadOnly,

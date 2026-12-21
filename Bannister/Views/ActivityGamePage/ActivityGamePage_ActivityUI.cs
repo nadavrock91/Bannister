@@ -103,8 +103,26 @@ public partial class ActivityGamePage
             VerticalOptions = LayoutOptions.Center,
             HorizontalOptions = LayoutOptions.Center
         };
-        Grid.SetColumn(lblPageInfo, 1);
-        navGrid.Children.Add(lblPageInfo);
+        var categoryHeader = new HorizontalStackLayout { Spacing = 4,
+            HorizontalOptions = LayoutOptions.Center };
+        categoryHeader.Children.Add(lblPageInfo);
+        _categoryThumbnail = new ContentView { VerticalOptions = LayoutOptions.Center };
+        categoryHeader.Children.Add(_categoryThumbnail);
+        _categoryRevealButton = (new Button { Text = "👁", IsVisible = false,
+            Padding = new Thickness(4, 0), HeightRequest = 32 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _categoryRevealButton.Clicked += (_, _) =>
+        {
+            string? category = _tempNonNavigableCategory ??
+                (_currentCategoryIndex >= 0 && _currentCategoryIndex < _navigableCategories.Count
+                    ? _navigableCategories[_currentCategoryIndex] : null);
+            _revealedCategory = _revealedCategory == category ? null : category;
+            UpdateCategoryDisplay();
+        };
+        categoryHeader.Children.Add(_categoryRevealButton);
+        Grid.SetColumn(categoryHeader, 1);
+        navGrid.Children.Add(categoryHeader);
 
         btnNextPage = (new Button
         {
@@ -399,6 +417,23 @@ public partial class ActivityGamePage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText3, classifyPageText: true);
         nameLabel.SetBinding(Label.TextProperty, "Name");
         grid.Children.Add(nameLabel);
+        if (activity.Activity.IsImageOnly)
+        {
+            if (string.IsNullOrWhiteSpace(activity.Activity.ImagePath))
+                grid.Children.Add((new Label { Text = "🔒 Private activity",
+                    HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+            var show = (new Button { Text = "👁", Padding = new Thickness(4, 0),
+                HeightRequest = 30, HorizontalOptions = LayoutOptions.End,
+                VerticalOptions = LayoutOptions.End })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            show.Clicked += (_, _) => nameLabel.IsVisible = !nameLabel.IsVisible;
+            EventHandler hide = (_, _) => nameLabel.IsVisible = false;
+            Disappearing += hide;
+            grid.Unloaded += (_, _) => Disappearing -= hide;
+            grid.Children.Add(show);
+        }
 
         if (activity.Activity.IsZeroCount)
         {

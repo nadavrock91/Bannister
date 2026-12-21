@@ -330,61 +330,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
         _forgotButton.Opacity = enabled ? 1.0 : 0.6;
     }
 
-    private static View BuildActivityVisual(Activity activity)
-    {
-        if (activity.IsImageOnly && !string.IsNullOrWhiteSpace(activity.ImagePath))
-        {
-            var stack = new VerticalStackLayout { Spacing = 4 };
-            var img = new Image
-            {
-                Source = ImageSource.FromFile(ResolveImagePath(activity.ImagePath)),
-                WidthRequest = 60,
-                HeightRequest = 60,
-                Aspect = Aspect.AspectFill
-            };
-            stack.Children.Add(img);
-
-            var nameLabel = (new Label
-            {
-                Text = activity.Name,
-                FontSize = 11,
-                IsVisible = false,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true);
-            var expandLabel = (new Label
-            {
-                Text = "▼ show name",
-                FontSize = 10
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3, classifyPageText: true);
-            var tap = new TapGestureRecognizer();
-            tap.Tapped += (_, _) =>
-            {
-                nameLabel.IsVisible = !nameLabel.IsVisible;
-                expandLabel.Text = nameLabel.IsVisible ? "▲ hide" : "▼ show name";
-            };
-            expandLabel.GestureRecognizers.Add(tap);
-            stack.Children.Add(expandLabel);
-            stack.Children.Add(nameLabel);
-            return stack;
-        }
-
-        return (new Label
-        {
-            Text = activity.Name,
-            FontSize = 18,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
-    }
-
-    private static string? ResolveImagePath(string? storedPath)
-    {
-        if (string.IsNullOrWhiteSpace(storedPath)) return null;
-        if (Path.IsPathRooted(storedPath) && File.Exists(storedPath)) return storedPath;
-        var filename = Path.IsPathRooted(storedPath) ? Path.GetFileName(storedPath) : storedPath;
-        var fullPath = Path.Combine(FileSystem.AppDataDirectory, "ActivityImages", filename);
-        return File.Exists(fullPath) ? fullPath : null;
-    }
+    private View BuildActivityVisual(Activity activity) => ActivityNameView.Create(this, activity);
 
     private async void OnAcceptPenaltyClicked(object sender, EventArgs e)
     {
@@ -400,7 +346,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
             {
                 await ExpAwarder.Current.ApplyAdjustmentAsync(_auth.CurrentUsername, _gameId, $"{activity.Name} (Streak Broken)", penalty, activity.Id);
                 _totalPenalty += penalty;
-                _penaltyDetails.Add($"{activity.Name}: {brokenStreak} day streak → {penalty} EXP");
+                _penaltyDetails.Add($"{ActivityNameView.Text(activity)}: {brokenStreak} day streak → {penalty} EXP");
             }
 
             // Check for level down
@@ -455,7 +401,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
 
             string missedDate = DateTime.Now.AddDays(-1).ToString("MMM dd");
             await DisplayAlert("Streak Restored", 
-                $"'{activity.Name}' streak of {brokenStreak} days has been restored.\n\nReason: {missedDate} excluded", 
+                $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days has been restored.\n\nReason: {missedDate} excluded",
                 "OK");
 
             MoveToNext();
@@ -507,13 +453,13 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
                     activity.Id);
                     
                 await DisplayAlert("Streak Restored + EXP Awarded", 
-                    $"'{activity.Name}' streak of {brokenStreak} days has been restored.\n\n+{expAmount} EXP awarded for {missedDate}", 
+                    $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days has been restored.\n\n+{expAmount} EXP awarded for {missedDate}",
                     "OK");
             }
             else
             {
                 await DisplayAlert("Streak Restored", 
-                    $"'{activity.Name}' streak of {brokenStreak} days has been restored.\n\nReason: Retroactive log for {missedDate}", 
+                    $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days has been restored.\n\nReason: Retroactive log for {missedDate}",
                     "OK");
             }
 
@@ -573,7 +519,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
 
             string missedDate = DateTime.Now.AddDays(-1).ToString("MMM dd");
             await DisplayAlert("Streak Restored + Changed to Weekly",
-                $"'{activity.Name}' streak of {brokenStreak} days restored.\n\n" +
+                $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days restored.\n\n" +
                 $"Now displays only on {picked}s.",
                 "OK");
 

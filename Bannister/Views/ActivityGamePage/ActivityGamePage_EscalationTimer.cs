@@ -242,14 +242,7 @@ public partial class ActivityGamePage
                 // Activity info
                 var infoStack = new VerticalStackLayout { Spacing = 2 };
                 
-                var nameLabel = (new Label
-                {
-                    Text = activity.Name,
-                    FontSize = 12,
-                    FontAttributes = FontAttributes.Bold,
-                    LineBreakMode = LineBreakMode.TailTruncation
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText3, classifyPageText: true);
-                infoStack.Children.Add(nameLabel);
+                infoStack.Children.Add(ActivityNameView.Create(this, activity));
 
                 var detailLabel = (new Label
                 {
@@ -353,13 +346,16 @@ public partial class ActivityGamePage
                     cap.IsStale || cap.Evaluation.State == LevelCapState.WillBlock
                         ? ThemeKey.WarningBackground : ThemeKey.SuccessBackground);
                 var capStack = new VerticalStackLayout { Spacing = 2 };
-                capStack.Children.Add((new Label
-                {
-                    Text = EscalationCapService.PlainRequirementText(cap.Cap, cap.TargetActivity),
-                    FontSize = 16,
-                    FontAttributes = FontAttributes.Bold,
-                    LineBreakMode = LineBreakMode.WordWrap
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                if (cap.TargetActivity?.IsImageOnly == true)
+                    capStack.Children.Add(ActivityNameView.Create(this, cap.TargetActivity));
+                else
+                    capStack.Children.Add((new Label
+                    {
+                        Text = EscalationCapService.PlainRequirementText(cap.Cap, cap.TargetActivity),
+                        FontSize = 16,
+                        FontAttributes = FontAttributes.Bold,
+                        LineBreakMode = LineBreakMode.WordWrap
+                    }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
                 capStack.Children.Add((new Label
                 {
                     Text = cap.Cap.RequirementType == LevelCapRequirementType.Streak
@@ -473,6 +469,18 @@ public partial class ActivityGamePage
             IsEnabled = !_db.IsReadOnly
         };
         body.Children.Add(toggle);
+        body.Children.Add((new Label
+        {
+            Text = "New private activities are image-only",
+            FontSize = 14,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        var imageOnlyToggle = new Switch
+        {
+            IsToggled = _game.NewPrivateActivitiesImageOnly ?? ActivityService.PrivateImageOnlyDefault,
+            IsEnabled = !_db.IsReadOnly
+        };
+        body.Children.Add(imageOnlyToggle);
         var save = (new Button { Text = "Save", CornerRadius = 8 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
@@ -488,6 +496,7 @@ public partial class ActivityGamePage
         {
             if (_db.IsReadOnly) return;
             _game.UseEscalationCaps = toggle.IsToggled;
+            _game.NewPrivateActivitiesImageOnly = imageOnlyToggle.IsToggled;
             await _games.UpdateGameAsync(_game);
             popup?.Close();
             if (_game.UseEscalationCaps)
@@ -495,7 +504,7 @@ public partial class ActivityGamePage
             await RefreshLevelCapsPanelAsync();
         };
         popup = ViewportPopup.Show(this, body, footer,
-            (new Label { Text = "Escalation caps", FontSize = 19, FontAttributes = FontAttributes.Bold })
+            (new Label { Text = "Game settings", FontSize = 19, FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 520, 420);
     }
 

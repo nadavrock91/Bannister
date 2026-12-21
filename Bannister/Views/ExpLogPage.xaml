@@ -51,6 +51,8 @@
                                         </Image.Source>
                                     </Image>
                                     <Label Grid.Column="0" Text="{Binding ActivityName}" IsVisible="{Binding ShowName}" FontSize="16" FontAttributes="Bold" TextColor="{DynamicResource ModeCardText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText1" />
+                                    <Label Grid.Column="0" Text="🔒 Private activity" IsVisible="{Binding ShowPlaceholder}" FontSize="14" TextColor="{DynamicResource ModeCardText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText2" />
+                                    <Button Grid.Column="0" Text="👁" IsVisible="{Binding IsImageOnly}" HorizontalOptions="End" WidthRequest="34" HeightRequest="32" Padding="2,0" Clicked="OnRevealClicked" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
                                     <Label Grid.Column="1" Text="{Binding ExpText}" FontSize="16" FontAttributes="Bold" TextColor="{Binding ExpColor}" />
                                 </Grid>
                                 
