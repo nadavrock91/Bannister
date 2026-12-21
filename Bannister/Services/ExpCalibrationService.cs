@@ -27,10 +27,12 @@ public sealed class ExpCalibrationService(
     {
         try
         {
-            var conn = await db.GetConnectionAsync();
-            return (await conn.Table<ExpCalibrationIteration>()
-                .Where(item => item.Username == username && item.GameId == gameId)
-                .ToListAsync()).OrderByDescending(item => item.Id).ToList();
+            var rows = db.IsReadOnly
+                ? await db.ReadExistingColumnsAsync<ExpCalibrationIteration>(
+                    "WHERE [Username] = ? AND [GameId] = ?", username, gameId)
+                : await (await db.GetConnectionAsync()).Table<ExpCalibrationIteration>()
+                    .Where(item => item.Username == username && item.GameId == gameId).ToListAsync();
+            return rows.OrderByDescending(item => item.Id).ToList();
         }
         catch (SQLiteException ex) when (db.IsReadOnly &&
             (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) ||

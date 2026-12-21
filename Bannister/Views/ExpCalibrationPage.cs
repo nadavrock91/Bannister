@@ -441,7 +441,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         var rows = _history.Select(item => new List<string>
         {
             item.CreatedAt.ToLocalTime().ToString("g"), item.Kind,
-            item.Summary, item.BeforeLevel.ToString(), item.AfterLevel.ToString(), "Undo to before this"
+            HistorySummary(item, HistoryDetails(item)), item.BeforeLevel.ToString(), item.AfterLevel.ToString(), "Details / Undo"
         }).ToList();
         if (_grid != null) { _grid.SetData(headers, rows); return; }
         var grid = DataGridView.Create(headers, rows)
@@ -453,12 +453,113 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             .WithSortableNumberColumn("Level after", index => _history[index].AfterLevel)
             .WithWrappedColumn("Summary", 350)
             .WithFillColumn("Summary")
-            .WithCellView((index, column) => column == 5 ? UndoButton(_history[index]) : null)
+            .WithCellView((index, column) => column == 5 ? HistoryActions(_history[index], HistoryDetails(_history[index])) : null)
             .Build();
         _grid = grid;
         grid.WidthRequest = Math.Max(800, Width - 40);
         _historyHost.Children.Clear();
         _historyHost.Children.Add(grid);
+    }
+
+    private ExpCalibrationHistoryDetails HistoryDetails(ExpCalibrationIteration item) =>
+        ExpAwarder.GetHistoryDetails(item,
+            item.RestoredIterationId is int targetId
+                ? _history.FirstOrDefault(candidate => candidate.Id == targetId) : null);
+
+    private static string HistorySummary(ExpCalibrationIteration iteration, ExpCalibrationHistoryDetails details) =>
+        details.Limitations.Count > 0 && details.Activities.Count == 0 &&
+            string.IsNullOrWhiteSpace(iteration.DetailsJson)
+            ? "Details not recorded"
+            : $"{details.Activities.Count} activities {(iteration.Kind == "Undo" ? "restored" : "changed")} · " +
+                (details.Scope == "Meaningful until level only" ? "Meaningful until level" : details.Scope);
+
+    private View HistoryActions(ExpCalibrationIteration iteration, ExpCalibrationHistoryDetails details)
+    {
+        var show = Button("Details", ThemeKey.InfoButtonBackground);
+        show.Clicked += (_, _) => ShowHistoryDetails(iteration, details);
+        return new HorizontalStackLayout { Spacing = 6, Children = { show, UndoButton(iteration) } };
+    }
+
+    private void ShowHistoryDetails(ExpCalibrationIteration iteration, ExpCalibrationHistoryDetails details)
+    {
+        var body = new VerticalStackLayout { Spacing = 9 };
+        body.Children.Add(Card($"Level: {details.BeforeEffectiveLevel ?? iteration.BeforeLevel} → " +
+            $"{details.AfterEffectiveLevel ?? iteration.AfterLevel}", 14));
+        body.Children.Add(Card($"Total EXP: {iteration.BeforeTotalExp:N0} → {iteration.AfterTotalExp:N0}", 14));
+        if (details.BeforeHeldExp is int heldBefore && details.AfterHeldExp is int heldAfter &&
+            (heldBefore != 0 || heldAfter != 0))
+            body.Children.Add(Card($"Held EXP: {heldBefore:N0} → {heldAfter:N0}", 14));
+        foreach (string limitation in details.Limitations)
+            body.Children.Add(Card(limitation, 12));
+        body.Children.Add(Card($"{details.Activities.Count} activities changed", 15));
+        foreach (var activity in details.Activities)
+        {
+            var card = new VerticalStackLayout { Spacing = 5 };
+            card.Children.Add(Card(activity.ActivityName, 14));
+            var table = new Grid { ColumnSpacing = 8, RowSpacing = 3,
+                ColumnDefinitions = { new(GridLength.Star), new(GridLength.Star), new(GridLength.Star) } };
+            for (int row = 0; row <= activity.Fields.Count; row++)
+                table.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            AddCell("Field", 0, 0);
+            AddCell("Old", 0, 1);
+            AddCell("New", 0, 2);
+            for (int index = 0; index < activity.Fields.Count; index++)
+            {
+                var field = activity.Fields[index];
+                AddCell(field.Field, index + 1, 0);
+                AddCell(field.Before, index + 1, 1);
+                AddCell(field.After, index + 1, 2);
+            }
+            card.Children.Add(table);
+            if (!string.IsNullOrWhiteSpace(activity.Reason))
+                card.Children.Add(Card("LLM reason: " + activity.Reason, 12));
+            body.Children.Add((new Microsoft.Maui.Controls.Frame { Padding = 10, Content = card })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface)
+                .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator));
+            void AddCell(string value, int row, int column)
+            {
+                var label = Card(value, row == 0 ? 12 : 11);
+                Grid.SetRow(label, row);
+                Grid.SetColumn(label, column);
+                table.Children.Add(label);
+            }
+        }
+        if (details.LogDetailsRecorded)
+        {
+            body.Children.Add(Card($"Historical EXP logs: {details.Logs.Count} changed · {details.LogExpDifference:+#;-#;0} EXP difference", 13));
+            if (details.Logs.Count > 0)
+            {
+                var toggle = Button($"Show {details.Logs.Count} log changes", ThemeKey.SecondaryButtonBackground);
+                var logHost = new VerticalStackLayout { Spacing = 4, IsVisible = false };
+                int shown = 0;
+                var more = Button("Show next 50", ThemeKey.SecondaryButtonBackground);
+                more.Clicked += (_, _) => AddLogs();
+                toggle.Clicked += (_, _) =>
+                {
+                    logHost.IsVisible = !logHost.IsVisible;
+                    toggle.Text = logHost.IsVisible ? "Hide log changes" : $"Show {details.Logs.Count} log changes";
+                    if (logHost.IsVisible && shown == 0) AddLogs();
+                };
+                body.Children.Add(toggle);
+                body.Children.Add(logHost);
+                void AddLogs()
+                {
+                    logHost.Children.Remove(more);
+                    foreach (var log in details.Logs.Skip(shown).Take(50))
+                        logHost.Children.Add(Card($"{log.LoggedAt.ToLocalTime():g} · {log.ActivityName}: " +
+                            $"{log.BeforeExp?.ToString() ?? "—"} → {log.AfterExp?.ToString() ?? "—"} EXP", 11));
+                    shown = Math.Min(shown + 50, details.Logs.Count);
+                    more.IsVisible = shown < details.Logs.Count;
+                    if (more.IsVisible) logHost.Children.Add(more);
+                }
+            }
+        }
+        else body.Children.Add(Card("Historical EXP log changes: details not recorded for this calibration.", 12));
+        var close = Button("Close", ThemeKey.SecondaryButtonBackground);
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) => popup?.Close();
+        string heading = $"{iteration.CreatedAt.ToLocalTime():g} · {details.Scope}";
+        popup = ViewportPopup.Show(this, body, close, Card(heading, 18), 900, 760);
     }
 
     private View UndoButton(ExpCalibrationIteration iteration)

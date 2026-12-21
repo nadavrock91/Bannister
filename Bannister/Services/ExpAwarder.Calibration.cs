@@ -69,6 +69,8 @@ public sealed partial class ExpAwarder
                 var snapshot = Capture(connection, preview.Username, preview.GameId);
                 if (Fingerprint(snapshot) != preview.BaselineFingerprint)
                     throw new InvalidOperationException("EXP history or activity settings changed since preview. Preview again before applying.");
+                int beforeHeld = Math.Max(0, preview.BeforeTotalExp - ExpService.EffectiveTotalExp(
+                    connection, preview.Username, preview.GameId, preview.BeforeTotalExp));
                 iteration = new ExpCalibrationIteration
                 {
                     Username = preview.Username, GameId = preview.GameId,
@@ -85,30 +87,7 @@ public sealed partial class ExpAwarder
                 {
                     var activity = connection.Find<Activity>(change.ActivityId)
                         ?? throw new InvalidOperationException($"Activity {change.ActivityId} was removed.");
-                    string? rewardError = ResolveFixedCalibrationReward(change,
-                        activity.MeaningfulUntilLevel, out int meaningfulLevel, out int flatExp);
-                    if (rewardError != null) throw new InvalidOperationException(rewardError);
-                    if (change.MeaningfulLevelOnly)
-                    {
-                        if (activity.RewardType != "Fixed")
-                            throw new InvalidOperationException($"{activity.Name} is not a Fixed reward activity.");
-                        activity.MeaningfulUntilLevel = meaningfulLevel;
-                        activity.ExpGain = flatExp;
-                        activity.IsCustomExpOverride = false;
-                        connection.Update(activity);
-                        continue;
-                    }
-                    activity.RewardType = change.RewardType;
-                    activity.MeaningfulUntilLevel = meaningfulLevel;
-                    activity.ExpGain = flatExp;
-                    activity.IsCustomExpOverride = change.RewardType == "Fixed" &&
-                        change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase);
-                    activity.PercentOfLevel = change.PercentOfLevel;
-                    activity.PercentCutoffLevel = change.PercentCutoffLevel;
-                    activity.Multiplier = change.Multiplier;
-                    var stopError = change.ResolveStopLevel(activity.StopsContributingAtLevel, out int? newStop);
-                    if (stopError != null) throw new InvalidOperationException(stopError);
-                    activity.StopsContributingAtLevel = newStop;
+                    ApplyActivityChange(activity, change);
                     connection.Update(activity);
                 }
                 foreach (var row in preview.ReplayedLogs)
@@ -125,6 +104,12 @@ public sealed partial class ExpAwarder
                     connection.Update(state);
                 }
                 ExpService.RefreshCapPeriods(connection, preview.Username, preview.GameId);
+                var after = Capture(connection, preview.Username, preview.GameId);
+                int afterHeld = Math.Max(0, preview.AfterTotalExp - ExpService.EffectiveTotalExp(
+                    connection, preview.Username, preview.GameId, preview.AfterTotalExp));
+                iteration.DetailsJson = JsonSerializer.Serialize(BuildHistoryDetails(snapshot, after,
+                    preview.Changes, beforeHeld, afterHeld));
+                connection.Update(iteration);
             });
             return iteration!;
         }
@@ -145,6 +130,9 @@ public sealed partial class ExpAwarder
                     item.Id == iterationId && item.Username == username && item.GameId == gameId)
                     ?? throw new InvalidOperationException("Calibration iteration not found.");
                 var before = Capture(connection, username, gameId);
+                int beforeStored = before.State?.TotalExp ?? 0;
+                int beforeHeld = Math.Max(0, beforeStored - ExpService.EffectiveTotalExp(
+                    connection, username, gameId, beforeStored));
                 var restored = JsonSerializer.Deserialize<CalibrationSnapshot>(target.BeforeSnapshotJson)
                     ?? throw new InvalidOperationException("Calibration snapshot is unreadable.");
                 int afterTotal = restored.State?.TotalExp ?? 0;
@@ -188,6 +176,12 @@ public sealed partial class ExpAwarder
                     connection.Update(activity);
                 }
                 ExpService.RefreshCapPeriods(connection, username, gameId);
+                var after = Capture(connection, username, gameId);
+                int afterHeld = Math.Max(0, afterTotal - ExpService.EffectiveTotalExp(
+                    connection, username, gameId, afterTotal));
+                undo.DetailsJson = JsonSerializer.Serialize(BuildHistoryDetails(before, after,
+                    [], beforeHeld, afterHeld, scope: "Undo · " + ScopeFromJson(target.AppliedChangesJson)));
+                connection.Update(undo);
             });
             return undo!;
         }
@@ -205,17 +199,191 @@ public sealed partial class ExpAwarder
         return new CalibrationSnapshot
         {
             State = state, Logs = logs,
-            Activities = activityRows.Select(item => new ActivityExpSetting
-            {
-                Id = item.Id, Name = item.Name, RewardType = item.RewardType,
-                ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
-                PercentOfLevel = item.PercentOfLevel,
-                StopsContributingAtLevel = item.StopsContributingAtLevel,
-                MeaningfulUntilLevel = item.MeaningfulUntilLevel,
-                PercentCutoffLevel = item.PercentCutoffLevel, Multiplier = item.Multiplier,
-                IsZeroCount = item.IsZeroCount
-            }).ToList()
+            Activities = activityRows.Select(CaptureSetting).ToList()
         };
+    }
+
+    private static ActivityExpSetting CaptureSetting(Activity item) => new()
+    {
+        Id = item.Id, Name = item.Name, RewardType = item.RewardType,
+        ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
+        PercentOfLevel = item.PercentOfLevel,
+        StopsContributingAtLevel = item.StopsContributingAtLevel,
+        MeaningfulUntilLevel = item.MeaningfulUntilLevel,
+        PercentCutoffLevel = item.PercentCutoffLevel, Multiplier = item.Multiplier,
+        IsZeroCount = item.IsZeroCount
+    };
+
+    private static Activity AsActivity(ActivityExpSetting item) => new()
+    {
+        Id = item.Id, Name = item.Name, RewardType = item.RewardType,
+        ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
+        PercentOfLevel = item.PercentOfLevel,
+        StopsContributingAtLevel = item.StopsContributingAtLevel,
+        MeaningfulUntilLevel = item.MeaningfulUntilLevel,
+        PercentCutoffLevel = item.PercentCutoffLevel, Multiplier = item.Multiplier,
+        IsZeroCount = item.IsZeroCount
+    };
+
+    private static void ApplyActivityChange(Activity activity, ExpCalibrationChange change)
+    {
+        string? error = ResolveFixedCalibrationReward(change,
+            activity.MeaningfulUntilLevel, out int meaningfulLevel, out int flatExp);
+        if (error != null) throw new InvalidOperationException(error);
+        if (change.MeaningfulLevelOnly)
+        {
+            if (activity.RewardType != "Fixed")
+                throw new InvalidOperationException($"{activity.Name} is not a Fixed reward activity.");
+            activity.MeaningfulUntilLevel = meaningfulLevel;
+            activity.ExpGain = flatExp;
+            activity.IsCustomExpOverride = false;
+            return;
+        }
+        activity.RewardType = change.RewardType;
+        activity.MeaningfulUntilLevel = meaningfulLevel;
+        activity.ExpGain = flatExp;
+        activity.IsCustomExpOverride = change.RewardType == "Fixed" &&
+            change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase);
+        activity.PercentOfLevel = change.PercentOfLevel;
+        activity.PercentCutoffLevel = change.PercentCutoffLevel;
+        activity.Multiplier = change.Multiplier;
+        string? stopError = change.ResolveStopLevel(activity.StopsContributingAtLevel, out int? newStop);
+        if (stopError != null) throw new InvalidOperationException(stopError);
+        activity.StopsContributingAtLevel = newStop;
+    }
+
+    private static ExpCalibrationHistoryDetails BuildHistoryDetails(CalibrationSnapshot before,
+        CalibrationSnapshot after, IReadOnlyList<ExpCalibrationChange> changes,
+        int? beforeHeld, int? afterHeld, string? scope = null, bool logDetailsRecorded = true,
+        bool customFlagRecorded = true)
+    {
+        var details = new ExpCalibrationHistoryDetails
+        {
+            Scope = scope ?? (changes.Count > 0 && changes.All(item => item.MeaningfulLevelOnly)
+                ? "Meaningful until level only" : "Full calibration"),
+            BeforeHeldExp = beforeHeld, AfterHeldExp = afterHeld,
+            BeforeEffectiveLevel = beforeHeld is int firstHeld
+                ? ExpEngine.GetProgress((before.State?.TotalExp ?? 0) - firstHeld).level : null,
+            AfterEffectiveLevel = afterHeld is int lastHeld
+                ? ExpEngine.GetProgress((after.State?.TotalExp ?? 0) - lastHeld).level : null,
+            LogDetailsRecorded = logDetailsRecorded
+        };
+        var beforeById = before.Activities.ToDictionary(item => item.Id);
+        var reasons = changes.ToDictionary(item => item.ActivityId, item => item.Reason);
+        foreach (var current in after.Activities)
+        {
+            if (!beforeById.TryGetValue(current.Id, out var old)) continue;
+            var fields = new List<ExpCalibrationFieldDetail>();
+            void Add(string label, object? left, object? right)
+            {
+                string previous = left?.ToString() ?? "None";
+                string next = right?.ToString() ?? "None";
+                if (previous != next) fields.Add(new(label, previous, next));
+            }
+            Add("Reward type", old.RewardType, current.RewardType);
+            Add("Meaningful until level", old.MeaningfulUntilLevel, current.MeaningfulUntilLevel);
+            Add("EXP gain", old.ExpGain, current.ExpGain);
+            if (customFlagRecorded)
+                Add("Custom override", old.IsCustomExpOverride ? "On" : "Off",
+                    current.IsCustomExpOverride ? "On" : "Off");
+            Add("Percent of level", old.PercentOfLevel, current.PercentOfLevel);
+            Add("Stop scaling at level", old.PercentCutoffLevel, current.PercentCutoffLevel);
+            Add("Stops giving EXP at level", old.StopsContributingAtLevel, current.StopsContributingAtLevel);
+            Add("Multiplier", old.Multiplier, current.Multiplier);
+            if (fields.Count == 0) continue;
+            string name = ExpCalibrationService.ActivityDisplayName(new Activity { Name = current.Name.Length > 0 ? current.Name : old.Name });
+            if (name.Length == 0) name = $"Activity #{current.Id}";
+            details.Activities.Add(new(current.Id, name, fields,
+                reasons.GetValueOrDefault(current.Id) ?? ""));
+        }
+        if (logDetailsRecorded)
+        {
+            var oldLogs = before.Logs.ToDictionary(item => item.Id);
+            var newLogs = after.Logs.ToDictionary(item => item.Id);
+            foreach (int id in oldLogs.Keys.Union(newLogs.Keys).OrderBy(item => item))
+            {
+                oldLogs.TryGetValue(id, out var old);
+                newLogs.TryGetValue(id, out var current);
+                if (old?.DeltaExp == current?.DeltaExp) continue;
+                var source = current ?? old!;
+                string name = ExpCalibrationService.ActivityDisplayName(new Activity { Name = source.ActivityName });
+                details.Logs.Add(new(id, source.LoggedAt, name.Length == 0 ? $"Activity #{source.ActivityId}" : name,
+                    old?.DeltaExp, current?.DeltaExp));
+            }
+        }
+        return details;
+    }
+
+    private static string ScopeFromJson(string changesJson)
+    {
+        try
+        {
+            var changes = JsonSerializer.Deserialize<List<ExpCalibrationChange>>(changesJson);
+            return changes is { Count: > 0 } && changes.All(item => item.MeaningfulLevelOnly)
+                ? "Meaningful until level only" : "Full calibration";
+        }
+        catch (JsonException) { return "Full calibration"; }
+    }
+
+    public static ExpCalibrationHistoryDetails GetHistoryDetails(ExpCalibrationIteration iteration,
+        ExpCalibrationIteration? restoredTarget)
+    {
+        if (!string.IsNullOrWhiteSpace(iteration.DetailsJson))
+        {
+            try
+            {
+                var recorded = JsonSerializer.Deserialize<ExpCalibrationHistoryDetails>(iteration.DetailsJson);
+                if (recorded != null) return recorded;
+            }
+            catch (JsonException) { }
+        }
+        var unavailable = new ExpCalibrationHistoryDetails
+        {
+            Scope = iteration.Kind == "Undo" ? "Undo · " + ScopeFromJson(iteration.AppliedChangesJson)
+                : ScopeFromJson(iteration.AppliedChangesJson),
+            Limitations = ["Details not recorded for this calibration."]
+        };
+        try
+        {
+            var before = JsonSerializer.Deserialize<CalibrationSnapshot>(iteration.BeforeSnapshotJson);
+            if (before == null) return unavailable;
+            if (iteration.Kind == "Undo")
+            {
+                if (restoredTarget == null) return unavailable;
+                var restored = JsonSerializer.Deserialize<CalibrationSnapshot>(restoredTarget.BeforeSnapshotJson);
+                if (restored == null) return unavailable;
+                var undoDetails = BuildHistoryDetails(before, restored, [], null, null,
+                    scope: "Undo · " + ScopeFromJson(iteration.AppliedChangesJson),
+                    customFlagRecorded: iteration.BeforeSnapshotJson.Contains("\"IsCustomExpOverride\"", StringComparison.Ordinal) &&
+                        restoredTarget.BeforeSnapshotJson.Contains("\"IsCustomExpOverride\"", StringComparison.Ordinal));
+                undoDetails.Limitations.Add("Held EXP at the time of this undo was not recorded.");
+                return undoDetails;
+            }
+            var changes = JsonSerializer.Deserialize<List<ExpCalibrationChange>>(iteration.AppliedChangesJson);
+            if (changes == null) return unavailable;
+            var after = new CalibrationSnapshot { State = before.State, Logs = before.Logs,
+                Activities = before.Activities.Select(item => CaptureSetting(AsActivity(item))).ToList() };
+            var afterById = after.Activities.ToDictionary(item => item.Id);
+            foreach (var change in changes)
+            {
+                if (!afterById.TryGetValue(change.ActivityId, out var setting)) continue;
+                var projected = AsActivity(setting);
+                ApplyActivityChange(projected, change);
+                afterById[change.ActivityId] = CaptureSetting(projected);
+            }
+            after.Activities = afterById.Values.OrderBy(item => item.Id).ToList();
+            var details = BuildHistoryDetails(before, after, changes, null, null,
+                logDetailsRecorded: false,
+                customFlagRecorded: iteration.BeforeSnapshotJson.Contains("\"IsCustomExpOverride\"", StringComparison.Ordinal));
+            details.Limitations.Add("Historical EXP log changes and held EXP were not recorded for this calibration.");
+            if (!iteration.BeforeSnapshotJson.Contains("\"IsCustomExpOverride\"", StringComparison.Ordinal))
+                details.Limitations.Add("The previous Custom override flag was not recorded in this snapshot.");
+            return details;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+        {
+            return unavailable;
+        }
     }
 
     private static ExpCalibrationPreview Replay(CalibrationSnapshot snapshot,

@@ -46,6 +46,26 @@ public sealed record ExpCalibrationUnchanged(int LogId, string ActivityName, Dat
     string Reason);
 public sealed record ExpCalibrationActivityTotal(string ActivityName, int BeforeExp, int AfterExp);
 
+public sealed record ExpCalibrationFieldDetail(string Field, string Before, string After);
+public sealed record ExpCalibrationActivityDetail(int ActivityId, string ActivityName,
+    IReadOnlyList<ExpCalibrationFieldDetail> Fields, string Reason);
+public sealed record ExpCalibrationHistoryLogDetail(int LogId, DateTime LoggedAt,
+    string ActivityName, int? BeforeExp, int? AfterExp);
+
+public sealed class ExpCalibrationHistoryDetails
+{
+    public string Scope { get; set; } = "Full calibration";
+    public List<ExpCalibrationActivityDetail> Activities { get; set; } = [];
+    public List<ExpCalibrationHistoryLogDetail> Logs { get; set; } = [];
+    public bool LogDetailsRecorded { get; set; }
+    public int? BeforeHeldExp { get; set; }
+    public int? AfterHeldExp { get; set; }
+    public int? BeforeEffectiveLevel { get; set; }
+    public int? AfterEffectiveLevel { get; set; }
+    public List<string> Limitations { get; set; } = [];
+    public int LogExpDifference => Logs.Sum(log => (log.AfterExp ?? 0) - (log.BeforeExp ?? 0));
+}
+
 public sealed class ExpCalibrationPreview
 {
     public required string Username { get; init; }

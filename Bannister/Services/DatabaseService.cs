@@ -567,6 +567,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<ExpState>();
             await _db!.CreateTableAsync<ExpLog>();
             await _db!.CreateTableAsync<ExpCalibrationIteration>();
+            try { await _db!.ExecuteAsync("ALTER TABLE exp_calibration_iterations ADD COLUMN DetailsJson TEXT NOT NULL DEFAULT ''"); } catch { }
+            await _db!.ExecuteAsync("UPDATE exp_calibration_iterations SET DetailsJson = '' WHERE DetailsJson IS NULL");
             await _db!.CreateTableAsync<Attempt>();
             await _db!.CreateTableAsync<StreakAttempt>();
             await _db!.CreateTableAsync<StreakTargetCompletion>();
