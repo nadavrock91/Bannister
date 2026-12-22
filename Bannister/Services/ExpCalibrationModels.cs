@@ -51,6 +51,8 @@ public sealed record ExpCalibrationActivityDetail(int ActivityId, string Activit
     IReadOnlyList<ExpCalibrationFieldDetail> Fields, string Reason);
 public sealed record ExpCalibrationHistoryLogDetail(int LogId, DateTime LoggedAt,
     string ActivityName, int? BeforeExp, int? AfterExp);
+public sealed record ExpCalibrationLockedActivityDetail(int ActivityId, string ActivityName,
+    bool IsImageOnly);
 
 public sealed class ExpCalibrationHistoryDetails
 {
@@ -58,6 +60,8 @@ public sealed class ExpCalibrationHistoryDetails
     public List<ExpCalibrationActivityDetail> Activities { get; set; } = [];
     public List<ExpCalibrationHistoryLogDetail> Logs { get; set; } = [];
     public bool LogDetailsRecorded { get; set; }
+    public bool LockStateRecorded { get; set; }
+    public List<ExpCalibrationLockedActivityDetail> LockedActivities { get; set; } = [];
     public int? BeforeHeldExp { get; set; }
     public int? AfterHeldExp { get; set; }
     public int? BeforeEffectiveLevel { get; set; }

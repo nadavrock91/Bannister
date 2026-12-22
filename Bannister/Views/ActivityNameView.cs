@@ -3,39 +3,122 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-/// <summary>Displays an activity without exposing image-only names until explicitly revealed.</summary>
+/// <summary>Shows a private activity's image until its own reveal control is used.</summary>
 internal static class ActivityNameView
 {
     public static string Text(Activity? activity) => activity == null ? "Private activity" :
         activity.IsImageOnly ? "🔒 Private activity" : activity.Name;
 
-    public static View Create(Page page, Activity activity, string prefix = "")
+    public static void ShowFullName(ContentPage page, string name)
+    {
+        var content = (new Label { Text = name, LineBreakMode = LineBreakMode.WordWrap,
+            FontSize = 16 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var close = (new Button { Text = "Close", HorizontalOptions = LayoutOptions.End })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        ViewportPopupHandle? popup = null;
+        EventHandler? hide = null;
+        hide = (_, _) =>
+        {
+            popup?.Close();
+            page.Disappearing -= hide;
+        };
+        page.Disappearing += hide;
+        close.Clicked += (_, _) =>
+        {
+            popup?.Close();
+            page.Disappearing -= hide;
+        };
+        popup = ViewportPopup.Show(page, content, close,
+            (new Label { Text = "Activity name", FontSize = 18 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 480, 360);
+    }
+
+    public static View Create(ContentPage page, Activity activity, string prefix = "")
     {
         if (!activity.IsImageOnly)
             return (new Label { Text = prefix + activity.Name, LineBreakMode = LineBreakMode.WordWrap })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
 
-        var row = new HorizontalStackLayout { Spacing = 6, VerticalOptions = LayoutOptions.Center };
-        if (!string.IsNullOrEmpty(prefix))
-            row.Children.Add((new Label { Text = prefix, VerticalOptions = LayoutOptions.Center })
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        // The row has the same height before and after reveal. Auto columns collapse when
+        // the image or full-name button is hidden, leaving the name the remaining width.
+        var row = new Grid
+        {
+            HeightRequest = 56,
+            MaximumHeightRequest = 56,
+            MaximumWidthRequest = 320,
+            HorizontalOptions = LayoutOptions.Fill,
+            VerticalOptions = LayoutOptions.Center,
+            ColumnSpacing = 4,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Auto)
+            }
+        };
         var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity);
-        row.Children.Add(visual is Image ? visual :
-            (new Label { Text = "🔒 Private activity", VerticalOptions = LayoutOptions.Center })
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-        var name = (new Label { Text = activity.Name, IsVisible = false,
-            VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.WordWrap })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-        row.Children.Add(name);
-        var reveal = (new Button { Text = "👁", Padding = new Thickness(4, 0),
-            MinimumWidthRequest = 32, HeightRequest = 32 })
+        View privateVisual = visual is Image ? visual :
+            (new Label { Text = "🔒", FontSize = 22,
+                HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        privateVisual.WidthRequest = 50;
+        row.Add(privateVisual, 0, 0);
+
+        var name = (new Label
+        {
+            Text = activity.Name,
+            IsVisible = false,
+            FontSize = 12,
+            MaxLines = 3,
+            LineBreakMode = LineBreakMode.TailTruncation,
+            VerticalTextAlignment = TextAlignment.Center,
+            VerticalOptions = LayoutOptions.Center,
+            HorizontalOptions = LayoutOptions.Fill
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        row.Add(name, 1, 0);
+
+        var full = (new Button { Text = "⋯", IsVisible = false,
+            WidthRequest = 32, HeightRequest = 34, Padding = 0 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        reveal.Clicked += (_, _) => name.IsVisible = !name.IsVisible;
-        EventHandler hide = (_, _) => name.IsVisible = false;
+        full.Clicked += (_, _) => ShowFullName(page, activity.Name);
+        row.Add(full, 2, 0);
+
+        var reveal = (new Button { Text = "👁", WidthRequest = 44,
+            HeightRequest = 34, Padding = new Thickness(2, 0), FontSize = 12 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        row.Add(reveal, 3, 0);
+
+        void SetRevealed(bool revealed)
+        {
+            name.IsVisible = revealed;
+            privateVisual.IsVisible = !revealed;
+            full.IsVisible = revealed;
+            reveal.Text = revealed ? "Hide" : "👁";
+        }
+        reveal.Clicked += (_, _) => SetRevealed(!name.IsVisible);
+        var nameTap = new TapGestureRecognizer();
+        nameTap.Tapped += (_, _) => SetRevealed(false);
+        name.GestureRecognizers.Add(nameTap);
+        EventHandler hide = (_, _) => SetRevealed(false);
         page.Disappearing += hide;
+        row.Loaded += (_, _) =>
+        {
+            page.Disappearing -= hide;
+            page.Disappearing += hide;
+        };
         row.Unloaded += (_, _) => page.Disappearing -= hide;
-        row.Children.Add(reveal);
-        return row;
+
+        if (string.IsNullOrEmpty(prefix)) return row;
+        var wrapper = new Grid { RowDefinitions = { new(GridLength.Auto), new(new GridLength(56)) },
+            MaximumWidthRequest = 320, HorizontalOptions = LayoutOptions.Fill };
+        wrapper.Add((new Label { Text = prefix, MaxLines = 1,
+            LineBreakMode = LineBreakMode.TailTruncation })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+        wrapper.Add(row, 0, 1);
+        return wrapper;
     }
 }

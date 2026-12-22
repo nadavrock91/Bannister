@@ -32,7 +32,7 @@ public sealed class ViewportPopupHandle
 public static class ViewportPopup
 {
     public static ViewportPopupHandle Show(
-        ModeThemedPage page,
+        ContentPage page,
         View scrollContent,
         View? footer = null,
         View? header = null,
@@ -97,7 +97,7 @@ public static class ViewportPopup
         return new ViewportPopupHandle(host, overlay);
     }
 
-    private static Grid EnsureOverlayHost(ModeThemedPage page)
+    private static Grid EnsureOverlayHost(ContentPage page)
     {
         // A popup must not participate in an existing content grid's auto-sized rows.
         // Keep overlays in a separate, single-cell grid covering the page.

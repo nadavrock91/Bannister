@@ -17,6 +17,7 @@ public partial class ActivityGamePage
         new(StringComparer.OrdinalIgnoreCase);
     private ContentView? _categoryThumbnail;
     private Button? _categoryRevealButton;
+    private Button? _categoryFullNameButton;
     private string? _revealedCategory;
 
     protected override void OnDisappearing()
@@ -802,6 +803,12 @@ public partial class ActivityGamePage
 
     private void UpdateCategoryDisplay()
     {
+        string? displayedCategory = _tempNonNavigableCategory ??
+            (_currentCategoryIndex >= 0 && _currentCategoryIndex < _navigableCategories.Count
+                ? _navigableCategories[_currentCategoryIndex] : null);
+        if (_revealedCategory != null &&
+            !string.Equals(_revealedCategory, displayedCategory, StringComparison.OrdinalIgnoreCase))
+            _revealedCategory = null;
         // Handle viewing a non-navigable category (selected via dropdown)
         if (_tempNonNavigableCategory != null)
         {
@@ -817,6 +824,8 @@ public partial class ActivityGamePage
             btnPrevPage.IsEnabled = _navigableCategories.Count > 0;
             btnNextPage.IsEnabled = _navigableCategories.Count > 0;
             if (_categoryRevealButton != null) _categoryRevealButton.IsVisible = _imageOnlyCategoryNames.Contains(_tempNonNavigableCategory);
+            if (_categoryRevealButton != null) _categoryRevealButton.Text = _revealedCategory == _tempNonNavigableCategory ? "Hide" : "👁";
+            if (_categoryFullNameButton != null) _categoryFullNameButton.IsVisible = _revealedCategory == _tempNonNavigableCategory;
             UpdateCategoryThumbnail(_tempNonNavigableCategory);
             
             // Update picker to match
@@ -857,6 +866,8 @@ public partial class ActivityGamePage
         btnPrevPage.IsEnabled = _currentCategoryIndex > 0;
         btnNextPage.IsEnabled = _currentCategoryIndex < _navigableCategories.Count - 1;
         if (_categoryRevealButton != null) _categoryRevealButton.IsVisible = _imageOnlyCategoryNames.Contains(currentCategory);
+        if (_categoryRevealButton != null) _categoryRevealButton.Text = _revealedCategory == currentCategory ? "Hide" : "👁";
+        if (_categoryFullNameButton != null) _categoryFullNameButton.IsVisible = _revealedCategory == currentCategory;
         UpdateCategoryThumbnail(currentCategory);
 
         // Update picker to match current category (find in full categories list)
@@ -877,6 +888,7 @@ public partial class ActivityGamePage
         if (_categoryThumbnail == null) return;
         _categoryThumbnail.Content = null;
         if (!_imageOnlyCategoryActivities.TryGetValue(category, out var activity)) return;
+        _categoryThumbnail.IsVisible = _revealedCategory != category;
         var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity);
         _categoryThumbnail.Content = visual is Image ? visual :
             (new Label { Text = "🔒 Private activity", VerticalOptions = LayoutOptions.Center })
@@ -1209,7 +1221,7 @@ public partial class ActivityGamePage
                 
                 foreach (var (activity, fromLevel, toLevel, expLost) in levelDowns)
                 {
-                    message.AppendLine($"• {activity.Name}");
+                    message.AppendLine($"• {ActivityNameView.Text(activity)}");
                     message.AppendLine($"  Level {fromLevel} → Level {toLevel}");
                     message.AppendLine($"  Lost {expLost:N0} EXP\n");
                 }

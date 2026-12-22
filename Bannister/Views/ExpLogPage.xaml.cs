@@ -77,7 +77,7 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
             {
                 Id = log.Id,
                 ActivityId = log.ActivityId,
-                ActivityName = log.ActivityName,
+                ActivityName = act == null ? $"Activity #{log.ActivityId}" : log.ActivityName,
                 ExpEarned = log.DeltaExp,
                 ExecutedAt = log.LoggedAt,
                 LevelBefore = log.LevelBefore,
@@ -129,6 +129,19 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
     {
         if (sender is Button { BindingContext: ExpLogViewModel item })
             item.Revealed = !item.Revealed;
+    }
+
+    private void OnRevealedNameTapped(object sender, TappedEventArgs e)
+    {
+        if (sender is Label { BindingContext: ExpLogViewModel item } && item.IsImageOnly)
+            item.Revealed = false;
+    }
+
+    private void OnFullNameClicked(object sender, EventArgs e)
+    {
+        if (sender is Button { BindingContext: ExpLogViewModel item } &&
+            item.IsImageOnly && item.Revealed)
+            ActivityNameView.ShowFullName(this, item.ActivityName);
     }
 
     private async Task DeleteLogEntryAsync(ExpLogViewModel vm)
@@ -186,6 +199,8 @@ public class ExpLogViewModel : System.ComponentModel.INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new(nameof(Revealed)));
             PropertyChanged?.Invoke(this, new(nameof(ShowName)));
             PropertyChanged?.Invoke(this, new(nameof(ShowPlaceholder)));
+            PropertyChanged?.Invoke(this, new(nameof(ShowImage)));
+            PropertyChanged?.Invoke(this, new(nameof(RevealButtonText)));
         }
     }
     public int Id { get; set; }
@@ -193,9 +208,10 @@ public class ExpLogViewModel : System.ComponentModel.INotifyPropertyChanged
     public string ActivityName { get; set; } = string.Empty;
     public bool IsImageOnly { get; set; }
     public string ImagePath { get; set; } = "";
-    public bool ShowImage => IsImageOnly && File.Exists(ResolvedImagePath);
+    public bool ShowImage => IsImageOnly && !Revealed && File.Exists(ResolvedImagePath);
     public bool ShowName => !IsImageOnly || Revealed;
     public bool ShowPlaceholder => IsImageOnly && !ShowImage && !Revealed;
+    public string RevealButtonText => Revealed ? "Hide" : "👁";
     public string ResolvedImagePath
     {
         get

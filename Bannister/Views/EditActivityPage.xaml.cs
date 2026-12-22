@@ -64,6 +64,10 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
 
         // Populate fields with existing data
         txtActivityName.Text = _activity.Name;
+        chkCalibrationLocked.IsChecked = _activity.IsCalibrationLocked;
+        var calibrationDb = Application.Current?.Handler?.MauiContext?.Services
+            .GetService<DatabaseService>();
+        chkCalibrationLocked.IsEnabled = calibrationDb != null && !calibrationDb.IsReadOnly;
         txtMeaningfulLevel.Text = Math.Clamp(_activity.MeaningfulUntilLevel, 1, 100).ToString();
         txtFixedExp.Text = _activity.RewardType == "Fixed" ? _activity.ExpGain.ToString() : "";
         switchCustomExp.IsToggled = _activity.RewardType == "Fixed" && _activity.IsCustomExpOverride;
@@ -1031,6 +1035,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                 _activity.IsToBeTested = _chkIsToBeTested.IsChecked;
             }
             _activity.ManualPriority = ParseManualPriority(_entryManualPriority?.Text);
+            _activity.IsCalibrationLocked = chkCalibrationLocked.IsChecked;
 
             await _activities.UpdateActivityAsync(_activity);
 

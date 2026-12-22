@@ -37,12 +37,23 @@ public static class EscalationCapSetupPopup
 
         var conditionLabel = Label("Condition", FontAttributes.Bold);
         var condition = Entry(cap.Condition, "Set up a weekly review system");
-        condition.IsPassword = true;
+        condition.HeightRequest = 86;
+        var conditionMask = (new Label { Text = "🔒 Private activity · tap 👁 to edit",
+            IsVisible = true, VerticalTextAlignment = TextAlignment.Center,
+            Padding = new Thickness(8) })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty, ThemeKey.InputText);
         var revealCondition = Button("👁", ThemeKey.SecondaryButtonBackground);
         revealCondition.IsVisible = false;
-        revealCondition.Clicked += (_, _) => condition.IsPassword = !condition.IsPassword;
-        var conditionRow = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
+        revealCondition.Clicked += (_, _) =>
+        {
+            conditionMask.IsVisible = !conditionMask.IsVisible;
+            revealCondition.Text = conditionMask.IsVisible ? "👁" : "Hide";
+        };
+        var conditionRow = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) },
+            HeightRequest = 86 };
         conditionRow.Add(condition, 0, 0);
+        conditionRow.Add(conditionMask, 0, 0);
         conditionRow.Add(revealCondition, 1, 0);
         var unlockVisual = new ContentView();
         var activityLabel = Label("Target activity", FontAttributes.Bold);
@@ -180,7 +191,7 @@ public static class EscalationCapSetupPopup
         {
             var unlockActivity = cap.TargetActivityId > 0
                 ? await activities.GetActivityAsync(cap.TargetActivityId) : null;
-            condition.IsPassword = unlockActivity?.IsImageOnly == true;
+            conditionMask.IsVisible = unlockActivity?.IsImageOnly == true;
             revealCondition.IsVisible = unlockActivity?.IsImageOnly == true;
             unlockVisual.Content = unlockActivity?.IsImageOnly == true
                 ? ActivityNameView.Create(page, unlockActivity) : null;
@@ -301,11 +312,12 @@ public static class EscalationCapSetupPopup
         (new Label { Text = text, FontSize = size, FontAttributes = attributes })
         .ThemeColor(Microsoft.Maui.Controls.Label.TextColorProperty, color);
 
-    private static Entry Entry(string text, string placeholder, Keyboard? keyboard = null) =>
-        (new Entry { Text = text, Placeholder = placeholder, Keyboard = keyboard ?? Keyboard.Default })
+    private static Editor Entry(string text, string placeholder, Keyboard? keyboard = null) =>
+        (new Editor { Text = text, Placeholder = placeholder, Keyboard = keyboard ?? Keyboard.Default,
+            AutoSize = EditorAutoSizeOption.TextChanges })
         .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
         .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
-        .ThemeColor(Microsoft.Maui.Controls.Entry.PlaceholderColorProperty, ThemeKey.InputText);
+        .ThemeColor(Microsoft.Maui.Controls.Editor.PlaceholderColorProperty, ThemeKey.InputText);
 
     private static Picker Picker(string title) =>
         (new Picker { Title = title })

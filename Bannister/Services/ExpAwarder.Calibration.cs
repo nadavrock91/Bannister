@@ -24,6 +24,8 @@ public sealed partial class ExpAwarder
         public string RewardType { get; set; } = "Fixed";
         public int ExpGain { get; set; }
         public bool IsCustomExpOverride { get; set; }
+        public bool IsCalibrationLocked { get; set; }
+        public bool IsImageOnly { get; set; }
         public int? StopsContributingAtLevel { get; set; }
         public int MeaningfulUntilLevel { get; set; }
         public double PercentOfLevel { get; set; }
@@ -87,6 +89,8 @@ public sealed partial class ExpAwarder
                 {
                     var activity = connection.Find<Activity>(change.ActivityId)
                         ?? throw new InvalidOperationException($"Activity {change.ActivityId} was removed.");
+                    if (activity.IsCalibrationLocked)
+                        throw new InvalidOperationException($"Activity #{activity.Id} is locked from calibration. Preview again.");
                     ApplyActivityChange(activity, change);
                     connection.Update(activity);
                 }
@@ -108,7 +112,7 @@ public sealed partial class ExpAwarder
                 int afterHeld = Math.Max(0, preview.AfterTotalExp - ExpService.EffectiveTotalExp(
                     connection, preview.Username, preview.GameId, preview.AfterTotalExp));
                 iteration.DetailsJson = JsonSerializer.Serialize(BuildHistoryDetails(snapshot, after,
-                    preview.Changes, beforeHeld, afterHeld));
+                    preview.Changes, beforeHeld, afterHeld, lockStateRecorded: true));
                 connection.Update(iteration);
             });
             return iteration!;
@@ -180,7 +184,8 @@ public sealed partial class ExpAwarder
                 int afterHeld = Math.Max(0, afterTotal - ExpService.EffectiveTotalExp(
                     connection, username, gameId, afterTotal));
                 undo.DetailsJson = JsonSerializer.Serialize(BuildHistoryDetails(before, after,
-                    [], beforeHeld, afterHeld, scope: "Undo · " + ScopeFromJson(target.AppliedChangesJson)));
+                    [], beforeHeld, afterHeld, scope: "Undo · " + ScopeFromJson(target.AppliedChangesJson),
+                    lockStateRecorded: true));
                 connection.Update(undo);
             });
             return undo!;
@@ -207,6 +212,8 @@ public sealed partial class ExpAwarder
     {
         Id = item.Id, Name = item.Name, RewardType = item.RewardType,
         ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
+        IsCalibrationLocked = item.IsCalibrationLocked,
+        IsImageOnly = item.IsImageOnly,
         PercentOfLevel = item.PercentOfLevel,
         StopsContributingAtLevel = item.StopsContributingAtLevel,
         MeaningfulUntilLevel = item.MeaningfulUntilLevel,
@@ -218,6 +225,8 @@ public sealed partial class ExpAwarder
     {
         Id = item.Id, Name = item.Name, RewardType = item.RewardType,
         ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
+        IsCalibrationLocked = item.IsCalibrationLocked,
+        IsImageOnly = item.IsImageOnly,
         PercentOfLevel = item.PercentOfLevel,
         StopsContributingAtLevel = item.StopsContributingAtLevel,
         MeaningfulUntilLevel = item.MeaningfulUntilLevel,
@@ -255,7 +264,7 @@ public sealed partial class ExpAwarder
     private static ExpCalibrationHistoryDetails BuildHistoryDetails(CalibrationSnapshot before,
         CalibrationSnapshot after, IReadOnlyList<ExpCalibrationChange> changes,
         int? beforeHeld, int? afterHeld, string? scope = null, bool logDetailsRecorded = true,
-        bool customFlagRecorded = true)
+        bool customFlagRecorded = true, bool lockStateRecorded = false)
     {
         var details = new ExpCalibrationHistoryDetails
         {
@@ -266,8 +275,14 @@ public sealed partial class ExpAwarder
                 ? ExpEngine.GetProgress((before.State?.TotalExp ?? 0) - firstHeld).level : null,
             AfterEffectiveLevel = afterHeld is int lastHeld
                 ? ExpEngine.GetProgress((after.State?.TotalExp ?? 0) - lastHeld).level : null,
-            LogDetailsRecorded = logDetailsRecorded
+            LogDetailsRecorded = logDetailsRecorded,
+            LockStateRecorded = lockStateRecorded
         };
+        if (lockStateRecorded)
+            details.LockedActivities = before.Activities
+                .Where(item => item.IsCalibrationLocked)
+                .Select(item => new ExpCalibrationLockedActivityDetail(item.Id, item.Name, item.IsImageOnly))
+                .ToList();
         var beforeById = before.Activities.ToDictionary(item => item.Id);
         var reasons = changes.ToDictionary(item => item.ActivityId, item => item.Reason);
         foreach (var current in after.Activities)
@@ -397,6 +412,8 @@ public sealed partial class ExpAwarder
         {
             if (!byId.ContainsKey(change.ActivityId))
                 throw new InvalidOperationException($"Activity {change.ActivityId} is no longer in this game.");
+            if (byId[change.ActivityId].IsCalibrationLocked)
+                throw new InvalidOperationException($"Activity #{change.ActivityId} is locked from calibration.");
             string? error = ValidateCalibrationSettings(change,
                 byId[change.ActivityId].StopsContributingAtLevel);
             if (error == null && change.TargetLevel is < 1 or > 100)

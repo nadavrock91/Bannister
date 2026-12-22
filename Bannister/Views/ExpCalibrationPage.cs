@@ -16,6 +16,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private readonly Label _status;
     private readonly VerticalStackLayout _historyHost = new() { Spacing = 7 };
     private readonly Button _paste;
+    private readonly Button _lockedActivities;
     private readonly Picker _scope;
     private const string ScopePreference = "exp_calibration_scope";
     private bool MeaningfulOnly => _scope.IsVisible && _scope.SelectedIndex == 1;
@@ -42,12 +43,14 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
         var export = Button("Copy calibration prompt", ThemeKey.InfoButtonBackground);
         _paste = Button("Paste recommendations", ThemeKey.SuccessButtonBackground);
+        _lockedActivities = Button("0 activities locked · View / change", ThemeKey.SecondaryButtonBackground);
+        _lockedActivities.Clicked += (_, _) => ShowLockedActivities();
         export.Clicked += async (_, _) => await ExportAsync();
         _paste.Clicked += async (_, _) => await ImportAsync();
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Children = { export, _paste } };
         var content = new VerticalStackLayout { Padding = 20, Spacing = 12,
-            Children = { heading, _status, _scope,
+            Children = { heading, _status, _scope, _lockedActivities,
                 actions, Text("Calibration history", ThemeKey.PageText1, 18), _historyHost } };
         Content = new ScrollView { Orientation = ScrollOrientation.Both, Content = content };
     }
@@ -69,6 +72,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 .GetActivitiesIncludingInactiveAsync(_game.Username))
                 .Where(activity => activity.Game == _game.GameId)
                 .ToDictionary(activity => activity.Id);
+            UpdateLockedCount();
             _history = await _calibration.GetHistoryAsync(_game.Username, _game.GameId);
             bool hasLadder = tiers.Count == 10;
             _paste.IsEnabled = hasLadder && !_db.IsReadOnly;
@@ -84,6 +88,65 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             _historyHost.Children.Clear();
         }
         finally { _loading = false; }
+    }
+
+    private void UpdateLockedCount()
+    {
+        int count = _displayActivities.Values.Count(activity => activity.IsCalibrationLocked);
+        _lockedActivities.Text = $"{count} activit{(count == 1 ? "y" : "ies")} locked · View / change";
+    }
+
+    private void ShowLockedActivities()
+    {
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add(Text(_db.IsReadOnly
+            ? "Lock state is view only on this device."
+            : "Turn a lock on to leave an activity out of calibration.", ThemeKey.CardText2, 13));
+        var status = Text("", ThemeKey.CardText2, 12);
+        body.Children.Add(status);
+        var activityService = Resolve<ActivityService>();
+        foreach (var activity in _displayActivities.Values.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var row = new Grid
+            {
+                ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) },
+                ColumnSpacing = 8,
+                MinimumHeightRequest = 56
+            };
+            row.Add(ActivityNameView.Create(this, activity), 0, 0);
+            var toggle = new Switch { IsToggled = activity.IsCalibrationLocked,
+                IsEnabled = !_db.IsReadOnly, VerticalOptions = LayoutOptions.Center };
+            bool reverting = false;
+            toggle.Toggled += async (_, args) =>
+            {
+                if (reverting || _db.IsReadOnly || activity.IsCalibrationLocked == args.Value) return;
+                bool previous = activity.IsCalibrationLocked;
+                activity.IsCalibrationLocked = args.Value;
+                try
+                {
+                    await activityService.UpdateActivityAsync(activity);
+                    status.Text = args.Value ? "Activity locked from calibration." : "Activity unlocked for calibration.";
+                    UpdateLockedCount();
+                }
+                catch (Exception ex)
+                {
+                    activity.IsCalibrationLocked = previous;
+                    reverting = true;
+                    toggle.IsToggled = previous;
+                    reverting = false;
+                    status.Text = ex.Message;
+                }
+            };
+            row.Add(toggle, 1, 0);
+            body.Children.Add((new Border { Content = row, Padding = 6, StrokeThickness = 1 })
+                .ThemeColor(Border.StrokeProperty, ThemeKey.Separator)
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground));
+        }
+        var close = Button("Close", ThemeKey.SecondaryButtonBackground);
+        ViewportPopupHandle? popup = null;
+        close.Clicked += (_, _) => popup?.Close();
+        popup = ViewportPopup.Show(this, body, close,
+            Text("Activities locked from calibration", ThemeKey.CardText1, 19), 680, 760);
     }
 
     private async Task ExportAsync()
@@ -112,6 +175,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         var games = await Resolve<GameService>().GetGamesAsync(_game.Username);
         string assessment = "";
         IReadOnlyList<string> levelWarnings = [];
+        int ignoredLocked = 0;
         bool meaningfulOnly = MeaningfulOnly;
         try
         {
@@ -132,8 +196,9 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 ReviewIntroText = () => meaningfulOnly
                     ? "Only the meaningful level and its derived EXP gain change. Explicit Custom overrides require a switch. " +
                         $"{activityRows.Values.Count(activity => activity.RewardType == "Fixed" && activity.IsCustomExpOverride)} explicitly marked Custom in this game." +
+                        (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : "") +
                         (levelWarnings.Count > 0 ? "\nSkipped rows:\n" + string.Join("\n", levelWarnings.Take(12)) : "")
-                    : assessment,
+                    : assessment + (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : ""),
                 ReviewBulkActions = meaningfulOnly
                     ? [new LlmTableReviewBulkAction<ExpCalibrationChange>("Switch all custom overrides to level-first", (rows, checkedRows) =>
                         {
@@ -181,7 +246,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                             string? error = meaningfulOnly ? ValidateLevel(row, activityRows) : Validate(row, activityRows);
                             if (error != null)
                             {
-                                await NoticeAsync("Invalid recommendation", $"{row.ActivityName}: {error}");
+                                await NoticeAsync("Invalid recommendation", $"{SafeName(row.ActivityId, row.ActivityName)}: {error}");
                                 return;
                             }
                         }
@@ -201,13 +266,42 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             });
             LlmTableParseResult<ExpCalibrationChange> ParseForScope(string answer)
             {
-                if (!meaningfulOnly) return Parse(answer, activityRows, out assessment);
-                var parsed = ParseLevels(answer, activityRows);
+                string filtered = FilterLockedRecommendations(answer, activityRows,
+                    meaningfulOnly ? "LEVEL" : "EXP", out ignoredLocked);
+                string note = $"Ignored {ignoredLocked} recommendation(s) for locked activities.";
+                if (!meaningfulOnly)
+                {
+                    var full = Parse(filtered, activityRows, out assessment);
+                    return ignoredLocked > 0
+                        ? full with { Warnings = [note] } : full;
+                }
+                var parsed = ParseLevels(filtered, activityRows);
                 levelWarnings = parsed.Warnings ?? [];
-                return parsed;
+                return ignoredLocked > 0
+                    ? parsed with { Warnings = [note, .. levelWarnings] } : parsed;
             }
         }
         catch (Exception ex) { await NoticeAsync("Calibration not applied", ex.Message); }
+    }
+
+    private static string FilterLockedRecommendations(string text,
+        IReadOnlyDictionary<int, Activity> activities, string kind, out int ignored)
+    {
+        ignored = 0;
+        var kept = new List<string>();
+        foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
+        {
+            string[] fields = line.Trim().Split('|');
+            if (fields.Length > 1 && string.Equals(fields[0].Trim(), kind, StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(fields[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) &&
+                activities.TryGetValue(id, out var activity) && activity.IsCalibrationLocked)
+            {
+                ignored++;
+                continue;
+            }
+            kept.Add(line);
+        }
+        return string.Join("\n", kept);
     }
 
     private static LlmTableParseResult<ExpCalibrationChange> Parse(string text,
@@ -239,6 +333,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 !int.TryParse(fields[6].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int multiplier) ||
                 !int.TryParse(fields[7].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int target))
                 return new(true, Error: $"Line {line}: invalid EXP row or unknown activity ID.");
+            if (activity.IsCalibrationLocked)
+                return new(true);
             string type = fields[2].Trim();
             return new(true, new ExpCalibrationChange
             {
@@ -285,6 +381,11 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             if (!seen.Add(id))
             {
                 warnings.Add($"Line {index + 1}: duplicate recommendation for activity #{id}; row ignored.");
+                continue;
+            }
+            if (activity.IsCalibrationLocked)
+            {
+                warnings.Add($"Line {index + 1}: activity #{id} is locked; row ignored.");
                 continue;
             }
             rows.Add(new ExpCalibrationChange
@@ -407,13 +508,17 @@ public sealed class ExpCalibrationPage : ModeThemedPage
 
     private string SafeName(int id, string fallback) =>
         _displayActivities.TryGetValue(id, out var activity)
-            ? ActivityNameView.Text(activity) : fallback;
+            ? ActivityNameView.Text(activity) : $"Activity #{id}";
 
     private string SafeName(string fallback)
     {
         var activity = _displayActivities.Values.FirstOrDefault(item =>
             string.Equals(item.Name, fallback, StringComparison.OrdinalIgnoreCase));
-        return activity == null ? fallback : ActivityNameView.Text(activity);
+        if (activity != null) return ActivityNameView.Text(activity);
+        return _displayActivities.Values.Any(item => item.IsImageOnly &&
+            !string.IsNullOrWhiteSpace(item.Name) &&
+            fallback.Contains(item.Name, StringComparison.OrdinalIgnoreCase))
+            ? "🔒 Private activity" : "Activity";
     }
 
     private View ReviewEditor(ExpCalibrationChange row, Activity activity, View editor)
@@ -512,6 +617,25 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         if (details.BeforeHeldExp is int heldBefore && details.AfterHeldExp is int heldAfter &&
             (heldBefore != 0 || heldAfter != 0))
             body.Children.Add(Card($"Held EXP: {heldBefore:N0} → {heldAfter:N0}", 14));
+        if (details.LockStateRecorded)
+        {
+            body.Children.Add(Card($"{details.LockedActivities.Count} activities locked during this calibration", 14));
+            foreach (var locked in details.LockedActivities)
+            {
+                if (_displayActivities.TryGetValue(locked.ActivityId, out var current))
+                {
+                    body.Children.Add(ActivityNameView.Create(this, new Activity
+                    {
+                        Id = locked.ActivityId,
+                        Name = locked.ActivityName,
+                        ImagePath = current.ImagePath,
+                        IsImageOnly = locked.IsImageOnly || current.IsImageOnly
+                    }));
+                }
+                else body.Children.Add(Card($"Activity #{locked.ActivityId}", 12));
+            }
+        }
+        else body.Children.Add(Card("Activity lock details were not recorded for this calibration.", 12));
         foreach (string limitation in details.Limitations)
             body.Children.Add(Card(limitation, 12));
         body.Children.Add(Card($"{details.Activities.Count} activities changed", 15));
@@ -520,7 +644,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             var card = new VerticalStackLayout { Spacing = 5 };
             if (_displayActivities.TryGetValue(activity.ActivityId, out var displayActivity))
                 card.Children.Add(ActivityNameView.Create(this, displayActivity));
-            else card.Children.Add(Card(activity.ActivityName, 14));
+            else card.Children.Add(Card($"Activity #{activity.ActivityId}", 14));
             var table = new Grid { ColumnSpacing = 8, RowSpacing = 3,
                 ColumnDefinitions = { new(GridLength.Star), new(GridLength.Star), new(GridLength.Star) } };
             for (int row = 0; row <= activity.Fields.Count; row++)

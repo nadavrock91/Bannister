@@ -52,8 +52,10 @@ public sealed class ExpCalibrationService(
         var mode = privacy.GetDisplayMode(game.Username);
         var allActivityRows = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
             .Where(item => item.Game == game.GameId).OrderBy(item => item.Id).ToList();
-        var activityRows = allActivityRows.Where(item => ActivityDisplayRules.IsVisible(item, mode)).ToList();
-        var hiddenActivityIds = allActivityRows.Where(item => !ActivityDisplayRules.IsVisible(item, mode))
+        var activityRows = allActivityRows.Where(item => !item.IsCalibrationLocked &&
+            ActivityDisplayRules.IsVisible(item, mode)).ToList();
+        var hiddenActivityIds = allActivityRows.Where(item => item.IsCalibrationLocked ||
+                !ActivityDisplayRules.IsVisible(item, mode))
             .Select(item => item.Id).ToHashSet();
         var conn = await db.GetConnectionAsync();
         var logs = await conn.Table<ExpLog>()
@@ -64,10 +66,11 @@ public sealed class ExpCalibrationService(
         var allCapProgress = await escalationCaps.GetProgressAsync(game.Username, game.GameId,
             level, game.UseEscalationCaps);
         var capProgress = allCapProgress
-            .Where(cap => cap.TargetActivity == null || ActivityDisplayRules.IsVisible(cap.TargetActivity, mode))
+            .Where(cap => cap.TargetActivity == null ||
+                (!cap.TargetActivity.IsCalibrationLocked && ActivityDisplayRules.IsVisible(cap.TargetActivity, mode)))
             .ToList();
         var hiddenCapIds = allCapProgress.Where(cap => cap.TargetActivity != null &&
-                !ActivityDisplayRules.IsVisible(cap.TargetActivity, mode))
+                (cap.TargetActivity.IsCalibrationLocked || !ActivityDisplayRules.IsVisible(cap.TargetActivity, mode)))
             .Select(cap => cap.Cap.Id).ToHashSet();
         var periods = (await ReadCapPeriodsAsync(conn, game.Username, game.GameId, db.IsReadOnly))
             .Where(period => period.IsEscalation ? !hiddenCapIds.Contains(period.CapId) :

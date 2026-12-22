@@ -101,15 +101,42 @@ public partial class ActivityGamePage
             FontSize = 16,
             FontAttributes = FontAttributes.Bold,
             VerticalOptions = LayoutOptions.Center,
-            HorizontalOptions = LayoutOptions.Center
+            HorizontalOptions = LayoutOptions.Fill,
+            MaxLines = 2,
+            LineBreakMode = LineBreakMode.TailTruncation,
+            VerticalTextAlignment = TextAlignment.Center
         };
-        var categoryHeader = new HorizontalStackLayout { Spacing = 4,
-            HorizontalOptions = LayoutOptions.Center };
-        categoryHeader.Children.Add(lblPageInfo);
+        var categoryHeader = new Grid { HeightRequest = 56, MaximumHeightRequest = 56,
+            HorizontalOptions = LayoutOptions.Fill, ColumnSpacing = 4,
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(GridLength.Star),
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(GridLength.Auto)
+            } };
+        categoryHeader.Add(lblPageInfo, 0, 0);
+        var categoryTextTap = new TapGestureRecognizer();
+        categoryTextTap.Tapped += (_, _) =>
+        {
+            if (_revealedCategory == null) return;
+            _revealedCategory = null;
+            UpdateCategoryDisplay();
+        };
+        lblPageInfo.GestureRecognizers.Add(categoryTextTap);
         _categoryThumbnail = new ContentView { VerticalOptions = LayoutOptions.Center };
-        categoryHeader.Children.Add(_categoryThumbnail);
+        categoryHeader.Add(_categoryThumbnail, 1, 0);
+        _categoryFullNameButton = (new Button { Text = "⋯", IsVisible = false,
+            WidthRequest = 30, HeightRequest = 30, Padding = 0 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _categoryFullNameButton.Clicked += (_, _) =>
+        {
+            if (_revealedCategory != null) ActivityNameView.ShowFullName(this, _revealedCategory);
+        };
+        categoryHeader.Add(_categoryFullNameButton, 2, 0);
         _categoryRevealButton = (new Button { Text = "👁", IsVisible = false,
-            Padding = new Thickness(4, 0), HeightRequest = 32 })
+            Padding = new Thickness(2, 0), WidthRequest = 42, HeightRequest = 32, FontSize = 11 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         _categoryRevealButton.Clicked += (_, _) =>
@@ -120,7 +147,7 @@ public partial class ActivityGamePage
             _revealedCategory = _revealedCategory == category ? null : category;
             UpdateCategoryDisplay();
         };
-        categoryHeader.Children.Add(_categoryRevealButton);
+        categoryHeader.Add(_categoryRevealButton, 3, 0);
         Grid.SetColumn(categoryHeader, 1);
         navGrid.Children.Add(categoryHeader);
 
@@ -412,28 +439,65 @@ public partial class ActivityGamePage
             FontSize = 12,
             FontAttributes = FontAttributes.Bold,
             LineBreakMode = LineBreakMode.TailTruncation,
-            MaxLines = 2,
+            MaxLines = activity.Activity.IsImageOnly ? 3 : 2,
             IsVisible = !activity.Activity.IsImageOnly
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText3, classifyPageText: true);
         nameLabel.SetBinding(Label.TextProperty, "Name");
-        grid.Children.Add(nameLabel);
         if (activity.Activity.IsImageOnly)
         {
             if (string.IsNullOrWhiteSpace(activity.Activity.ImagePath))
                 grid.Children.Add((new Label { Text = "🔒 Private activity",
                     HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-            var show = (new Button { Text = "👁", Padding = new Thickness(4, 0),
-                HeightRequest = 30, HorizontalOptions = LayoutOptions.End,
-                VerticalOptions = LayoutOptions.End })
+            var revealRow = new Grid
+            {
+                HeightRequest = 64,
+                MaximumHeightRequest = 64,
+                HorizontalOptions = LayoutOptions.Fill,
+                VerticalOptions = LayoutOptions.End,
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto),
+                    new ColumnDefinition(GridLength.Auto)
+                }
+            };
+            nameLabel.VerticalOptions = LayoutOptions.Center;
+            nameLabel.VerticalTextAlignment = TextAlignment.Center;
+            revealRow.Add(nameLabel, 0, 0);
+            var fullName = (new Button { Text = "⋯", IsVisible = false,
+                WidthRequest = 30, HeightRequest = 30, Padding = 0 })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
                 .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-            show.Clicked += (_, _) => nameLabel.IsVisible = !nameLabel.IsVisible;
-            EventHandler hide = (_, _) => nameLabel.IsVisible = false;
+            fullName.Clicked += (_, _) => ActivityNameView.ShowFullName(this, activity.Activity.Name);
+            revealRow.Add(fullName, 1, 0);
+            var show = (new Button { Text = "👁", Padding = new Thickness(4, 0),
+                WidthRequest = 40, HeightRequest = 30, FontSize = 11,
+                VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            revealRow.Add(show, 2, 0);
+            void SetRevealed(bool revealed)
+            {
+                nameLabel.IsVisible = revealed;
+                fullName.IsVisible = revealed;
+                show.Text = revealed ? "Hide" : "👁";
+            }
+            show.Clicked += (_, _) => SetRevealed(!nameLabel.IsVisible);
+            var textTap = new TapGestureRecognizer();
+            textTap.Tapped += (_, _) => SetRevealed(false);
+            nameLabel.GestureRecognizers.Add(textTap);
+            EventHandler hide = (_, _) => SetRevealed(false);
             Disappearing += hide;
+            grid.Loaded += (_, _) =>
+            {
+                Disappearing -= hide;
+                Disappearing += hide;
+            };
             grid.Unloaded += (_, _) => Disappearing -= hide;
-            grid.Children.Add(show);
+            grid.Children.Add(revealRow);
         }
+        else grid.Children.Add(nameLabel);
 
         if (activity.Activity.IsZeroCount)
         {
@@ -511,7 +575,7 @@ public partial class ActivityGamePage
             await Application.Current.MainPage.DisplayAlert("EXP Reward", 
                 activity.Activity.StopsContributingAtLevel is int limit
                     ? _currentLevel >= limit
-                        ? $"No EXP: {activity.Name} stopped contributing at Lv {limit}. Completion still counts."
+                        ? $"No EXP: {ActivityNameView.Text(activity.Activity)} stopped contributing at Lv {limit}. Completion still counts."
                         : $"Contributes until Lv {limit}. This activity currently gives +{activity.ExpGain} EXP when applied."
                     : $"This activity gives +{activity.ExpGain} EXP when applied.", "OK");
         };

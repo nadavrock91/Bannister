@@ -548,6 +548,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<Game>();
             try { await _db!.ExecuteAsync("ALTER TABLE games ADD COLUMN NewPrivateActivitiesImageOnly INTEGER NULL"); } catch { }
             await _db!.CreateTableAsync<Activity>();
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN IsCalibrationLocked INTEGER NOT NULL DEFAULT 0"); } catch { }
+            await _db!.ExecuteAsync("UPDATE game_activities SET IsCalibrationLocked = 0 WHERE IsCalibrationLocked IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN IsCustomExpOverride INTEGER NOT NULL DEFAULT 0"); } catch { }
             await _db!.ExecuteAsync("UPDATE game_activities SET IsCustomExpOverride = 0 WHERE IsCustomExpOverride IS NULL");
             await _db!.CreateTableAsync<EscalationLevelCap>();

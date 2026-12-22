@@ -17,6 +17,12 @@
                 <Picker x:Name="pickerCategory" Title="Select category" />
             </VerticalStackLayout>
 
+            <!-- Calibration lock -->
+            <HorizontalStackLayout Spacing="10">
+                <CheckBox x:Name="chkCalibrationLocked" />
+                <Label Text="Lock from calibration" VerticalOptions="Center" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+            </HorizontalStackLayout>
+
             <!-- Reward Type Picker -->
             <VerticalStackLayout Spacing="8">
                 <Label Text="Reward Type" FontAttributes="Bold" />

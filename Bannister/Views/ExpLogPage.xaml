@@ -44,16 +44,21 @@
                             <Grid Grid.Column="0" RowDefinitions="Auto,Auto,Auto" RowSpacing="5">
                                 
                                 <!-- Activity Name & EXP -->
-                                <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
-                                    <Image Grid.Column="0" IsVisible="{Binding ShowImage}" HeightRequest="40" WidthRequest="40" Aspect="AspectFit">
-                                        <Image.Source>
-                                            <FileImageSource File="{Binding ResolvedImagePath}" />
-                                        </Image.Source>
-                                    </Image>
-                                    <Label Grid.Column="0" Text="{Binding ActivityName}" IsVisible="{Binding ShowName}" FontSize="16" FontAttributes="Bold" TextColor="{DynamicResource ModeCardText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText1" />
-                                    <Label Grid.Column="0" Text="🔒 Private activity" IsVisible="{Binding ShowPlaceholder}" FontSize="14" TextColor="{DynamicResource ModeCardText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText2" />
-                                    <Button Grid.Column="0" Text="👁" IsVisible="{Binding IsImageOnly}" HorizontalOptions="End" WidthRequest="34" HeightRequest="32" Padding="2,0" Clicked="OnRevealClicked" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
-                                    <Label Grid.Column="1" Text="{Binding ExpText}" FontSize="16" FontAttributes="Bold" TextColor="{Binding ExpColor}" />
+                                <Grid Grid.Row="0" ColumnDefinitions="*,Auto" HeightRequest="56">
+                                    <Grid Grid.Column="0" ColumnDefinitions="*,Auto,Auto" HeightRequest="56" ColumnSpacing="3">
+                                        <Image Grid.Column="0" IsVisible="{Binding ShowImage}" HeightRequest="40" WidthRequest="40" Aspect="AspectFit" HorizontalOptions="Start">
+                                            <Image.Source>
+                                                <FileImageSource File="{Binding ResolvedImagePath}" />
+                                            </Image.Source>
+                                        </Image>
+                                        <Label Grid.Column="0" Text="{Binding ActivityName}" IsVisible="{Binding ShowName}" FontSize="13" FontAttributes="Bold" MaxLines="3" LineBreakMode="TailTruncation" VerticalTextAlignment="Center" TextColor="{DynamicResource ModeCardText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText1">
+                                            <Label.GestureRecognizers><TapGestureRecognizer Tapped="OnRevealedNameTapped" /></Label.GestureRecognizers>
+                                        </Label>
+                                        <Label Grid.Column="0" Text="🔒 Private activity" IsVisible="{Binding ShowPlaceholder}" FontSize="14" VerticalTextAlignment="Center" TextColor="{DynamicResource ModeCardText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText2" />
+                                        <Button Grid.Column="1" Text="⋯" IsVisible="{Binding Revealed}" WidthRequest="30" HeightRequest="32" Padding="0" Clicked="OnFullNameClicked" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
+                                        <Button Grid.Column="2" Text="{Binding RevealButtonText}" IsVisible="{Binding IsImageOnly}" WidthRequest="44" HeightRequest="32" Padding="2,0" FontSize="11" Clicked="OnRevealClicked" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
+                                    </Grid>
+                                    <Label Grid.Column="1" Text="{Binding ExpText}" FontSize="16" FontAttributes="Bold" TextColor="{Binding ExpColor}" VerticalTextAlignment="Center" />
                                 </Grid>
                                 
                                 <!-- Level Change -->
