@@ -887,11 +887,13 @@ public partial class ActivityGamePage
     {
         if (_categoryThumbnail == null) return;
         _categoryThumbnail.Content = null;
+        _categoryThumbnail.IsVisible = false;
         if (!_imageOnlyCategoryActivities.TryGetValue(category, out var activity)) return;
         _categoryThumbnail.IsVisible = _revealedCategory != category;
         var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity);
         _categoryThumbnail.Content = visual is Image ? visual :
-            (new Label { Text = "🔒 Private activity", VerticalOptions = LayoutOptions.Center })
+            (new Label { Text = "🔒", VerticalOptions = LayoutOptions.Center,
+                HorizontalOptions = LayoutOptions.Center })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
     }
 

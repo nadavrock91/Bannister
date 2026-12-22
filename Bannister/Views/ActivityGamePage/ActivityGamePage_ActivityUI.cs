@@ -101,21 +101,20 @@ public partial class ActivityGamePage
             FontSize = 16,
             FontAttributes = FontAttributes.Bold,
             VerticalOptions = LayoutOptions.Center,
-            HorizontalOptions = LayoutOptions.Fill,
+            HorizontalOptions = LayoutOptions.Center,
             MaxLines = 2,
             LineBreakMode = LineBreakMode.TailTruncation,
             VerticalTextAlignment = TextAlignment.Center
         };
         var categoryHeader = new Grid { HeightRequest = 56, MaximumHeightRequest = 56,
-            HorizontalOptions = LayoutOptions.Fill, ColumnSpacing = 4,
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto)
-            } };
-        categoryHeader.Add(lblPageInfo, 0, 0);
+            HorizontalOptions = LayoutOptions.Fill };
+        var categoryGroup = new HorizontalStackLayout
+        {
+            Spacing = 4,
+            HorizontalOptions = LayoutOptions.Center,
+            VerticalOptions = LayoutOptions.Center
+        };
+        categoryGroup.Children.Add(lblPageInfo);
         var categoryTextTap = new TapGestureRecognizer();
         categoryTextTap.Tapped += (_, _) =>
         {
@@ -124,8 +123,9 @@ public partial class ActivityGamePage
             UpdateCategoryDisplay();
         };
         lblPageInfo.GestureRecognizers.Add(categoryTextTap);
-        _categoryThumbnail = new ContentView { VerticalOptions = LayoutOptions.Center };
-        categoryHeader.Add(_categoryThumbnail, 1, 0);
+        _categoryThumbnail = new ContentView { VerticalOptions = LayoutOptions.Center, IsVisible = false,
+            WidthRequest = 50 };
+        categoryGroup.Children.Add(_categoryThumbnail);
         _categoryFullNameButton = (new Button { Text = "⋯", IsVisible = false,
             WidthRequest = 30, HeightRequest = 30, Padding = 0 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
@@ -134,7 +134,7 @@ public partial class ActivityGamePage
         {
             if (_revealedCategory != null) ActivityNameView.ShowFullName(this, _revealedCategory);
         };
-        categoryHeader.Add(_categoryFullNameButton, 2, 0);
+        categoryGroup.Children.Add(_categoryFullNameButton);
         _categoryRevealButton = (new Button { Text = "👁", IsVisible = false,
             Padding = new Thickness(2, 0), WidthRequest = 42, HeightRequest = 32, FontSize = 11 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
@@ -147,7 +147,29 @@ public partial class ActivityGamePage
             _revealedCategory = _revealedCategory == category ? null : category;
             UpdateCategoryDisplay();
         };
-        categoryHeader.Add(_categoryRevealButton, 3, 0);
+        categoryGroup.Children.Add(_categoryRevealButton);
+        categoryHeader.Children.Add(categoryGroup);
+        void ConstrainCategoryText()
+        {
+            double reserved = (_categoryThumbnail.IsVisible ? 54 : 0) +
+                (_categoryFullNameButton.IsVisible ? 34 : 0) +
+                (_categoryRevealButton.IsVisible ? 46 : 0);
+            if (categoryHeader.Width > 0)
+                lblPageInfo.MaximumWidthRequest = Math.Max(40, categoryHeader.Width - reserved);
+        }
+        categoryHeader.SizeChanged += (_, _) => ConstrainCategoryText();
+        _categoryThumbnail.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == VisualElement.IsVisibleProperty.PropertyName) ConstrainCategoryText();
+        };
+        _categoryFullNameButton.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == VisualElement.IsVisibleProperty.PropertyName) ConstrainCategoryText();
+        };
+        _categoryRevealButton.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == VisualElement.IsVisibleProperty.PropertyName) ConstrainCategoryText();
+        };
         Grid.SetColumn(categoryHeader, 1);
         navGrid.Children.Add(categoryHeader);
 

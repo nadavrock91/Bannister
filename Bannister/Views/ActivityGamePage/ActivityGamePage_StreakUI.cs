@@ -35,7 +35,6 @@ public partial class ActivityGamePage
         {
             ColumnDefinitions =
             {
-                new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Star },
                 new ColumnDefinition { Width = GridLength.Auto },
                 new ColumnDefinition { Width = GridLength.Auto }
@@ -59,31 +58,40 @@ public partial class ActivityGamePage
             FontSize = 24,
             VerticalOptions = LayoutOptions.Center
         };
-        Grid.SetColumn(iconLabel, 0);
-        headerGrid.Children.Add(iconLabel);
 
         var infoStack = new VerticalStackLayout
         {
             VerticalOptions = LayoutOptions.Center,
+            HorizontalOptions = LayoutOptions.Fill,
             Spacing = 2
         };
-        
-        var titleLabel = (new Label
+        var heading = new HorizontalStackLayout
         {
-            Text = streakActivity.Name.ToUpper(),
-            FontSize = 14,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, capReached ? ThemeKey.ButtonPrimaryText : ThemeKey.WarningText, ThemeKey.PageText1, classifyPageText: true);
-        infoStack.Children.Add(titleLabel);
-
-        bool imageOnly = streakActivity.IsImageOnly;
-        string? imagePath = streakActivity.ImagePath;
-
-        if (imageOnly)
+            HorizontalOptions = LayoutOptions.Center,
+            VerticalOptions = LayoutOptions.Center,
+            Spacing = 4
+        };
+        heading.Children.Add(iconLabel);
+        View nameView = streakActivity.IsImageOnly
+            ? ActivityNameView.Create(this, streakActivity)
+            : (new Label
+            {
+                Text = streakActivity.Name.ToUpper(),
+                FontSize = 14,
+                FontAttributes = FontAttributes.Bold,
+                MaxLines = 3,
+                LineBreakMode = LineBreakMode.TailTruncation,
+                HorizontalTextAlignment = TextAlignment.Center,
+                VerticalOptions = LayoutOptions.Center
+            }).ThemeColor(Label.TextColorProperty, capReached ? ThemeKey.ButtonPrimaryText : ThemeKey.WarningText,
+                ThemeKey.PageText1, classifyPageText: true);
+        heading.Children.Add(nameView);
+        infoStack.Children.Add(heading);
+        infoStack.SizeChanged += (_, _) =>
         {
-            titleLabel.IsVisible = false;
-            infoStack.Children.Insert(0, ActivityNameView.Create(this, streakActivity));
-        }
+            if (infoStack.Width > 0 && nameView is VisualElement visual)
+                visual.MaximumWidthRequest = Math.Max(50, infoStack.Width - 34);
+        };
         
         var activeAttempt = attempts.FirstOrDefault(a => a.IsActive);
         string attemptInfo = activeAttempt != null 
@@ -93,7 +101,10 @@ public partial class ActivityGamePage
         var infoLabel = (new Label
         {
             Text = attemptInfo,
-            FontSize = 11
+            FontSize = 11,
+            HorizontalTextAlignment = TextAlignment.Center,
+            MaxLines = 2,
+            LineBreakMode = LineBreakMode.TailTruncation
         }).ThemeColor(Label.TextColorProperty, capReached ? ThemeKey.ButtonPrimaryText : ThemeKey.WarningText, ThemeKey.PageText3, classifyPageText: true);
         infoStack.Children.Add(infoLabel);
 
@@ -111,7 +122,10 @@ public partial class ActivityGamePage
             {
                 Text = $"⏱ Running {totalCalendarDays}d total since first attempt",
                 FontSize = 13,
-                FontAttributes = FontAttributes.Bold
+                FontAttributes = FontAttributes.Bold,
+                HorizontalTextAlignment = TextAlignment.Center,
+                MaxLines = 2,
+                LineBreakMode = LineBreakMode.TailTruncation
             }).ThemeColor(Label.TextColorProperty, capReached ? ThemeKey.ButtonPrimaryText : ThemeKey.WarningText, ThemeKey.PageText1, classifyPageText: true);
             infoStack.Children.Add(totalTimeLabel);
         }
@@ -135,7 +149,7 @@ public partial class ActivityGamePage
             headerFrame.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ErrorText);
         }
         
-        Grid.SetColumn(infoStack, 1);
+        Grid.SetColumn(infoStack, 0);
         headerGrid.Children.Add(infoStack);
 
         // Settings/Convert button
@@ -150,7 +164,7 @@ public partial class ActivityGamePage
             VerticalOptions = LayoutOptions.Center
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightYellow).ThemeColor(Button.TextColorProperty, ThemeKey.WarningText);
         settingsButton.Clicked += async (s, e) => await ShowStreakContainerMenu(streakActivity);
-        Grid.SetColumn(settingsButton, 2);
+        Grid.SetColumn(settingsButton, 1);
         headerGrid.Children.Add(settingsButton);
 
         var startButton = (new Button
@@ -163,7 +177,7 @@ public partial class ActivityGamePage
             VerticalOptions = LayoutOptions.Center
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         startButton.Clicked += async (s, e) => await OnStartNewStreakAttemptClicked(streakActivity);
-        Grid.SetColumn(startButton, 3);
+        Grid.SetColumn(startButton, 2);
         headerGrid.Children.Add(startButton);
 
         headerFrame.Content = headerGrid;
