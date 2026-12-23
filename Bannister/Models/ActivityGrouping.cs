@@ -19,6 +19,9 @@ public class ActivityGrouping
 
     public bool IsPrivate { get; set; }
 
+    /// <summary>0 = Private, 1 = Public, 2 = Both. Null uses the legacy IsPrivate flag.</summary>
+    public int? GroupingVisibility { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
     /// <summary>

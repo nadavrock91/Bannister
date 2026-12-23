@@ -1127,7 +1127,8 @@ public partial class ActivityGamePage
                 {
                     (placeholder, 5, 10)
                 };
-                var page = new StreakBrokenPage(_auth, _activities, _exp, _streaks, _game.GameId, list);
+                var page = new StreakBrokenPage(_auth, _activities, _exp, _streaks,
+                    _game.GameId, _game.DisplayName, list);
                 await Navigation.PushModalAsync(page);
                 await page.GetResultAsync();
             }

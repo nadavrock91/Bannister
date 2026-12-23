@@ -852,7 +852,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
 
         var nameLabel = (new Label
         {
-            Text = $"{(grouping.IsPrivate ? "🔒 " : "")}{grouping.Name} ({grouping.ActivityCount})",
+            Text = $"{(ActivityDisplayRules.EffectiveVisibility(grouping) == 0 ? "🔒 " : "")}{grouping.Name} ({grouping.ActivityCount})",
             FontSize = 16,
             FontAttributes = FontAttributes.Bold,
             VerticalOptions = LayoutOptions.Center
@@ -897,15 +897,18 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         if (_db.IsReadOnly) return;
         int groupingId = grouping.Id;
         string name = grouping.Name;
+        int visibility = ActivityDisplayRules.EffectiveVisibility(grouping);
+        string label = visibility switch { 0 => "Private", 2 => "All", _ => "Public" };
+        string visibilityAction = "Visibility: " + label;
         string? action = await TextFlagPrompt.ChooseAsync(this, name,
-            ["✏️ Rename", grouping.IsPrivate ? "Make public" : "Make private", "🗑️ Delete"]);
+            ["✏️ Rename", visibilityAction, "🗑️ Delete"]);
 
         if (string.IsNullOrEmpty(action) || action == "Cancel") return;
 
         if (action == "✏️ Rename")
         {
             var edited = await TextFlagPrompt.ShowAsync(this, "Rename Grouping",
-                "Grouping name", name, "Private", grouping.IsPrivate, showFlag: false);
+                "Grouping name", name, "Private", visibility == 0, showFlag: false);
             string? newName = edited?.Text;
 
             if (!string.IsNullOrWhiteSpace(newName))
@@ -914,9 +917,13 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
                 await LoadGroupingsAsync();
             }
         }
-        else if (action == "Make private" || action == "Make public")
+        else if (action == visibilityAction)
         {
-            await _groupingService.SetGroupingPrivateAsync(groupingId, action == "Make private");
+            string? chosen = await TextFlagPrompt.ChooseAsync(this, "Grouping visibility",
+                ["Public", "Private", "All"]);
+            if (chosen == null) return;
+            await _groupingService.SetGroupingVisibilityAsync(groupingId,
+                chosen switch { "Private" => 0, "All" => 2, _ => 1 });
             await LoadGroupingsAsync();
         }
         else if (action == "🗑️ Delete")

@@ -56,7 +56,7 @@ public partial class ActivityGamePage
                     return;
                 }
 
-                Title = (_grouping.IsPrivate ? "🔒 " : "") + _grouping.Name;
+                Title = (ActivityDisplayRules.EffectiveVisibility(_grouping) == 0 ? "🔒 " : "") + _grouping.Name;
                 lblGameTitle.Text = Title;
 
                 // In grouping mode we don't have a single game, so skip game-specific checks
@@ -1210,7 +1210,8 @@ public partial class ActivityGamePage
         if (brokenStreaks.Count > 0)
         {
             // Show the dedicated streak broken page
-            var streakPage = new StreakBrokenPage(_auth, _activities, _exp, _streaks, _game.GameId, brokenStreaks);
+            var streakPage = new StreakBrokenPage(_auth, _activities, _exp, _streaks,
+                _game.GameId, _game.DisplayName, brokenStreaks);
             await Navigation.PushModalAsync(streakPage);
             await streakPage.GetResultAsync();
 

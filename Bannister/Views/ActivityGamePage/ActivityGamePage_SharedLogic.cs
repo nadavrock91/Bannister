@@ -993,7 +993,7 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
             bool isIn = await _groupingService!.IsActivityInGroupingAsync(grouping.Id, activity.Id);
             listStack.Children.Add(BuildGroupingSelectionRow(
                 isIn ? "✓" : "+",
-                (grouping.IsPrivate ? "🔒 " : "") + grouping.Name,
+                (ActivityDisplayRules.EffectiveVisibility(grouping) == 0 ? "🔒 " : "") + grouping.Name,
                 isIn ? "Tap to remove from this grouping" : "Tap to add to this grouping",
                 isIn ? ThemeKey.SuccessBackground : ThemeKey.SecondarySurface,
                 isIn ? ThemeKey.SuccessText : ThemeKey.HighlightVioletText,

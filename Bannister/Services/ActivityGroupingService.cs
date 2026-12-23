@@ -26,6 +26,9 @@ public class ActivityGroupingService
             try { await conn.ExecuteAsync("ALTER TABLE activity_groupings ADD COLUMN IsPrivate INTEGER NOT NULL DEFAULT 0"); }
             catch (SQLite.SQLiteException ex) when (ex.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { }
             await conn.ExecuteAsync("UPDATE activity_groupings SET IsPrivate = 0 WHERE IsPrivate IS NULL");
+            try { await conn.ExecuteAsync("ALTER TABLE activity_groupings ADD COLUMN GroupingVisibility INTEGER NULL"); }
+            catch (SQLite.SQLiteException ex) when (ex.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { }
+            await conn.ExecuteAsync("UPDATE activity_groupings SET GroupingVisibility = CASE WHEN IsPrivate = 1 THEN 0 ELSE 1 END WHERE GroupingVisibility IS NULL");
         }
         if (!_db.IsReadOnly) await conn.CreateTableAsync<ActivityGroupingEntry>();
         _initialized = true;
@@ -67,6 +70,7 @@ public class ActivityGroupingService
             Username = username,
             Name = name.Trim(),
             IsPrivate = isPrivate,
+            GroupingVisibility = isPrivate ? 0 : 1,
             CreatedAt = DateTime.Now
         };
         var conn = await _db.GetConnectionAsync();
@@ -87,13 +91,15 @@ public class ActivityGroupingService
         }
     }
 
-    public async Task SetGroupingPrivateAsync(int id, bool isPrivate)
+    public async Task SetGroupingVisibilityAsync(int id, int visibility)
     {
+        if (visibility is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(visibility));
         await EnsureInitializedAsync();
         if (_db.IsReadOnly) throw new InvalidOperationException("Groupings are read-only on this device.");
         var conn = await _db.GetConnectionAsync();
         var grouping = await conn.GetAsync<ActivityGrouping>(id);
-        grouping.IsPrivate = isPrivate;
+        grouping.GroupingVisibility = visibility;
+        grouping.IsPrivate = visibility == 0;
         await conn.UpdateAsync(grouping);
     }
 

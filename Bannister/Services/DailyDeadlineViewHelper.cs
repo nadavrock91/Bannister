@@ -212,11 +212,11 @@ public static class DailyDeadlineViewHelper
         return Task.FromResult<View>((new Border { Content = row, StrokeThickness = 1 }).ThemeColor(Border.StrokeProperty, ThemeKey.Separator).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground));
     }
 
-    public static View BuildActivityVisual(Activity? activity)
+    public static View BuildActivityVisual(Activity? activity, bool preferImage = false)
     {
         if (activity == null)
             return (new Label { Text = "Unavailable activity", VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2, classifyPageText: true);
-        if (activity.IsImageOnly)
+        if (activity.IsImageOnly || preferImage)
         {
             if (!string.IsNullOrWhiteSpace(activity.ImagePath))
             {

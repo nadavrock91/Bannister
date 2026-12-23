@@ -34,19 +34,26 @@ internal static class ActivityNameView
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 480, 360);
     }
 
-    public static View Create(ContentPage page, Activity activity, string prefix = "")
+    public static View Create(ContentPage page, Activity activity, string prefix = "",
+        double fontSize = 12, double imageSize = 50, double rowHeight = 56,
+        double maximumWidth = 320)
     {
         if (!activity.IsImageOnly)
-            return (new Label { Text = prefix + activity.Name, LineBreakMode = LineBreakMode.WordWrap })
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        {
+            var publicName = new Label { Text = prefix + activity.Name, FontSize = fontSize,
+                FontAttributes = fontSize > 12 ? FontAttributes.Bold : FontAttributes.None,
+                LineBreakMode = fontSize > 12 ? LineBreakMode.TailTruncation : LineBreakMode.WordWrap };
+            if (fontSize > 12) publicName.MaxLines = 3;
+            return publicName.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        }
 
         // The row has the same height before and after reveal. Auto columns collapse when
         // the image or full-name button is hidden, leaving the name the remaining width.
         var row = new Grid
         {
-            HeightRequest = 56,
-            MaximumHeightRequest = 56,
-            MaximumWidthRequest = 320,
+            HeightRequest = rowHeight,
+            MaximumHeightRequest = rowHeight,
+            MaximumWidthRequest = maximumWidth,
             HorizontalOptions = LayoutOptions.Fill,
             VerticalOptions = LayoutOptions.Center,
             ColumnSpacing = 4,
@@ -60,17 +67,19 @@ internal static class ActivityNameView
         };
         var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity);
         View privateVisual = visual is Image ? visual :
-            (new Label { Text = "🔒", FontSize = 22,
+            (new Label { Text = "🔒", FontSize = imageSize * 0.44,
                 HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
-        privateVisual.WidthRequest = 50;
+        privateVisual.WidthRequest = imageSize;
+        privateVisual.HeightRequest = imageSize;
         row.Add(privateVisual, 0, 0);
 
         var name = (new Label
         {
             Text = activity.Name,
             IsVisible = false,
-            FontSize = 12,
+            FontSize = fontSize,
+            FontAttributes = fontSize > 12 ? FontAttributes.Bold : FontAttributes.None,
             MaxLines = 3,
             LineBreakMode = LineBreakMode.TailTruncation,
             VerticalTextAlignment = TextAlignment.Center,
@@ -113,8 +122,8 @@ internal static class ActivityNameView
         row.Unloaded += (_, _) => page.Disappearing -= hide;
 
         if (string.IsNullOrEmpty(prefix)) return row;
-        var wrapper = new Grid { RowDefinitions = { new(GridLength.Auto), new(new GridLength(56)) },
-            MaximumWidthRequest = 320, HorizontalOptions = LayoutOptions.Fill };
+        var wrapper = new Grid { RowDefinitions = { new(GridLength.Auto), new(new GridLength(rowHeight)) },
+            MaximumWidthRequest = maximumWidth, HorizontalOptions = LayoutOptions.Fill };
         wrapper.Add((new Label { Text = prefix, MaxLines = 1,
             LineBreakMode = LineBreakMode.TailTruncation })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);

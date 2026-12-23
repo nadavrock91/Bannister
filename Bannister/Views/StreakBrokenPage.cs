@@ -13,6 +13,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
     private readonly ExpService _exp;
     private readonly StreakService _streaks;
     private readonly string _gameId;
+    private readonly string _gameName;
     
     private List<(Activity activity, int brokenStreak, int penalty)> _brokenStreaks;
     private int _currentIndex = 0;
@@ -24,7 +25,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
     
     // UI elements
     private Label _progressLabel;
-    private Label _activityNameLabel = new();
+    private Label _gameNameLabel;
     private VerticalStackLayout _activityVisualContainer = new();
     private Label _streakInfoLabel;
     private Label _missedDateLabel;
@@ -48,6 +49,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
         ExpService exp,
         StreakService streaks,
         string gameId,
+        string gameName,
         List<(Activity activity, int brokenStreak, int penalty)> brokenStreaks)
     {
         _auth = auth;
@@ -55,6 +57,7 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
         _exp = exp;
         _streaks = streaks;
         _gameId = gameId;
+        _gameName = gameName;
         _brokenStreaks = brokenStreaks;
         
         Title = "Streak Broken";
@@ -127,11 +130,13 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
 
         var activityStack = new VerticalStackLayout { Spacing = 12 };
 
-        activityStack.Children.Add((new Label
+        _gameNameLabel = (new Label
         {
-            Text = "Activity:",
-            FontSize = 12
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3, classifyPageText: true));
+            Text = _gameName,
+            FontSize = 14,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true);
+        activityStack.Children.Add(_gameNameLabel);
 
         _activityVisualContainer = new VerticalStackLayout { Spacing = 4 };
         activityStack.Children.Add(_activityVisualContainer);
@@ -330,7 +335,29 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
         _forgotButton.Opacity = enabled ? 1.0 : 0.6;
     }
 
-    private View BuildActivityVisual(Activity activity) => ActivityNameView.Create(this, activity);
+    private View BuildActivityVisual(Activity activity)
+    {
+        if (activity.IsImageOnly)
+            return ActivityNameView.Create(this, activity, fontSize: 26,
+                imageSize: 96, rowHeight: 112, maximumWidth: 600);
+
+        var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity, preferImage: true);
+        View thumbnail = visual is Image ? visual :
+            (new Label { Text = "🖼", FontSize = 44,
+                VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        thumbnail.WidthRequest = 96;
+        thumbnail.HeightRequest = 96;
+        var row = new Grid
+        {
+            ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) },
+            ColumnSpacing = 12,
+            MinimumHeightRequest = 108
+        };
+        row.Add(thumbnail, 0, 0);
+        row.Add(ActivityNameView.Create(this, activity, fontSize: 26), 1, 0);
+        return row;
+    }
 
     private async void OnAcceptPenaltyClicked(object sender, EventArgs e)
     {
@@ -400,9 +427,8 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
             await RestoreStreakAttemptIfBroken(activity);
 
             string missedDate = DateTime.Now.AddDays(-1).ToString("MMM dd");
-            await DisplayAlert("Streak Restored", 
-                $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days has been restored.\n\nReason: {missedDate} excluded",
-                "OK");
+            await ShowActivityNoticeAsync(activity, "Streak Restored",
+                $"The {brokenStreak}-day streak has been restored.\n\nReason: {missedDate} excluded");
 
             MoveToNext();
         }
@@ -452,15 +478,13 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
                     expAmount, 
                     activity.Id);
                     
-                await DisplayAlert("Streak Restored + EXP Awarded", 
-                    $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days has been restored.\n\n+{expAmount} EXP awarded for {missedDate}",
-                    "OK");
+                await ShowActivityNoticeAsync(activity, "Streak Restored + EXP Awarded",
+                    $"The {brokenStreak}-day streak has been restored.\n\n+{expAmount} EXP awarded for {missedDate}");
             }
             else
             {
-                await DisplayAlert("Streak Restored", 
-                    $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days has been restored.\n\nReason: Retroactive log for {missedDate}",
-                    "OK");
+                await ShowActivityNoticeAsync(activity, "Streak Restored",
+                    $"The {brokenStreak}-day streak has been restored.\n\nReason: Retroactive log for {missedDate}");
             }
 
             MoveToNext();
@@ -484,11 +508,8 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
             string[] days = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
             string[] dayAbbrevs = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
             
-            string picked = await DisplayActionSheet(
-                "Display on which day?",
-                "Cancel",
-                null,
-                days);
+            string? picked = await TextFlagPrompt.ChooseAsync(this,
+                "Display on which day?", days, ActivityNameView.Create(this, activity));
 
             if (string.IsNullOrEmpty(picked) || picked == "Cancel")
             {
@@ -518,10 +539,8 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
             await RestoreStreakAttemptIfBroken(activity);
 
             string missedDate = DateTime.Now.AddDays(-1).ToString("MMM dd");
-            await DisplayAlert("Streak Restored + Changed to Weekly",
-                $"'{ActivityNameView.Text(activity)}' streak of {brokenStreak} days restored.\n\n" +
-                $"Now displays only on {picked}s.",
-                "OK");
+            await ShowActivityNoticeAsync(activity, "Streak Restored + Changed to Weekly",
+                $"The {brokenStreak}-day streak was restored.\n\nNow displays only on {picked}s.");
 
             MoveToNext();
         }
@@ -562,6 +581,26 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
                 System.Diagnostics.Debug.WriteLine($"[STREAK BROKEN PAGE] Reactivated streak attempt #{recentBroken.AttemptNumber} for {activity.Name}");
             }
         }
+    }
+
+    private Task ShowActivityNoticeAsync(Activity activity, string title, string message)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var header = new VerticalStackLayout { Spacing = 5 };
+        header.Children.Add((new Label { Text = title, FontSize = 18,
+            FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        header.Children.Add(ActivityNameView.Create(this, activity));
+        var okay = (new Button { Text = "OK", HorizontalOptions = LayoutOptions.End })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        ViewportPopupHandle? popup = null;
+        okay.Clicked += (_, _) => { popup?.Close(); completion.TrySetResult(); };
+        popup = ViewportPopup.Show(this,
+            (new Label { Text = message, LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+            okay, header, 520, 460);
+        return completion.Task;
     }
 
     private void MoveToNext()
