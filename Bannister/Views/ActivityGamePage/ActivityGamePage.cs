@@ -225,7 +225,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                 {
                     _grouping = await _groupingService.GetGroupingAsync(_groupingId);
                     if (_grouping == null || !ActivityDisplayRules.IsVisible(_grouping,
-                        _privacyMode.GetDisplayMode(_auth.CurrentUsername)))
+                        ActivityDisplayRules.GetGroupingFilter(_auth.CurrentUsername, _privacyMode)))
                     {
                         await Shell.Current.GoToAsync("..");
                         return;

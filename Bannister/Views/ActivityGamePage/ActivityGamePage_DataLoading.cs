@@ -49,7 +49,7 @@ public partial class ActivityGamePage
                 }
 
                 if (!ActivityDisplayRules.IsVisible(_grouping,
-                    _privacyMode.GetDisplayMode(_auth.CurrentUsername)))
+                    ActivityDisplayRules.GetGroupingFilter(_auth.CurrentUsername, _privacyMode)))
                 {
                     await DisplayAlert("Grouping hidden", "This grouping is hidden in the current display mode.", "OK");
                     await Shell.Current.GoToAsync("..");

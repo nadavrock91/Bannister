@@ -37,6 +37,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
     
     private FlexLayout _gamesGrid;
     private VerticalStackLayout _groupingsContainer;
+    private Picker _groupingFilter = null!;
     private Grid _loadingOverlay;
     private Button _restoreBtn;
     private Button _lastCalculatedButton = null!;
@@ -258,6 +259,15 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
 
         mainStack.Children.Add(groupingsHeader);
 
+        _groupingFilter = new Picker { Title = "Show groupings" };
+        _groupingFilter.Items.Add("Public");
+        _groupingFilter.Items.Add("Private");
+        _groupingFilter.Items.Add("Both");
+        _groupingFilter.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        _groupingFilter.SelectedIndexChanged += OnGroupingFilterChanged;
+        mainStack.Children.Add(_groupingFilter);
+
         _groupingsContainer = new VerticalStackLayout { Spacing = 8 };
         mainStack.Children.Add(_groupingsContainer);
 
@@ -322,6 +332,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         _loadingOverlay.IsVisible = false;
         
         await LoadGamesAsync();
+        SetGroupingFilterSelection();
         await LoadGroupingsAsync();
         await UpdateLastCalculatedButtonAsync();
     }
@@ -359,6 +370,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             _auth.CurrentUsername);
         UpdateModeVisuals(newMode);
         await LoadGamesAsync();
+        SetGroupingFilterSelection();
         await LoadGroupingsAsync();
     }
 
@@ -765,15 +777,18 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
     {
         _groupingsContainer.Children.Clear();
 
-        var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
-        var groupings = (await _groupingService.GetGroupingsAsync(_auth.CurrentUsername))
+        var mode = ActivityDisplayRules.GetGroupingFilter(_auth.CurrentUsername, _privacyMode);
+        var allGroupings = await _groupingService.GetGroupingsAsync(_auth.CurrentUsername);
+        var groupings = allGroupings
             .Where(grouping => ActivityDisplayRules.IsVisible(grouping, mode)).ToList();
 
         if (groupings.Count == 0)
         {
             _groupingsContainer.Children.Add((new Label
             {
-                Text = "No groupings yet. Create one to view activities across games.",
+                Text = allGroupings.Count == 0
+                    ? "No groupings yet. Create one to view activities across games."
+                    : "No groupings match this filter. Choose Both to see every grouping.",
                 FontSize = 13,
                 Margin = new Thickness(0, 4, 0, 0)
             }).ThemeColor(Label.TextColorProperty, ThemeKey.TimelinePrimary, ThemeKey.PageText1, classifyPageText: true));
@@ -784,6 +799,34 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         {
             _groupingsContainer.Children.Add(BuildGroupingCard(grouping));
         }
+    }
+
+    private void SetGroupingFilterSelection()
+    {
+        var mode = ActivityDisplayRules.GetGroupingFilter(_auth.CurrentUsername, _privacyMode);
+        int index = mode switch
+        {
+            ActivityDisplayMode.PublicOnly => 0,
+            ActivityDisplayMode.PrivateOnly => 1,
+            _ => 2
+        };
+        if (_groupingFilter.SelectedIndex == index) return;
+        _groupingFilter.SelectedIndexChanged -= OnGroupingFilterChanged;
+        _groupingFilter.SelectedIndex = index;
+        _groupingFilter.SelectedIndexChanged += OnGroupingFilterChanged;
+    }
+
+    private async void OnGroupingFilterChanged(object? sender, EventArgs e)
+    {
+        if (_groupingFilter.SelectedIndex < 0) return;
+        ActivityDisplayRules.SetGroupingFilter(_auth.CurrentUsername,
+            _groupingFilter.SelectedIndex switch
+            {
+                0 => ActivityDisplayMode.PublicOnly,
+                1 => ActivityDisplayMode.PrivateOnly,
+                _ => ActivityDisplayMode.All
+            });
+        await LoadGroupingsAsync();
     }
 
     private Frame BuildGroupingCard(ActivityGrouping grouping)

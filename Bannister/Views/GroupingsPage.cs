@@ -15,6 +15,7 @@ public class GroupingsPage : Bannister.Views.ModeThemedPage
     private readonly PrivacyModeService _privacyMode;
     private readonly DatabaseService _db;
     private VerticalStackLayout _listContainer;
+    private Picker _groupingFilter = null!;
 
     public GroupingsPage(AuthService auth, ActivityGroupingService groupingService,
         PrivacyModeService privacyMode, DatabaseService db)
@@ -33,6 +34,7 @@ public class GroupingsPage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        SetGroupingFilterSelection();
         await LoadGroupingsAsync();
     }
 
@@ -57,6 +59,15 @@ public class GroupingsPage : Bannister.Views.ModeThemedPage
             Text = "Custom views across all games",
             FontSize = 14
         }).ThemeColor(Label.TextColorProperty, ThemeKey.HighlightIndigo, ThemeKey.PageText1, classifyPageText: true));
+
+        _groupingFilter = new Picker { Title = "Show groupings" };
+        _groupingFilter.Items.Add("Public");
+        _groupingFilter.Items.Add("Private");
+        _groupingFilter.Items.Add("Both");
+        _groupingFilter.ThemeColor(Picker.TextColorProperty, ThemeKey.CardText1)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
+        _groupingFilter.SelectedIndexChanged += OnGroupingFilterChanged;
+        mainStack.Children.Add(_groupingFilter);
 
         _listContainer = new VerticalStackLayout { Spacing = 10 };
         mainStack.Children.Add(_listContainer);
@@ -83,15 +94,18 @@ public class GroupingsPage : Bannister.Views.ModeThemedPage
     {
         _listContainer.Children.Clear();
 
-        var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
-        var groupings = (await _groupingService.GetGroupingsAsync(_auth.CurrentUsername))
+        var mode = ActivityDisplayRules.GetGroupingFilter(_auth.CurrentUsername, _privacyMode);
+        var allGroupings = await _groupingService.GetGroupingsAsync(_auth.CurrentUsername);
+        var groupings = allGroupings
             .Where(grouping => ActivityDisplayRules.IsVisible(grouping, mode)).ToList();
 
         if (groupings.Count == 0)
         {
             _listContainer.Children.Add((new Label
             {
-                Text = "No groupings yet.\n\nCreate a grouping, then assign activities to it\nfrom the ⋮ menu on any activity card.",
+                Text = allGroupings.Count == 0
+                    ? "No groupings yet. Create a grouping, then assign activities to it."
+                    : "No groupings match this filter. Choose Both to see every grouping.",
                 FontSize = 15,
                 HorizontalTextAlignment = TextAlignment.Center,
                 Margin = new Thickness(0, 40, 0, 0)
@@ -103,6 +117,34 @@ public class GroupingsPage : Bannister.Views.ModeThemedPage
         {
             _listContainer.Children.Add(BuildGroupingCard(grouping));
         }
+    }
+
+    private void SetGroupingFilterSelection()
+    {
+        var mode = ActivityDisplayRules.GetGroupingFilter(_auth.CurrentUsername, _privacyMode);
+        int index = mode switch
+        {
+            ActivityDisplayMode.PublicOnly => 0,
+            ActivityDisplayMode.PrivateOnly => 1,
+            _ => 2
+        };
+        if (_groupingFilter.SelectedIndex == index) return;
+        _groupingFilter.SelectedIndexChanged -= OnGroupingFilterChanged;
+        _groupingFilter.SelectedIndex = index;
+        _groupingFilter.SelectedIndexChanged += OnGroupingFilterChanged;
+    }
+
+    private async void OnGroupingFilterChanged(object? sender, EventArgs e)
+    {
+        if (_groupingFilter.SelectedIndex < 0) return;
+        ActivityDisplayRules.SetGroupingFilter(_auth.CurrentUsername,
+            _groupingFilter.SelectedIndex switch
+            {
+                0 => ActivityDisplayMode.PublicOnly,
+                1 => ActivityDisplayMode.PrivateOnly,
+                _ => ActivityDisplayMode.All
+            });
+        await LoadGroupingsAsync();
     }
 
     private Frame BuildGroupingCard(ActivityGrouping grouping)
