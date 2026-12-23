@@ -14,7 +14,7 @@ public partial class SetMultiplierPage : Bannister.Views.ModeThemedPage
         InitializeComponent();
         _activity = activity;
         
-        lblActivityName.Text = $"\"{activity.Name}\"";
+        activityNameHost.Content = ActivityNameView.Create(this, activity);
         txtMultiplier.Text = activity.Multiplier.ToString();
         UpdatePreview();
     }
@@ -31,7 +31,7 @@ public partial class SetMultiplierPage : Bannister.Views.ModeThemedPage
 
     private void UpdatePreview()
     {
-        if (int.TryParse(txtMultiplier.Text, out int multiplier))
+        if (int.TryParse(txtMultiplier.Text?.ReplaceLineEndings("\n"), out int multiplier))
         {
             int total = _activity.ExpGain * multiplier;
             lblPreview.Text = $"→ {_activity.ExpGain} × {multiplier} = {total} EXP";
@@ -44,7 +44,7 @@ public partial class SetMultiplierPage : Bannister.Views.ModeThemedPage
 
     private async void OnSetClicked(object sender, EventArgs e)
     {
-        if (int.TryParse(txtMultiplier.Text, out int multiplier))
+        if (int.TryParse(txtMultiplier.Text?.ReplaceLineEndings("\n"), out int multiplier))
         {
             if (multiplier < 1)
             {

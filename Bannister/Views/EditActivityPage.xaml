@@ -8,7 +8,9 @@
             <!-- Activity Name -->
             <VerticalStackLayout Spacing="8">
                 <Label Text="Activity name" FontAttributes="Bold" />
-                <Entry x:Name="txtActivityName" Placeholder="Enter activity name" />
+                <ContentView x:Name="activityNameRevealHost" IsVisible="False" />
+                <Button x:Name="btnEditHiddenName" Text="Edit name" IsVisible="False" Clicked="OnEditHiddenNameClicked" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
+                <Editor x:Name="txtActivityName" Placeholder="Enter activity name" AutoSize="TextChanges" MinimumHeightRequest="54" />
             </VerticalStackLayout>
 
             <!-- Category Picker -->

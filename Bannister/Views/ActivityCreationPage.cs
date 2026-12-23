@@ -10,6 +10,7 @@ namespace Bannister.Views;
 
 [QueryProperty(nameof(GameId), "gameId")]
 [QueryProperty(nameof(PrefillName), "prefillName")]
+[QueryProperty(nameof(PrefillImageOnlyStr), "prefillImageOnly")]
 [QueryProperty(nameof(PrefillLevel), "prefillLevel")]
 [QueryProperty(nameof(PrefillImage), "prefillImage")]
 [QueryProperty(nameof(PrefillCategory), "prefillCategory")]
@@ -39,11 +40,13 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
     private bool _prefillIsImageOnly = false;
 
     // UI Controls
-    private Entry txtName;
+    private Editor txtName;
+    private ContentView? _nameRevealHost;
+    private Button? _nameEditButton;
     private Editor _descriptionEditor;
     private bool _saving;
     private bool _closingModal;
-    private Entry entryCategory;
+    private Editor entryCategory;
     private CollectionView categorySuggestions;
     private Entry txtMeaningful;
     private Switch switchCustomExp;
@@ -100,6 +103,12 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
     {
         get => _prefillName;
         set => _prefillName = Uri.UnescapeDataString(value ?? "");
+    }
+
+    public string PrefillImageOnlyStr
+    {
+        get => _prefillIsImageOnly ? "true" : "false";
+        set => _prefillIsImageOnly = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     public string? PrefillLevel
@@ -285,6 +294,21 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             {
                 if (!string.IsNullOrEmpty(_prefillName))
                     txtName.Text = _prefillName;
+                if (_prefillIsImageOnly && !string.IsNullOrWhiteSpace(_prefillName))
+                {
+                    txtName.IsVisible = false;
+                    if (_nameRevealHost != null)
+                    {
+                        _nameRevealHost.IsVisible = true;
+                        _nameRevealHost.Content = ActivityNameView.Create(this, new Activity
+                        {
+                            Name = _prefillName,
+                            IsImageOnly = true,
+                            ImagePath = _prefillImage ?? ""
+                        });
+                    }
+                    if (_nameEditButton != null) _nameEditButton.IsVisible = true;
+                }
                 
                 if (!string.IsNullOrEmpty(_prefillLevel) && int.TryParse(_prefillLevel, out int level))
                 {
@@ -414,10 +438,25 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
 
-        txtName = new Entry
+        _nameRevealHost = new ContentView { IsVisible = false };
+        mainStack.Children.Add(_nameRevealHost);
+        _nameEditButton = (new Button { Text = "Edit name", IsVisible = false })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _nameEditButton.Clicked += (_, _) =>
         {
-            Placeholder = "Enter activity name"
+            txtName.IsVisible = !txtName.IsVisible;
+            _nameEditButton.Text = txtName.IsVisible ? "Hide name editor" : "Edit name";
         };
+        mainStack.Children.Add(_nameEditButton);
+        txtName = new Editor
+        {
+            Placeholder = "Enter activity name",
+            AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 54
+        };
+        txtName.ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         mainStack.Children.Add(txtName);
         _descriptionEditor = (new Editor { Placeholder = "Description", IsVisible = false, AutoSize = EditorAutoSizeOption.TextChanges })
             .ThemeColor(Editor.TextColorProperty, ThemeKey.PageText1)
@@ -431,9 +470,11 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
 
-        entryCategory = new Entry
+        entryCategory = new Editor
         {
-            Placeholder = "Type category name"
+            Placeholder = "Type category name",
+            AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 54
         };
         entryCategory.TextChanged += OnCategoryTextChanged;
         mainStack.Children.Add(entryCategory);
@@ -1461,7 +1502,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 return;
             }
 
-            string category = string.IsNullOrWhiteSpace(entryCategory.Text) ? "Misc" : entryCategory.Text.Trim();
+            string category = string.IsNullOrWhiteSpace(entryCategory.Text)
+                ? "Misc" : entryCategory.Text.ReplaceLineEndings("\n").Trim();
             bool selectedAutoCategory = category.Equals("Auto", StringComparison.OrdinalIgnoreCase);
             bool isPercentType = pickerRewardType.SelectedIndex == 1;
 

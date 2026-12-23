@@ -581,9 +581,7 @@ public partial class ActivityGamePage
         if (!options.Contains(" Dev Edit"))
             options.Add(" Dev Edit");
 
-        var popup = new ActivityContextMenuPopup(
-            ActivityNameView.Text(activity), options);
-        this.ShowPopup(popup);
+        var popup = new ActivityContextMenuPopup(this, activity, options);
         string? result =
             await popup.GetResultAsync();
 
@@ -696,9 +694,8 @@ public partial class ActivityGamePage
                 " Private",
                 " Both"
             };
-            string? vis = await DisplayActionSheet(
-                "Set Visibility for " + ActivityNameView.Text(activity),
-                "Cancel", null, visOptions);
+            string? vis = await TextFlagPrompt.ChooseAsync(this, "Set visibility",
+                visOptions, ActivityNameView.Create(this, activity));
             if (vis == null || vis == "Cancel") return;
             activity.ActivityVisibility = vis switch
             {
@@ -745,11 +742,8 @@ public partial class ActivityGamePage
 
     private async Task DisableActivity(ActivityGameViewModel activityVM)
     {
-        bool confirm = await DisplayAlert(
-            "Disable Activity",
-            $"Disable '{activityVM.Name}'?\n\nThis will hide the activity (set IsActive = false). You can restore it later from Manage Activities.",
-            "Disable",
-            "Cancel");
+        bool confirm = await ConfirmForActivityAsync(activityVM.Activity, "Disable Activity",
+            "This will hide the activity. You can restore it later from Manage Activities.", "Disable");
         
         if (!confirm) return;
         
@@ -759,19 +753,13 @@ public partial class ActivityGamePage
     
     private async Task RemoveActivity(ActivityGameViewModel activityVM)
     {
-        bool confirm = await DisplayAlert(
-            "Remove Activity",
-            $"⚠️ Remove '{activityVM.Name}' completely?\n\nThis will reset ALL data for this activity (name, EXP, image, streaks, etc.) to defaults. The row will remain in the database but be completely blank.\n\nThis cannot be undone!",
-            "Remove",
-            "Cancel");
+        bool confirm = await ConfirmForActivityAsync(activityVM.Activity, "Remove Activity",
+            "This will reset ALL data for this activity. The row will remain blank. This cannot be undone!", "Remove");
         
         if (!confirm) return;
         
-        bool doubleConfirm = await DisplayAlert(
-            "Are you sure?",
-            $"Really remove '{activityVM.Name}'? All data will be lost.",
-            "Yes, Remove It",
-            "No, Keep It");
+        bool doubleConfirm = await ConfirmForActivityAsync(activityVM.Activity, "Are you sure?",
+            "All data for this activity will be lost.", "Yes, Remove It");
         
         if (!doubleConfirm) return;
         

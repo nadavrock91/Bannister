@@ -64,6 +64,12 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
 
         // Populate fields with existing data
         txtActivityName.Text = _activity.Name;
+        activityNameRevealHost.IsVisible = _activity.IsImageOnly;
+        activityNameRevealHost.Content = _activity.IsImageOnly
+            ? ActivityNameView.Create(this, _activity) : null;
+        btnEditHiddenName.IsVisible = _activity.IsImageOnly;
+        btnEditHiddenName.Text = "Edit name";
+        txtActivityName.IsVisible = !_activity.IsImageOnly;
         chkCalibrationLocked.IsChecked = _activity.IsCalibrationLocked;
         var calibrationDb = Application.Current?.Handler?.MauiContext?.Services
             .GetService<DatabaseService>();
@@ -202,6 +208,12 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                 imgActivityPreview.Source = ImageSource.FromFile(fullPath);
             }
         }
+    }
+
+    private void OnEditHiddenNameClicked(object sender, EventArgs e)
+    {
+        txtActivityName.IsVisible = !txtActivityName.IsVisible;
+        btnEditHiddenName.Text = txtActivityName.IsVisible ? "Hide name editor" : "Edit name";
     }
 
     /// <summary>
@@ -798,7 +810,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
 
     private async void OnAddActivity(object sender, EventArgs e)
     {
-        string activityName = txtActivityName.Text?.Trim() ?? "";
+        string activityName = (txtActivityName.Text ?? "").ReplaceLineEndings("\n").Trim();
         string category = pickerCategory.SelectedItem?.ToString() ?? "Misc";
         
         // Don't allow saving with "New Category" as the category
@@ -1049,7 +1061,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                     _activity.Name);
 
                 await DisplayAlert("Streak Activity Created! 🔥",
-                    $"'{activityName}' is now a streak activity.\n\n" +
+                    "This is now a streak activity.\n\n" +
                     $"Navigate to its category to see your attempts and record daily progress.",
                     "OK");
             }

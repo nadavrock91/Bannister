@@ -252,6 +252,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             Padding = new Thickness(12, 0)
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightIndigo).ThemeColor(Button.TextColorProperty, ThemeKey.HighlightIndigoText);
         btnAddGrouping.Clicked += OnAddGroupingClicked;
+        btnAddGrouping.IsEnabled = !_db.IsReadOnly;
         Grid.SetColumn(btnAddGrouping, 1);
         groupingsHeader.Children.Add(btnAddGrouping);
 
@@ -358,6 +359,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             _auth.CurrentUsername);
         UpdateModeVisuals(newMode);
         await LoadGamesAsync();
+        await LoadGroupingsAsync();
     }
 
     private void UpdateModeVisuals(ActivityDisplayMode mode)
@@ -763,7 +765,9 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
     {
         _groupingsContainer.Children.Clear();
 
-        var groupings = await _groupingService.GetGroupingsAsync(_auth.CurrentUsername);
+        var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        var groupings = (await _groupingService.GetGroupingsAsync(_auth.CurrentUsername))
+            .Where(grouping => ActivityDisplayRules.IsVisible(grouping, mode)).ToList();
 
         if (groupings.Count == 0)
         {
@@ -805,7 +809,7 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
 
         var nameLabel = (new Label
         {
-            Text = $"{grouping.Name} ({grouping.ActivityCount})",
+            Text = $"{(grouping.IsPrivate ? "🔒 " : "")}{grouping.Name} ({grouping.ActivityCount})",
             FontSize = 16,
             FontAttributes = FontAttributes.Bold,
             VerticalOptions = LayoutOptions.Center
@@ -825,8 +829,8 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
             VerticalOptions = LayoutOptions.Center
         }).ThemeColor(Button.TextColorProperty, ThemeKey.CardText2);
         int capturedId = grouping.Id;
-        string capturedName = grouping.Name;
-        btnMenu.Clicked += async (s, e) => await ShowGroupingMenuAsync(capturedId, capturedName);
+        btnMenu.IsEnabled = !_db.IsReadOnly;
+        btnMenu.Clicked += async (s, e) => await ShowGroupingMenuAsync(grouping);
         Grid.SetColumn(btnMenu, 2);
         grid.Children.Add(btnMenu);
 
@@ -845,32 +849,32 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         return frame;
     }
 
-    private async Task ShowGroupingMenuAsync(int groupingId, string name)
+    private async Task ShowGroupingMenuAsync(ActivityGrouping grouping)
     {
-        string action = await DisplayActionSheet(
-            name,
-            "Cancel",
-            null,
-            "✏️ Rename",
-            "🗑️ Delete");
+        if (_db.IsReadOnly) return;
+        int groupingId = grouping.Id;
+        string name = grouping.Name;
+        string? action = await TextFlagPrompt.ChooseAsync(this, name,
+            ["✏️ Rename", grouping.IsPrivate ? "Make public" : "Make private", "🗑️ Delete"]);
 
         if (string.IsNullOrEmpty(action) || action == "Cancel") return;
 
         if (action == "✏️ Rename")
         {
-            string? newName = await DisplayPromptAsync(
-                "Rename Grouping",
-                "Enter new name:",
-                "Rename",
-                "Cancel",
-                initialValue: name,
-                maxLength: 100);
+            var edited = await TextFlagPrompt.ShowAsync(this, "Rename Grouping",
+                "Grouping name", name, "Private", grouping.IsPrivate, showFlag: false);
+            string? newName = edited?.Text;
 
             if (!string.IsNullOrWhiteSpace(newName))
             {
                 await _groupingService.RenameGroupingAsync(groupingId, newName);
                 await LoadGroupingsAsync();
             }
+        }
+        else if (action == "Make private" || action == "Make public")
+        {
+            await _groupingService.SetGroupingPrivateAsync(groupingId, action == "Make private");
+            await LoadGroupingsAsync();
         }
         else if (action == "🗑️ Delete")
         {
@@ -888,17 +892,14 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
 
     private async void OnAddGroupingClicked(object? sender, EventArgs e)
     {
-        string? name = await DisplayPromptAsync(
-            "New Grouping",
-            "Enter a name:",
-            "Create",
-            "Cancel",
-            placeholder: "e.g., Morning Routine, Most Important",
-            maxLength: 100);
+        if (_db.IsReadOnly) return;
+        var choice = await TextFlagPrompt.ShowAsync(this, "New Grouping",
+            "Grouping name", "", "Private", false);
+        string? name = choice?.Text;
 
         if (!string.IsNullOrWhiteSpace(name))
         {
-            await _groupingService.CreateGroupingAsync(_auth.CurrentUsername, name);
+            await _groupingService.CreateGroupingAsync(_auth.CurrentUsername, name, choice!.Value.Flag);
             await LoadGroupingsAsync();
         }
     }

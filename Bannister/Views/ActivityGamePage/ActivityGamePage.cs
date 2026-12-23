@@ -221,6 +221,16 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
             }
             else
             {
+                if (_isGroupingMode && _groupingService != null)
+                {
+                    _grouping = await _groupingService.GetGroupingAsync(_groupingId);
+                    if (_grouping == null || !ActivityDisplayRules.IsVisible(_grouping,
+                        _privacyMode.GetDisplayMode(_auth.CurrentUsername)))
+                    {
+                        await Shell.Current.GoToAsync("..");
+                        return;
+                    }
+                }
                 // Just refresh EXP and activities without resetting category
                 await RefreshExpAsync();
                 await RefreshActivitiesAsync();

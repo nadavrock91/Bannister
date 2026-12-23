@@ -20,7 +20,13 @@ public class ActivityGroupingService
     {
         if (_initialized) return;
         var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<ActivityGrouping>();
+        if (!_db.IsReadOnly)
+        {
+            await conn.CreateTableAsync<ActivityGrouping>();
+            try { await conn.ExecuteAsync("ALTER TABLE activity_groupings ADD COLUMN IsPrivate INTEGER NOT NULL DEFAULT 0"); }
+            catch (SQLite.SQLiteException ex) when (ex.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { }
+            await conn.ExecuteAsync("UPDATE activity_groupings SET IsPrivate = 0 WHERE IsPrivate IS NULL");
+        }
         if (!_db.IsReadOnly) await conn.CreateTableAsync<ActivityGroupingEntry>();
         _initialized = true;
     }
@@ -31,10 +37,8 @@ public class ActivityGroupingService
     {
         await EnsureInitializedAsync();
         var conn = await _db.GetConnectionAsync();
-        var groupings = await conn.Table<ActivityGrouping>()
-            .Where(g => g.Username == username)
-            .OrderBy(g => g.Name)
-            .ToListAsync();
+        var groupings = (await _db.ReadExistingColumnsAsync<ActivityGrouping>(
+            "WHERE Username = ?", username)).OrderBy(g => g.Name).ToList();
 
         // Populate activity counts
         foreach (var g in groupings)
@@ -50,19 +54,19 @@ public class ActivityGroupingService
     public async Task<ActivityGrouping?> GetGroupingAsync(int id)
     {
         await EnsureInitializedAsync();
-        var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ActivityGrouping>()
-            .Where(g => g.Id == id)
-            .FirstOrDefaultAsync();
+        return (await _db.ReadExistingColumnsAsync<ActivityGrouping>("WHERE Id = ?", id))
+            .FirstOrDefault();
     }
 
-    public async Task<ActivityGrouping> CreateGroupingAsync(string username, string name)
+    public async Task<ActivityGrouping> CreateGroupingAsync(string username, string name, bool isPrivate = false)
     {
+        EnsureWritable();
         await EnsureInitializedAsync();
         var grouping = new ActivityGrouping
         {
             Username = username,
             Name = name.Trim(),
+            IsPrivate = isPrivate,
             CreatedAt = DateTime.Now
         };
         var conn = await _db.GetConnectionAsync();
@@ -72,6 +76,7 @@ public class ActivityGroupingService
 
     public async Task RenameGroupingAsync(int id, string newName)
     {
+        EnsureWritable();
         await EnsureInitializedAsync();
         var conn = await _db.GetConnectionAsync();
         var grouping = await conn.GetAsync<ActivityGrouping>(id);
@@ -82,8 +87,19 @@ public class ActivityGroupingService
         }
     }
 
+    public async Task SetGroupingPrivateAsync(int id, bool isPrivate)
+    {
+        await EnsureInitializedAsync();
+        if (_db.IsReadOnly) throw new InvalidOperationException("Groupings are read-only on this device.");
+        var conn = await _db.GetConnectionAsync();
+        var grouping = await conn.GetAsync<ActivityGrouping>(id);
+        grouping.IsPrivate = isPrivate;
+        await conn.UpdateAsync(grouping);
+    }
+
     public async Task DeleteGroupingAsync(int id)
     {
+        EnsureWritable();
         await EnsureInitializedAsync();
         var conn = await _db.GetConnectionAsync();
         // Delete all entries first
@@ -100,6 +116,7 @@ public class ActivityGroupingService
     /// </summary>
     public async Task AddActivityToGroupingAsync(int groupingId, int activityId)
     {
+        EnsureWritable();
         await EnsureInitializedAsync();
         var conn = await _db.GetConnectionAsync();
 
@@ -123,6 +140,7 @@ public class ActivityGroupingService
     /// </summary>
     public async Task RemoveActivityFromGroupingAsync(int groupingId, int activityId)
     {
+        EnsureWritable();
         await EnsureInitializedAsync();
         var conn = await _db.GetConnectionAsync();
         await conn.ExecuteAsync(
@@ -158,9 +176,8 @@ public class ActivityGroupingService
         var activities = new List<Activity>();
         foreach (var id in activityIds)
         {
-            var activity = await conn.Table<Activity>()
-                .Where(a => a.Id == id && a.IsActive)
-                .FirstOrDefaultAsync();
+            var activity = (await _db.ReadExistingColumnsAsync<Activity>(
+                "WHERE Id = ? AND IsActive = 1", id)).FirstOrDefault();
             if (activity != null)
                 activities.Add(activity);
         }
@@ -182,9 +199,8 @@ public class ActivityGroupingService
         var groupingIds = entries.Select(e => e.GroupingId).ToList();
         if (groupingIds.Count == 0) return new List<ActivityGrouping>();
 
-        var allGroupings = await conn.Table<ActivityGrouping>()
-            .Where(g => g.Username == username)
-            .ToListAsync();
+        var allGroupings = await _db.ReadExistingColumnsAsync<ActivityGrouping>(
+            "WHERE Username = ?", username);
 
         return allGroupings.Where(g => groupingIds.Contains(g.Id)).OrderBy(g => g.Name).ToList();
     }
@@ -203,4 +219,10 @@ public class ActivityGroupingService
     }
 
     #endregion
+
+    private void EnsureWritable()
+    {
+        if (_db.IsReadOnly)
+            throw new InvalidOperationException("Groupings are read-only on this device.");
+    }
 }

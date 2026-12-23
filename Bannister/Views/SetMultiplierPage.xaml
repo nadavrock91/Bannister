@@ -10,13 +10,13 @@
         <!-- Description -->
         <VerticalStackLayout Grid.Row="1" Spacing="8">
             <Label Text="Set multiplier for:" FontSize="14" />
-            <Label x:Name="lblActivityName" Text="Activity Name" FontSize="14" FontAttributes="Bold" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+            <ContentView x:Name="activityNameHost" />
         </VerticalStackLayout>
 
         <!-- Multiplier Input -->
         <VerticalStackLayout Grid.Row="2" Spacing="8">
             <Label Text="Multiplier:" FontSize="14" FontAttributes="Bold" />
-            <Entry x:Name="txtMultiplier" Text="3" Keyboard="Numeric" FontSize="16" TextChanged="OnMultiplierChanged" />
+            <Editor x:Name="txtMultiplier" Text="3" Keyboard="Numeric" FontSize="16" MinimumHeightRequest="48" TextChanged="OnMultiplierChanged" />
             <Label x:Name="lblPreview" Text="→ 10 × 3 = 30 EXP" TextColor="{DynamicResource ModePageText1}" FontSize="14" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
         </VerticalStackLayout>
 

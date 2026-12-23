@@ -58,23 +58,16 @@ public partial class ActivityGamePage
         buttons.Add("Type new category");
         buttons.Add("Keep in Misc");
 
-        var choice = await DisplayActionSheet(
-            $"Move '{activity.Name}' to which category?",
-            "Cancel",
-            null,
-            buttons.ToArray());
+        var choice = await TextFlagPrompt.ChooseAsync(this,
+            "Move to which category?", buttons, ActivityNameView.Create(this, activity));
 
         if (choice == null || choice == "Cancel" || choice == "Keep in Misc")
             return;
 
         if (choice == "Type new category")
         {
-            var typed = await DisplayPromptAsync(
-                "New category",
-                "Enter the category name:",
-                "Save",
-                "Cancel",
-                maxLength: 50);
+            var typed = (await TextFlagPrompt.ShowAsync(this,
+                "New category", "Category name", "", "", false, showFlag: false))?.Text;
 
             if (string.IsNullOrWhiteSpace(typed))
                 return;
@@ -172,13 +165,8 @@ public partial class ActivityGamePage
             options.Add("️ Delete This Attempt");
         }
 
-        string title = isStreakAttempt && attemptVM != null
-            ? $"{activity.Name} - {attemptVM.Name}"
-            : activity.Name;
-
-        var popup = new ActivityContextMenuPopup(
-            title, options);
-        this.ShowPopup(popup);
+        var popup = new ActivityContextMenuPopup(this, activity, options,
+            isStreakAttempt ? attemptVM?.Name : null);
         string? action =
             await popup.GetResultAsync();
 
@@ -260,7 +248,7 @@ public partial class ActivityGamePage
                 await _activities.UpdateActivityAsync(activity);
                 activityVM?.UpdateActivity(activity);
                 await RefreshActivitiesAsync();
-                await DisplayAlert("Success", $"Auto-award configured for '{activity.Name}'", "OK");
+                await DisplayAlert("Success", "Auto-award configured for this activity.", "OK");
             }
         }
         else if (action == "✏️ Edit Attempt Days" && attemptVM != null)
@@ -293,11 +281,8 @@ public partial class ActivityGamePage
         }
         else if (action == "⏸️ Disable Activity")
         {
-            bool confirm = await DisplayAlert(
-                "Disable Activity",
-                $"Disable '{activity.Name}'?\n\nThis will hide the activity (set IsActive = false). You can restore it later from Manage Activities.",
-                "Disable",
-                "Cancel");
+            bool confirm = await ConfirmForActivityAsync(activity, "Disable Activity",
+                "This will hide the activity. You can restore it later from Manage Activities.", "Disable");
 
             if (confirm)
             {
@@ -308,19 +293,13 @@ public partial class ActivityGamePage
         }
         else if (action == "️ Remove Activity")
         {
-            bool confirm = await DisplayAlert(
-                "Remove Activity",
-                $"⚠️ Remove '{activity.Name}' completely?\n\nThis will reset ALL data for this activity. This cannot be undone!",
-                "Remove",
-                "Cancel");
+            bool confirm = await ConfirmForActivityAsync(activity, "Remove Activity",
+                "This will reset ALL data for this activity. This cannot be undone!", "Remove");
 
             if (confirm)
             {
-                bool doubleConfirm = await DisplayAlert(
-                    "Are you sure?",
-                    $"Really remove '{activity.Name}'? All data will be lost.",
-                    "Yes, Remove It",
-                    "No, Keep It");
+                bool doubleConfirm = await ConfirmForActivityAsync(activity, "Are you sure?",
+                    "All data for this activity will be lost.", "Yes, Remove It");
 
                 if (doubleConfirm)
                 {
@@ -340,9 +319,8 @@ public partial class ActivityGamePage
                 " Private",
                 " Both"
             };
-            string? vis = await DisplayActionSheet(
-                "Set Visibility for " + activity.Name,
-                "Cancel", null, visOptions);
+            string? vis = await TextFlagPrompt.ChooseAsync(this, "Set visibility",
+                visOptions, ActivityNameView.Create(this, activity));
             if (vis == null || vis == "Cancel") return;
             activity.ActivityVisibility = vis switch
             {
@@ -359,8 +337,7 @@ public partial class ActivityGamePage
                 2 => "Both (all modes)",
                 _ => "Private"
             };
-            await DisplayAlert("Visibility Set",
-                $"\"{activity.Name}\" → {visLabel}.", "OK");
+            await DisplayAlert("Visibility Set", $"Activity visibility: {visLabel}.", "OK");
             await RefreshActivitiesAsync();
         }
         else if (action == " Image Only: ON (tap to disable)" ||
@@ -437,16 +414,11 @@ public partial class ActivityGamePage
 
     private async Task HandleAppliedXTimes(Activity activity, ActivityGameViewModel? activityVM, bool isStreakAttempt, StreakAttemptViewModel? attemptVM)
     {
-        string result = await DisplayPromptAsync(
-            "Applied How Many Times?",
+        string? result = await PromptForActivityAsync(activity, "Applied How Many Times?",
             isStreakAttempt
-                ? $"Enter number of times '{activity.Name}' was done.\nEach will be processed separately."
-                : $"Enter number of times '{activity.Name}' was done today.\nThis is a one-time multiplier (won't save to activity).",
-            "OK",
-            "Cancel",
-            "1",
-            maxLength: 3,
-            keyboard: Keyboard.Numeric);
+                ? "Enter the number of times this activity was done. Each will be processed separately."
+                : "Enter the number of times this activity was done today. This one-time multiplier won't be saved.",
+            "1", numeric: true);
 
         if (!string.IsNullOrEmpty(result) && int.TryParse(result, out int times))
         {
@@ -499,8 +471,7 @@ public partial class ActivityGamePage
                     }
 
                     await DisplayAlert("Temporary Multiplier Set",
-                        $"'{activity.Name}' will be applied {times} times for the next calculation only.\n\nThe activity has been selected for you.",
-                        "OK");
+                        $"This activity will be applied {times} times for the next calculation only.\n\nIt has been selected for you.", "OK");
                 }
             }
             else
@@ -512,28 +483,23 @@ public partial class ActivityGamePage
 
     private async Task HandleUpdateStreakValues(Activity activity, ActivityGameViewModel? activityVM, StreakAttemptViewModel? attemptVM)
     {
-        if (Content is not Grid root)
-            return;
-
         var completion = new TaskCompletionSource<bool>();
-        var overlay = (new Grid
-        {
-            ZIndex = 1000
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
+        ViewportPopupHandle? popup = null;
 
         var cardStack = new VerticalStackLayout
         {
-            Spacing = 10,
-            Padding = 20
+            Spacing = 10
         };
-        cardStack.Children.Add((new Label
+        var header = new VerticalStackLayout { Spacing = 4 };
+        header.Children.Add((new Label
         {
             Text = "Update Streak Values",
             FontSize = 18,
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
+        header.Children.Add(ActivityNameView.Create(this, activity));
 
-        Entry? attemptEntry = null;
+        Editor? attemptEntry = null;
         if (attemptVM != null)
         {
             cardStack.Children.Add((new Label
@@ -541,10 +507,11 @@ public partial class ActivityGamePage
                 Text = "Attempt Days",
                 FontSize = 13
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
-            attemptEntry = new Entry
+            attemptEntry = new Editor
             {
                 Text = attemptVM.DaysAchieved.ToString(),
                 Keyboard = Keyboard.Numeric,
+                MinimumHeightRequest = 48,
                 Placeholder = "Attempt days"
             };
             cardStack.Children.Add(attemptEntry);
@@ -555,10 +522,11 @@ public partial class ActivityGamePage
             Text = "Habit Streak",
             FontSize = 13
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
-        var habitEntry = new Entry
+        var habitEntry = new Editor
         {
             Text = activity.HabitStreak.ToString(),
             Keyboard = Keyboard.Numeric,
+            MinimumHeightRequest = 48,
             Placeholder = "Habit streak"
         };
         cardStack.Children.Add(habitEntry);
@@ -568,10 +536,11 @@ public partial class ActivityGamePage
             Text = "Display Day Streak",
             FontSize = 13
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
-        var displayEntry = new Entry
+        var displayEntry = new Editor
         {
             Text = activity.DisplayDayStreak.ToString(),
             Keyboard = Keyboard.Numeric,
+            MinimumHeightRequest = 48,
             Placeholder = "Display day streak"
         };
         cardStack.Children.Add(displayEntry);
@@ -591,24 +560,9 @@ public partial class ActivityGamePage
             Spacing = 10,
             Children = { cancelButton, saveButton }
         };
-        cardStack.Children.Add(buttons);
-
-        var card = (new Frame
-        {
-            CornerRadius = 12,
-            HasShadow = true,
-            Padding = 0,
-            WidthRequest = 340,
-            HorizontalOptions = LayoutOptions.Center,
-            VerticalOptions = LayoutOptions.Center,
-            Content = cardStack
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
-        overlay.Children.Add(card);
-
         cancelButton.Clicked += (_, _) =>
         {
-            if (root.Children.Contains(overlay))
-                root.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(false);
         };
 
@@ -617,16 +571,16 @@ public partial class ActivityGamePage
             int parsedAttemptDays = 0;
             if (attemptVM != null &&
                 (attemptEntry == null ||
-                 !int.TryParse(attemptEntry.Text, out parsedAttemptDays) ||
+                 !int.TryParse(attemptEntry.Text?.ReplaceLineEndings("\n"), out parsedAttemptDays) ||
                  parsedAttemptDays < 0))
             {
                 await DisplayAlert("Invalid", "Please enter a valid attempt day count (0 or greater).", "OK");
                 return;
             }
 
-            if (!int.TryParse(habitEntry.Text, out int newHabitStreak) ||
+            if (!int.TryParse(habitEntry.Text?.ReplaceLineEndings("\n"), out int newHabitStreak) ||
                 newHabitStreak < 0 ||
-                !int.TryParse(displayEntry.Text, out int newDisplayStreak) ||
+                !int.TryParse(displayEntry.Text?.ReplaceLineEndings("\n"), out int newDisplayStreak) ||
                 newDisplayStreak < 0)
             {
                 await DisplayAlert("Invalid", "Please enter whole numbers of 0 or higher.", "OK");
@@ -661,8 +615,7 @@ public partial class ActivityGamePage
             if (activityVM != null)
                 activityVM.DisplayDayStreak = newDisplayStreak;
 
-            if (root.Children.Contains(overlay))
-                root.Children.Remove(overlay);
+            popup?.Close();
             completion.TrySetResult(true);
 
             await DisplayAlert(
@@ -672,17 +625,15 @@ public partial class ActivityGamePage
             await RefreshActivitiesAsync();
         };
 
-        root.Children.Add(overlay);
+        popup = ViewportPopup.Show(this, cardStack, buttons, header, 500, 620);
         await completion.Task;
     }
 
     private async Task HandleEditTimesCompleted(Activity activity, ActivityGameViewModel? activityVM)
     {
-        string result = await DisplayPromptAsync(
-            "Times Completed",
+        string? result = await PromptForActivityAsync(activity, "Times Completed",
             $"Current: {activity.TimesCompleted}\n\nThis increases when the activity is completed, even if EXP is capped.",
-            initialValue: activity.TimesCompleted.ToString(),
-            keyboard: Keyboard.Numeric);
+            activity.TimesCompleted.ToString(), numeric: true);
 
         if (!string.IsNullOrEmpty(result) && int.TryParse(result, out int newCount) && newCount >= 0)
         {
@@ -699,11 +650,8 @@ public partial class ActivityGamePage
 
     private async Task HandleEditNotes(Activity activity, ActivityGameViewModel? activityVM)
     {
-        string result = await DisplayPromptAsync(
-            "Notes",
-            "Enter notes for this activity:",
-            initialValue: activity.Notes ?? "",
-            maxLength: 500);
+        string? result = await PromptForActivityAsync(activity, "Notes",
+            "Enter notes for this activity:", activity.Notes ?? "");
 
         if (result != null) // Allow empty to clear notes
         {
@@ -723,6 +671,7 @@ public partial class ActivityGamePage
         string encodedCategory = Uri.EscapeDataString("Negative");
 
         var queryParams = $"addactivity?gameId={_game!.GameId}&prefillName={encodedName}&prefillLevel=-500&prefillImage={encodedImage}&prefillCategory={encodedCategory}&isNegative=true&noHabitTarget=true";
+        if (activity.IsImageOnly) queryParams += "&prefillImageOnly=true";
 
         if (activity.StartDate.HasValue)
         {
@@ -741,12 +690,8 @@ public partial class ActivityGamePage
         Activity activity,
         ActivityGameViewModel? activityVM)
     {
-        string? result = await DisplayPromptAsync(
-            " Image Idea",
-            "Describe what image should represent this activity:",
-            initialValue: activity.ImageIdea ?? "",
-            maxLength: 300,
-            placeholder: "e.g., A person lifting weights at a gym...");
+        string? result = await PromptForActivityAsync(activity, "Image Idea",
+            "Describe what image should represent this activity:", activity.ImageIdea ?? "");
         if (result == null) return;
         activity.ImageIdea = result.Trim();
         await _activities.UpdateActivityAsync(activity);
@@ -756,13 +701,9 @@ public partial class ActivityGamePage
 
     private async Task HandleSetManualPriority(Activity activity, ActivityGameViewModel? activityVM)
     {
-        string result = await DisplayPromptAsync(
-            "Set Manual Priority",
+        string? result = await PromptForActivityAsync(activity, "Set Manual Priority",
             "Lower numbers show first. Leave blank to clear.",
-            accept: "Save",
-            cancel: "Cancel",
-            initialValue: activity.ManualPriority?.ToString() ?? "",
-            keyboard: Keyboard.Numeric);
+            activity.ManualPriority?.ToString() ?? "", numeric: true);
 
         if (result == null)
         {
@@ -808,11 +749,14 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
 
     categories.Add(newCategoryOption);
 
-    string selected = await DisplayActionSheet(
-            "Select Category",
-            "Cancel",
-            null,
-            categories.ToArray());
+    var hiddenCategoryNames = gameActivities.Where(item => item.IsImageOnly)
+        .Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var displayCategories = categories.Select((name, index) =>
+        hiddenCategoryNames.Contains(name) ? $"🔒 Private activity category #{index + 1}" : name).ToList();
+    string? selectedDisplay = await TextFlagPrompt.ChooseAsync(this,
+        "Select category", displayCategories, ActivityNameView.Create(this, activity));
+    int selectedIndex = selectedDisplay == null ? -1 : displayCategories.IndexOf(selectedDisplay);
+    string? selected = selectedIndex < 0 ? null : categories[selectedIndex];
 
         if (string.IsNullOrEmpty(selected) || selected == "Cancel")
         {
@@ -822,11 +766,8 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
         string targetCategory;
         if (selected == newCategoryOption)
         {
-            string newCategory = await DisplayPromptAsync(
-                "New Category",
-                "Enter a new category name:",
-                "Save",
-                "Cancel");
+            string? newCategory = (await TextFlagPrompt.ShowAsync(this,
+                "New Category", "Category name", "", "", false, showFlag: false))?.Text;
 
             if (string.IsNullOrWhiteSpace(newCategory))
             {
@@ -891,61 +832,59 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
             .OrderBy(c => c)
             .ToList();
 
-        // Build category options
+        var hiddenCategories = targetActivities.Where(item => item.IsImageOnly)
+            .Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (activity.IsImageOnly) hiddenCategories.Add(activity.Name);
         var categoryOptions = new List<string>();
-
-        // Add option to keep current category
-        categoryOptions.Add($"📁 {activity.Category} (keep current)");
-
-        // Add existing categories from target game (excluding current)
-        foreach (var cat in targetCategories.Where(c => c != activity.Category))
+        var categoryValues = new Dictionary<string, string>();
+        void AddCategoryOption(string category, bool keepCurrent)
         {
-            categoryOptions.Add($"📁 {cat}");
+            string display = hiddenCategories.Contains(category)
+                ? $"🔒 Private activity category #{categoryOptions.Count + 1}"
+                : $"📁 {category}";
+            if (keepCurrent) display += " (keep current)";
+            categoryOptions.Add(display);
+            categoryValues[display] = category;
         }
+        AddCategoryOption(activity.Category, true);
+        foreach (var cat in targetCategories.Where(c => c != activity.Category))
+            AddCategoryOption(cat, false);
+        const string newCategoryOption = "✏️ Enter new category...";
+        categoryOptions.Add(newCategoryOption);
 
-        // Add option for new category
-        categoryOptions.Add("✏️ Enter new category...");
-
-        string selectedCategory = await DisplayActionSheet(
-            $"Category in '{targetGame.DisplayName}'?",
-            "Cancel",
-            null,
-            categoryOptions.ToArray());
+        string? selectedCategory = await TextFlagPrompt.ChooseAsync(this,
+            $"Category in '{targetGame.DisplayName}'?", categoryOptions,
+            ActivityNameView.Create(this, activity));
 
         if (string.IsNullOrEmpty(selectedCategory) || selectedCategory == "Cancel") return;
 
         string targetCategory;
 
-        if (selectedCategory.Contains("Enter new category"))
+        if (selectedCategory == newCategoryOption)
         {
-            string newCategory = await DisplayPromptAsync(
-                "New Category",
-                $"Enter category name for '{targetGame.DisplayName}':",
-                "OK",
-                "Cancel",
-                placeholder: "Category name");
+            string? newCategory = (await TextFlagPrompt.ShowAsync(this, "New Category",
+                $"Category name for '{targetGame.DisplayName}'", "", "", false,
+                showFlag: false))?.Text;
 
             if (string.IsNullOrWhiteSpace(newCategory)) return;
             targetCategory = newCategory.Trim();
         }
-        else if (selectedCategory.Contains("(keep current)"))
-        {
-            targetCategory = activity.Category;
-        }
         else
         {
-            targetCategory = selectedCategory.Replace("📁 ", "").Trim();
+            targetCategory = categoryValues[selectedCategory];
         }
 
+        string safeTargetCategory = hiddenCategories.Contains(targetCategory)
+            ? "🔒 Private activity category" : targetCategory;
+
         // Confirm the move
-        bool confirm = await DisplayAlert(
+        bool confirm = await ConfirmForActivityAsync(activity,
             "Move Activity?",
-            $"Move '{activity.Name}' to:\n\n" +
+            "Move this activity to:\n\n" +
             $"Game: {targetGame.DisplayName}\n" +
-            $"Category: {targetCategory}\n\n" +
+            $"Category: {safeTargetCategory}\n\n" +
             "The activity will be removed from this game.",
-            "Move",
-            "Cancel");
+            "Move");
 
         if (!confirm) return;
 
@@ -962,8 +901,7 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
         await _activities.UpdateActivityAsync(activity);
 
         await DisplayAlert("Moved!",
-            $"'{activity.Name}' has been moved to '{targetGame.DisplayName}' in category '{targetCategory}'.",
-            "OK");
+            $"Activity moved to '{targetGame.DisplayName}' in category '{safeTargetCategory}'.", "OK");
 
         // Refresh the current view
         await LoadCategoriesAsync();
@@ -986,27 +924,31 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
     private async Task HandleAssignToGrouping(Activity activity)
     {
         if (_groupingService == null) return;
+        if (_db.IsReadOnly)
+        {
+            ReadOnlyModeNotifier.ShowBlockedWriteMessage();
+            return;
+        }
 
-        var groupings = await _groupingService.GetGroupingsAsync(_auth.CurrentUsername);
+        var groupingMode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        var groupings = (await _groupingService.GetGroupingsAsync(_auth.CurrentUsername))
+            .Where(grouping => ActivityDisplayRules.IsVisible(grouping, groupingMode)).ToList();
 
         int? selectedGroupingId = await ShowGroupingSelectionModalAsync(activity, groupings);
         if (selectedGroupingId == null) return;
 
         if (selectedGroupingId == -1)
         {
-            string? name = await DisplayPromptAsync(
-                "New Grouping",
-                "Enter a name for the grouping:",
-                "Create",
-                "Cancel",
-                placeholder: "e.g., Morning Routine",
-                maxLength: 100);
+            var choice = await TextFlagPrompt.ShowAsync(this, "New Grouping",
+                "Grouping name", "", "Private", false);
+            string? name = choice?.Text;
 
             if (!string.IsNullOrWhiteSpace(name))
             {
-                var newGrouping = await _groupingService.CreateGroupingAsync(_auth.CurrentUsername, name);
+                var newGrouping = await _groupingService.CreateGroupingAsync(
+                    _auth.CurrentUsername, name, choice!.Value.Flag);
                 await _groupingService.AddActivityToGroupingAsync(newGrouping.Id, activity.Id);
-                await DisplayAlert("Added", $"'{activity.Name}' added to '{name}'.", "OK");
+                await DisplayAlert("Added", $"Activity added to '{name}'.", "OK");
             }
             return;
         }
@@ -1019,29 +961,25 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
         if (currentlyIn)
         {
             await _groupingService.RemoveActivityFromGroupingAsync(selectedGrouping.Id, activity.Id);
-            await DisplayAlert("Removed", $"'{activity.Name}' removed from '{selectedGrouping.Name}'.", "OK");
+            await DisplayAlert("Removed", $"Activity removed from '{selectedGrouping.Name}'.", "OK");
         }
         else
         {
             await _groupingService.AddActivityToGroupingAsync(selectedGrouping.Id, activity.Id);
-            await DisplayAlert("Added", $"'{activity.Name}' added to '{selectedGrouping.Name}'.", "OK");
+            await DisplayAlert("Added", $"Activity added to '{selectedGrouping.Name}'.", "OK");
         }
     }
 
     private async Task<int?> ShowGroupingSelectionModalAsync(Activity activity, List<ActivityGrouping> groupings)
     {
         var completion = new TaskCompletionSource<int?>();
-        ContentPage? modalPage = null;
+        ViewportPopupHandle? popup = null;
 
-        async Task CompleteAsync(int? result)
+        void Complete(int? result)
         {
             if (completion.Task.IsCompleted) return;
-
+            popup?.Close();
             completion.SetResult(result);
-            if (modalPage != null)
-            {
-                await Navigation.PopModalAsync();
-            }
         }
 
         var listStack = new VerticalStackLayout
@@ -1055,11 +993,11 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
             bool isIn = await _groupingService!.IsActivityInGroupingAsync(grouping.Id, activity.Id);
             listStack.Children.Add(BuildGroupingSelectionRow(
                 isIn ? "✓" : "+",
-                grouping.Name,
+                (grouping.IsPrivate ? "🔒 " : "") + grouping.Name,
                 isIn ? "Tap to remove from this grouping" : "Tap to add to this grouping",
                 isIn ? ThemeKey.SuccessBackground : ThemeKey.SecondarySurface,
                 isIn ? ThemeKey.SuccessText : ThemeKey.HighlightVioletText,
-                () => CompleteAsync(grouping.Id)));
+                () => { Complete(grouping.Id); return Task.CompletedTask; }));
         }
 
         listStack.Children.Add(BuildGroupingSelectionRow(
@@ -1068,7 +1006,7 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
             "Add this activity to a new custom group",
             ThemeKey.HighlightYellow,
             ThemeKey.WarningButtonBackground,
-            () => CompleteAsync(-1)));
+            () => { Complete(-1); return Task.CompletedTask; }));
 
         var doneButton = (new Button
         {
@@ -1077,7 +1015,7 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
             HeightRequest = 40,
             Margin = new Thickness(0, 8, 0, 0)
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
-        doneButton.Clicked += async (_, _) => await CompleteAsync(null);
+        doneButton.Clicked += (_, _) => Complete(null);
 
         var content = new VerticalStackLayout
         {
@@ -1089,49 +1027,17 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
                     Text = "Groupings for",
                     FontSize = 13
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true),
-                (new Label
-                {
-                    Text = activity.Name,
-                    FontSize = 18,
-                    FontAttributes = FontAttributes.Bold,
-                    LineBreakMode = LineBreakMode.WordWrap
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true),
+                ActivityNameView.Create(this, activity),
                 (new BoxView
                 {
                     HeightRequest = 1,
                     Margin = new Thickness(0, 4)
                 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator),
-                new ScrollView
-                {
-                    MaximumHeightRequest = 360,
-                    Content = listStack
-                },
-                doneButton
+                listStack
             }
         };
 
-        modalPage = (new ContentPage
-        {
-            Content = new Grid
-            {
-                Padding = new Thickness(24),
-                Children =
-                {
-                    (new Frame
-                    {
-                        Padding = 18,
-                        CornerRadius = 8,
-                        HasShadow = true,
-                        MaximumWidthRequest = 620,
-                        HorizontalOptions = LayoutOptions.Center,
-                        VerticalOptions = LayoutOptions.Center,
-                        Content = content
-                    }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator)
-                }
-            }
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay);
-
-        await Navigation.PushModalAsync(modalPage);
+        popup = ViewportPopup.Show(this, content, doneButton, null, 620, 760);
         return await completion.Task;
     }
 
@@ -1196,4 +1102,68 @@ private async Task HandleEditCategory(Activity activity, ActivityGameViewModel? 
     }
 
     #endregion
+
+    private Task<bool> ConfirmForActivityAsync(Activity activity, string title,
+        string message, string confirmText)
+    {
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var header = new VerticalStackLayout { Spacing = 4 };
+        header.Children.Add((new Label { Text = title, FontSize = 18 })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        header.Children.Add(ActivityNameView.Create(this, activity));
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        var cancel = (new Button { Text = "Cancel" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var confirm = (new Button { Text = confirmText })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        footer.Children.Add(cancel);
+        footer.Children.Add(confirm);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(false); };
+        confirm.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(true); };
+        popup = ViewportPopup.Show(this,
+            (new Label { Text = message, LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
+            footer, header, 540, 480);
+        return result.Task;
+    }
+
+    private Task<string?> PromptForActivityAsync(Activity activity, string title,
+        string message, string initialValue = "", bool numeric = false)
+    {
+        var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var header = new VerticalStackLayout { Spacing = 4 };
+        header.Children.Add((new Label { Text = title, FontSize = 18 })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        header.Children.Add(ActivityNameView.Create(this, activity));
+        var editor = (new Editor { Text = initialValue, Keyboard = numeric ? Keyboard.Numeric : Keyboard.Default,
+            AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = 64,
+            MaximumHeightRequest = 180 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add((new Label { Text = message, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        body.Children.Add(editor);
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
+        var cancel = (new Button { Text = "Cancel" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var save = (new Button { Text = "OK" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        footer.Children.Add(cancel);
+        footer.Children.Add(save);
+        ViewportPopupHandle? popup = null;
+        cancel.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(null); };
+        save.Clicked += (_, _) =>
+        {
+            popup?.Close();
+            result.TrySetResult((editor.Text ?? "").ReplaceLineEndings("\n"));
+        };
+        popup = ViewportPopup.Show(this, body, footer, header, 540, 500);
+        return result.Task;
+    }
 }

@@ -1,128 +1,46 @@
-using CommunityToolkit.Maui.Views;
-
+﻿using Bannister.Models;
 using Bannister.Services;
 
 namespace Bannister.Views;
 
-public class ActivityContextMenuPopup : Popup
+public sealed class ActivityContextMenuPopup
 {
-    private readonly TaskCompletionSource<string?> _tcs = new();
+    private readonly TaskCompletionSource<string?> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ViewportPopupHandle _popup;
 
-    public ActivityContextMenuPopup(
-        string title,
-        IEnumerable<string> options)
+    public ActivityContextMenuPopup(ContentPage page, Activity activity,
+        IEnumerable<string> options, string? subtitle = null)
     {
-        CanBeDismissedByTappingOutsideOfPopup = true;
+        var header = new VerticalStackLayout { Spacing = 4 };
+        header.Children.Add(ActivityNameView.Create(page, activity));
+        if (!string.IsNullOrWhiteSpace(subtitle))
+            header.Children.Add((new Label { Text = subtitle, FontSize = 12,
+                LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
 
-        double screenW =
-            DeviceDisplay.MainDisplayInfo.Width /
-            DeviceDisplay.MainDisplayInfo.Density;
-        double popupW = Math.Min(screenW - 32, 520);
-
-        var stack = (new VerticalStackLayout
+        var body = new VerticalStackLayout { Spacing = 3 };
+        foreach (string option in options)
         {
-            Spacing = 0
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
-
-        stack.Children.Add((new Label
-        {
-            Text = title,
-            FontSize = 14,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap,
-            Padding = new Thickness(20, 16, 20, 10)
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface));
-
-        stack.Children.Add((new BoxView
-        {
-            HeightRequest = 1
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator));
-
-        var scrollContent = new VerticalStackLayout { Spacing = 0 };
-        foreach (var opt in options.ToList())
-        {
-            var optLabel = (new Label
-            {
-                Text = opt,
-                FontSize = 14,
-                Padding = new Thickness(20, 14),
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
-
-            var tap = new TapGestureRecognizer();
-            string capturedOpt = opt;
-            tap.Tapped += (_, _) =>
-            {
-                _tcs.TrySetResult(capturedOpt);
-                Close();
-            };
-            optLabel.GestureRecognizers.Add(tap);
-            scrollContent.Children.Add(optLabel);
-            scrollContent.Children.Add((new BoxView
-            {
-                HeightRequest = 1
-            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface));
+            var button = (new Button { Text = option, HorizontalOptions = LayoutOptions.Fill,
+                LineBreakMode = LineBreakMode.WordWrap })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            button.Clicked += (_, _) => Complete(option);
+            body.Children.Add(button);
         }
 
-        var cancelLabel = (new Label
-        {
-            Text = "Cancel",
-            FontSize = 14,
-            Padding = new Thickness(20, 14),
-            HorizontalTextAlignment = TextAlignment.Center
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2, classifyPageText: true).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
-        var cancelTap = new TapGestureRecognizer();
-        cancelTap.Tapped += (_, _) =>
-        {
-            _tcs.TrySetResult(null);
-            Close();
-        };
-        cancelLabel.GestureRecognizers.Add(cancelTap);
-
-        scrollContent.Children.Add((new BoxView
-        {
-            HeightRequest = 1
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator));
-        scrollContent.Children.Add(cancelLabel);
-
-        double maxH =
-            DeviceDisplay.MainDisplayInfo.Height /
-            DeviceDisplay.MainDisplayInfo.Density * 0.7;
-        stack.Children.Add(new ScrollView
-        {
-            Content = scrollContent,
-            MaximumHeightRequest = maxH - 60
-        });
-
-        Content = (new Border
-        {
-            Content = stack,
-            StrokeShape =
-                new Microsoft.Maui.Controls.Shapes.RoundRectangle
-                {
-                    CornerRadius = new CornerRadius(12)
-                },
-            StrokeThickness = 0,
-            WidthRequest = popupW,
-            Shadow = new Shadow
-            {
-                Brush = Brush.Black,
-                Opacity = 0.2f,
-                Radius = 12,
-                Offset = new Point(0, 4)
-            }
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
-
-        Color = Colors.Transparent;
+        var cancel = (new Button { Text = "Cancel", HorizontalOptions = LayoutOptions.End })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
+        cancel.Clicked += (_, _) => Complete(null);
+        _popup = ViewportPopup.Show(page, body, cancel, header, 520, 760);
     }
 
-    public Task<string?> GetResultAsync() => _tcs.Task;
-
-    protected override Task OnDismissedByTappingOutsideOfPopup(
-        CancellationToken cancellationToken)
+    private void Complete(string? answer)
     {
-        _tcs.TrySetResult(null);
-        return base.OnDismissedByTappingOutsideOfPopup(
-            cancellationToken);
+        _popup.Close();
+        _result.TrySetResult(answer);
     }
+
+    public Task<string?> GetResultAsync() => _result.Task;
 }

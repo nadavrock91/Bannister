@@ -60,12 +60,7 @@ public class SetAutoAwardPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
         mainStack.Children.Add(lblTitle);
 
-        var lblActivity = (new Label
-        {
-            Text = _activity.Name,
-            FontSize = 16
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true);
-        mainStack.Children.Add(lblActivity);
+        mainStack.Children.Add(ActivityNameView.Create(this, _activity));
 
         // Enable/Disable Auto-Award
         var autoAwardFrame = (new Frame

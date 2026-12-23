@@ -48,8 +48,16 @@ public partial class ActivityGamePage
                     return;
                 }
 
-                Title = _grouping.Name;
-                lblGameTitle.Text = _grouping.Name;
+                if (!ActivityDisplayRules.IsVisible(_grouping,
+                    _privacyMode.GetDisplayMode(_auth.CurrentUsername)))
+                {
+                    await DisplayAlert("Grouping hidden", "This grouping is hidden in the current display mode.", "OK");
+                    await Shell.Current.GoToAsync("..");
+                    return;
+                }
+
+                Title = (_grouping.IsPrivate ? "🔒 " : "") + _grouping.Name;
+                lblGameTitle.Text = Title;
 
                 // In grouping mode we don't have a single game, so skip game-specific checks
                 // (auto-award, escalation, dragon, etc.)
@@ -286,7 +294,7 @@ public partial class ActivityGamePage
         var toMigrate = activities
             .Where(a => !a.VisibilityMigrated)
             .ToList();
-        if (toMigrate.Count > 0)
+        if (toMigrate.Count > 0 && !_db.IsReadOnly)
         {
             foreach (var act in toMigrate)
             {
@@ -297,13 +305,9 @@ public partial class ActivityGamePage
                 await _activities.UpdateActivityAsync(act);
             }
             // Refresh after migration
-            activities = await _activities.GetActivitiesAsync(
-                _auth.CurrentUsername, _game.GameId);
-            bool privateMode2 = await _privacyMode
-                .IsPrivateModeEnabledAsync(_auth.CurrentUsername);
-            if (privateMode2)
-                activities = activities
-                    .Where(a => a.IsPublic).ToList();
+            activities = _isGroupingMode && _groupingService != null
+                ? await _groupingService.GetActivitiesInGroupingAsync(_groupingId)
+                : await _activities.GetActivitiesAsync(_auth.CurrentUsername, _game!.GameId);
         }
 
         var displayMode = _privacyMode.GetDisplayMode(
