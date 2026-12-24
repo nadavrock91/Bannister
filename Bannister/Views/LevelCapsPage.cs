@@ -260,11 +260,15 @@ public sealed class LevelCapsPage : ModeThemedPage
             Spacing = 4,
             VerticalOptions = LayoutOptions.End
         };
-        blockingStack.Children.Add(PageText("Blocking only", 12, ThemeKey.PageText2, FontAttributes.Bold));
+        blockingStack.Children.Add(PageText("Blocking EXP now only", 12, ThemeKey.PageText2, FontAttributes.Bold));
         _blockingOnly.Toggled += (_, _) => RebuildGrid();
         HideNativeSwitchLabels(_blockingOnly);
         blockingStack.Children.Add(_blockingOnly);
         filters.Add(blockingStack, 1, 0);
+        var blockingHint = PageText("Hides holding, satisfied, and inactive caps.", 10, ThemeKey.PageText2);
+        blockingHint.HorizontalOptions = LayoutOptions.End;
+        filters.Add(blockingHint, 0, 1);
+        filters.SetColumnSpan(blockingHint, 2);
         content.Children.Add(filters);
         _escalationToggleRow.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
         _escalationToggleRow.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
@@ -504,6 +508,7 @@ public sealed class LevelCapsPage : ModeThemedPage
                     meanings[game.GameId].GetValueOrDefault(LevelMeaningService.TierStart(progress.Cap.Level)) ?? "")));
         }
 
+        int totalCaps = visibleRows.Count;
         var gamesWithCaps = visibleRows
             .Select(row => row.Activity?.Game ?? row.Escalation!.Cap.GameId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -525,9 +530,9 @@ public sealed class LevelCapsPage : ModeThemedPage
         _gamesWithCaps = gamesWithCaps;
 
         _selectedRow = null;
-        _summary.Text = _visibleRows.Count == 0 && !string.IsNullOrWhiteSpace(gameId)
+        _summary.Text = totalCaps == 0 && !string.IsNullOrWhiteSpace(gameId)
             ? "No level caps in this game yet"
-            : _visibleRows.Count == 1 ? "1 cap" : $"{_visibleRows.Count} caps";
+            : $"{_visibleRows.Count} of {totalCaps} {(totalCaps == 1 ? "cap" : "caps")} shown";
 
         var headers = new List<string>
         {
