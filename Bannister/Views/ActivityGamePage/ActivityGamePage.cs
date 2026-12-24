@@ -199,6 +199,8 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
             if (_isInitialLoad && !_isLoadInProgress)
             {
                 _isLoadInProgress = true;
+                if (!_isGroupingMode && !_db.IsReadOnly)
+                    SetBulkBusy(true, "Checking level caps…");
                 try
                 {
                     await LoadGameAsync();
@@ -206,12 +208,10 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                     await ShowActivitySuggestionsAsync();
                     InjectConversationButtonIfNeeded();
                     _isInitialLoad = false; // Mark as loaded
-                    await CheckTierCrossingAsync();
-                    await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
-                    _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
                 }
                 finally
                 {
+                    SetBulkBusy(false);
                     _isLoadInProgress = false;
                 }
             }
@@ -232,11 +232,20 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                     }
                 }
                 // Just refresh EXP and activities without resetting category
-                await RefreshExpAsync();
+                if (!_isGroupingMode && !_db.IsReadOnly)
+                    SetBulkBusy(true, "Checking level caps…");
+                try
+                {
+                    await RefreshExpAsync();
+                    await CheckTierCrossingAsync();
+                    await CheckEscalationSetupOnReturnAsync();
+                }
+                finally
+                {
+                    SetBulkBusy(false);
+                }
                 await RefreshActivitiesAsync();
                 await RefreshLevelCapsPanelAsync();
-                await CheckTierCrossingAsync();
-                await CheckEscalationSetupOnReturnAsync();
             }
         }
         catch (Exception ex)

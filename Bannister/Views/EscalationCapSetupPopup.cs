@@ -243,6 +243,8 @@ public static class EscalationCapSetupPopup
         };
         optOut.Clicked += async (_, _) =>
         {
+            bool confirmed = await ConfirmOptOutAsync(page);
+            if (!confirmed) return;
             var games = Resolve<GameService>();
             var game = (await games.GetGamesAsync(cap.Username)).FirstOrDefault(x => x.GameId == cap.GameId);
             if (game == null) { validation.Text = "Game not found."; return; }
@@ -273,6 +275,7 @@ public static class EscalationCapSetupPopup
             }
         };
 
+        ViewportPopup.GuardInitialActions(footer);
         popup = ViewportPopup.Show(page, body, footer,
             Label("Set up escalation cap", FontAttributes.Bold, ThemeKey.CardText1, 19), 560, 680);
         _ = LoadTierHeadingAsync();
@@ -302,6 +305,24 @@ public static class EscalationCapSetupPopup
 
     private static string SuppressionKey(string username, string gameId) =>
         $"escalation_prompt_suppressed_{username}_{gameId}";
+
+    private static Task<bool> ConfirmOptOutAsync(ModeThemedPage page)
+    {
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var message = Label("Turn off escalation caps for this game? You can turn them back on in Level Caps.",
+            FontAttributes.None, ThemeKey.CardText1, 15);
+        var keep = Button("Keep on", ThemeKey.SecondaryButtonBackground);
+        var turnOff = Button("Turn off", ThemeKey.ErrorButtonBackground);
+        var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End,
+            Children = { keep, turnOff } };
+        ViewportPopupHandle? popup = null;
+        keep.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(false); };
+        turnOff.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(true); };
+        ViewportPopup.GuardInitialActions(footer);
+        popup = ViewportPopup.Show(page, message, footer,
+            Label("Turn off escalation caps?", FontAttributes.Bold, ThemeKey.CardText1, 18), 500, 320);
+        return result.Task;
+    }
 
     private static T Resolve<T>() where T : class =>
         (T?)Application.Current?.Handler?.MauiContext?.Services.GetService(typeof(T))

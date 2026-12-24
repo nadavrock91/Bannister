@@ -69,6 +69,18 @@ public class StreakBrokenPage : Bannister.Views.ModeThemedPage
 
     public Task<bool> GetResultAsync() => _tcs.Task;
 
+    private bool _initialTapGuardStarted;
+
+    protected override async void OnAppearing()
+    {
+        base.OnAppearing();
+        if (_initialTapGuardStarted) return;
+        _initialTapGuardStarted = true;
+        SetButtonsEnabled(false);
+        await Task.Delay(600);
+        SetButtonsEnabled(true);
+    }
+
     public int TotalPenalty => _totalPenalty;
     public List<string> PenaltyDetails => _penaltyDetails;
     public List<(Activity activity, int fromLevel, int toLevel, int expLost)> LevelDowns => _levelDowns;

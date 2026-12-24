@@ -189,6 +189,7 @@ public partial class ActivityGamePage
             footer.Children.Add(go);
         }
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopup.GuardInitialActions(footer);
         var popup = ViewportPopup.Show(this, body, footer, title);
         ok.Clicked += (_, _) => { popup.Close(); done.TrySetResult(false); };
         if (go != null)

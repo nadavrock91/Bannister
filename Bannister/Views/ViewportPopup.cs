@@ -31,6 +31,24 @@ public sealed class ViewportPopupHandle
 
 public static class ViewportPopup
 {
+    // Use for dialogs opened without a direct button tap. Start the guard when the
+    // footer is actually displayed, so a slow layout cannot consume the delay.
+    public static void GuardInitialActions(View actions)
+    {
+        bool wasEnabled = actions.IsEnabled;
+        actions.IsEnabled = false;
+        actions.Opacity = 0.5;
+        EventHandler? loaded = null;
+        loaded = async (_, _) =>
+        {
+            actions.Loaded -= loaded;
+            await Task.Delay(600);
+            actions.IsEnabled = wasEnabled;
+            actions.Opacity = 1;
+        };
+        actions.Loaded += loaded;
+    }
+
     public static ViewportPopupHandle Show(
         ContentPage page,
         View scrollContent,

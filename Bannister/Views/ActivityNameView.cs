@@ -66,7 +66,7 @@ internal static class ActivityNameView
             }
         };
         var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity);
-        View privateVisual = visual is Image ? visual :
+        View privateVisual = visual is Image image && CanDecodeImage(image) ? image :
             (new Label { Text = "🔒", FontSize = imageSize * 0.44,
                 HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
@@ -129,5 +129,22 @@ internal static class ActivityNameView
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
         wrapper.Add(row, 0, 1);
         return wrapper;
+    }
+
+    private static bool CanDecodeImage(Image image)
+    {
+        if (image.Source is not FileImageSource source || string.IsNullOrWhiteSpace(source.File))
+            return false;
+        try
+        {
+            using var stream = File.OpenRead(source.File);
+            using var codec = SkiaSharp.SKCodec.Create(stream);
+            return codec != null && codec.Info.Width > 0 && codec.Info.Height > 0;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Activity image could not be opened: {ex.Message}");
+            return false;
+        }
     }
 }

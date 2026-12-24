@@ -107,6 +107,7 @@ public static class EscalationCapRenewalPopup
             popup?.Close();
             completion.TrySetResult(false);
         };
+        ViewportPopup.GuardInitialActions(footer);
         popup = ViewportPopup.Show(page, body, footer,
             Text("Renew escalation cap", ThemeKey.CardText1, 19), 600, 480);
         return completion.Task;

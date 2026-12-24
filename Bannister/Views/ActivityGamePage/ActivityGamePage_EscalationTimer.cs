@@ -42,10 +42,20 @@ public partial class ActivityGamePage
 
     private async Task CheckEscalationSetupAfterAwardAsync(EscalationSetupState? before)
     {
-        var after = await CaptureEscalationSetupStateAsync();
-        if (before != null && after != null && before != after)
-            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
-        _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
+        if (_game == null || _isGroupingMode || _db.IsReadOnly) return;
+        bool alreadyBusy = _busyOverlay?.IsVisible == true;
+        SetBulkBusy(true, "Checking level caps…");
+        try
+        {
+            var after = await CaptureEscalationSetupStateAsync();
+            if (before != null && after != null && before != after)
+                await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
+            _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
+        }
+        finally
+        {
+            SetBulkBusy(alreadyBusy, alreadyBusy ? "Checking level caps…" : "");
+        }
     }
 
     private async Task CheckEscalationSetupOnReturnAsync()
@@ -53,7 +63,8 @@ public partial class ActivityGamePage
         var current = await CaptureEscalationSetupStateAsync();
         if (_lastCheckedEscalationState != null && current != null &&
             _lastCheckedEscalationState != current)
-            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true);
+            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true,
+                refreshAfterDialog: false);
         _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
     }
 
@@ -400,7 +411,8 @@ public partial class ActivityGamePage
         _ => "Not enforced"
     };
 
-    private async Task ShowNextEscalationSetupAsync(bool promptOnlyWhenMissing = false, bool automaticPrompt = false)
+    private async Task ShowNextEscalationSetupAsync(bool promptOnlyWhenMissing = false,
+        bool automaticPrompt = false, bool refreshAfterDialog = true)
     {
         if (_game == null || !_game.UseEscalationCaps || _db.IsReadOnly || _showingEscalationSetup)
             return;
@@ -417,8 +429,11 @@ public partial class ActivityGamePage
                 (!automaticPrompt || !EscalationCapSetupPopup.SuppressedToday(_auth.CurrentUsername, _game.GameId)))
             {
                 await EscalationCapRenewalPopup.ShowAsync(this, _escalationCaps, _activities, stale);
-                await RefreshLevelCapsPanelAsync();
-                await RefreshActivitiesAsync();
+                if (refreshAfterDialog)
+                {
+                    await RefreshLevelCapsPanelAsync();
+                    await RefreshActivitiesAsync();
+                }
                 return;
             }
             int nextLevel = EscalationCapService.NextMilestone(currentLevel);
@@ -443,9 +458,14 @@ public partial class ActivityGamePage
                 if (automaticPrompt && EscalationCapSetupPopup.DeferredThisSession(
                     _auth.CurrentUsername, _game.GameId, cap.Level)) return;
                 await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activities, cap);
+                _game.UseEscalationCaps = (await _games.GetGameAsync(_auth.CurrentUsername,
+                    _game.GameId))?.UseEscalationCaps ?? _game.UseEscalationCaps;
             }
-            await RefreshLevelCapsPanelAsync();
-            await RefreshActivitiesAsync();
+            if (refreshAfterDialog)
+            {
+                await RefreshLevelCapsPanelAsync();
+                await RefreshActivitiesAsync();
+            }
         }
         finally
         {

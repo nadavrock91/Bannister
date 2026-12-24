@@ -119,6 +119,14 @@ public partial class ActivityGamePage
                 System.Diagnostics.Debug.WriteLine($"Auto-award failed: {ex}");
                 await DisplayAlert("Auto-award failed", ex.Message, "OK");
             }
+
+            // Decide on the automatic cap dialog before activity grids, images and
+            // charts make the page look ready for interaction.
+            await CheckTierCrossingAsync();
+            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true,
+                refreshAfterDialog: false);
+            _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
+            SetBulkBusy(false);
             
             System.Diagnostics.Debug.WriteLine($"[LOAD GAME] About to call CheckAndMoveExpiredActivitiesAsync");
             await CheckAndMoveExpiredActivitiesAsync(); // Check for expired activities
