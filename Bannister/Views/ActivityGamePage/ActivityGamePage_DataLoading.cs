@@ -99,6 +99,11 @@ public partial class ActivityGamePage
 
             Title = _game.DisplayName;
             lblGameTitle.Text = $"{_game.DisplayName} Game";
+            _ = EscalationCapDecisionCache.WarmAllAsync(
+                username, _games, _exp, _escalationCaps);
+            bool capDecisionReady = EscalationCapDecisionCache.TryGet(username, _game.GameId, out _);
+            if (capDecisionReady)
+                await CheckInitialEscalationSetupAsync();
             _dataPointsButton.IsVisible = true;
             if (_interviewGameButton != null) _interviewGameButton.IsVisible = true;
             if (_levelMeaningButton != null) _levelMeaningButton.IsVisible = true;
@@ -112,6 +117,8 @@ public partial class ActivityGamePage
             await _games.InitializeMeaningfulEscalationAsync(username, _game.GameId);
 
             await _exp.EnsureUserStateAsync(username, _game.GameId);
+            if (!capDecisionReady)
+                await CheckInitialEscalationSetupAsync();
             await LoadDragonAsync();
             try { await CheckAutoAwardActivitiesAsync(); }
             catch (Exception ex)
@@ -120,14 +127,6 @@ public partial class ActivityGamePage
                 await DisplayAlert("Auto-award failed", ex.Message, "OK");
             }
 
-            // Decide on the automatic cap dialog before activity grids, images and
-            // charts make the page look ready for interaction.
-            await CheckTierCrossingAsync();
-            await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true,
-                refreshAfterDialog: false);
-            _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
-            SetBulkBusy(false);
-            
             System.Diagnostics.Debug.WriteLine($"[LOAD GAME] About to call CheckAndMoveExpiredActivitiesAsync");
             await CheckAndMoveExpiredActivitiesAsync(); // Check for expired activities
             System.Diagnostics.Debug.WriteLine($"[LOAD GAME] Finished CheckAndMoveExpiredActivitiesAsync");
@@ -164,6 +163,17 @@ public partial class ActivityGamePage
             System.Diagnostics.Debug.WriteLine($"ERROR in LoadGameAsync: {ex.Message}");
             throw;
         }
+    }
+
+    private async Task CheckInitialEscalationSetupAsync()
+    {
+        // A ready session decision opens before EXP widgets, dragon images and
+        // activity grids. Later auto-awards invalidate and recheck it.
+        await CheckTierCrossingAsync();
+        await ShowNextEscalationSetupAsync(promptOnlyWhenMissing: true, automaticPrompt: true,
+            refreshAfterDialog: false);
+        _lastCheckedEscalationState = await CaptureEscalationSetupStateAsync();
+        SetBulkBusy(false);
     }
 
     /// <summary>

@@ -6,14 +6,8 @@ namespace Bannister.Views;
 
 public static class EscalationCapSetupPopup
 {
-    private static readonly HashSet<string> DeferredMilestones = new(StringComparer.Ordinal);
-    private static readonly object DeferredMilestonesLock = new();
-
     public static bool DeferredThisSession(string username, string gameId, int level)
-    {
-        lock (DeferredMilestonesLock)
-            return DeferredMilestones.Contains($"{username}:{gameId}:{level}");
-    }
+        => EscalationCapPromptState.DeferredThisSession(username, gameId, level);
 
     private static readonly LevelCapRequirementType[] Types =
     [
@@ -230,8 +224,7 @@ public static class EscalationCapSetupPopup
         activityPicker.SelectedIndexChanged += (_, _) => Refresh();
         later.Clicked += (_, _) =>
         {
-            lock (DeferredMilestonesLock)
-                DeferredMilestones.Add($"{cap.Username}:{cap.GameId}:{cap.Level}");
+            EscalationCapPromptState.Defer(cap.Username, cap.GameId, cap.Level);
             popup?.Close();
             completion.TrySetResult(false);
         };
@@ -264,8 +257,7 @@ public static class EscalationCapSetupPopup
             try
             {
                 await service.SaveAsync(cap, normalizedCondition, activityId, type, Math.Max(1, required));
-                lock (DeferredMilestonesLock)
-                    DeferredMilestones.Remove($"{cap.Username}:{cap.GameId}:{cap.Level}");
+                EscalationCapPromptState.ClearDefer(cap.Username, cap.GameId, cap.Level);
                 popup?.Close();
                 completion.TrySetResult(true);
             }
@@ -298,13 +290,10 @@ public static class EscalationCapSetupPopup
     }
 
     public static bool SuppressedToday(string username, string gameId) =>
-        Preferences.Default.Get(SuppressionKey(username, gameId), "") == DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        EscalationCapPromptState.SuppressedToday(username, gameId);
 
     public static void SuppressToday(string username, string gameId) =>
-        Preferences.Default.Set(SuppressionKey(username, gameId), DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-
-    private static string SuppressionKey(string username, string gameId) =>
-        $"escalation_prompt_suppressed_{username}_{gameId}";
+        EscalationCapPromptState.SuppressToday(username, gameId);
 
     private static Task<bool> ConfirmOptOutAsync(ModeThemedPage page)
     {

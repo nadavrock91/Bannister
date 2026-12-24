@@ -61,8 +61,14 @@ namespace Bannister.Services
         public async Task UpdateGameAsync(Game game)
         {
             var conn = await _db.GetConnectionAsync();
+            var changed = GameUpdated;
+            Game? before = changed == null ? null : await conn.Table<Game>()
+                .Where(item => item.Id == game.Id).FirstOrDefaultAsync();
             await conn.UpdateAsync(game);
+            if (before != null) changed?.Invoke(before, game);
         }
+
+        public static event Action<Game, Game>? GameUpdated;
 
         public async Task<Game> CreateGameAsync(string username, string displayName)
         {

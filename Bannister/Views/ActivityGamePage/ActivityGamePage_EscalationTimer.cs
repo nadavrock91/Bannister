@@ -20,29 +20,21 @@ public partial class ActivityGamePage
     private VerticalStackLayout? _levelCapsStack;
     private Button? _setupEscalationButton;
     private bool _showingEscalationSetup;
-    private sealed record EscalationSetupState(int EffectiveLevel, string CapStates);
+    private sealed record EscalationSetupState(DateOnly Day, int EffectiveLevel, string CapStates);
     private EscalationSetupState? _lastCheckedEscalationState;
 
     private async Task<EscalationSetupState?> CaptureEscalationSetupStateAsync()
     {
         if (_game == null || _isGroupingMode || _db.IsReadOnly) return null;
-        string username = _auth.CurrentUsername;
-        int totalExp = await _exp.GetTotalExpAsync(username, _game.GameId);
-        int level = ExpEngine.GetLevelFromTotalExp(totalExp);
-        var escalation = await _escalationCaps.GetProgressAsync(
-            username, _game.GameId, level, _game.UseEscalationCaps);
-        var legacy = await _exp.GetAllLevelCapsAsync(username, _game.GameId, level);
-        string states = string.Join(";", escalation.OrderBy(cap => cap.Cap.Id)
-            .Select(cap => $"E{cap.Cap.Id}:{cap.Evaluation.State}:{cap.IsStale}")) + "|" +
-            string.Join(";", legacy.OrderBy(cap => cap.activity.Id)
-                .Select(cap => $"L{cap.activity.Id}:" +
-                    ExpService.EvaluateLevelCap(cap.activity, level, totalExp).State));
-        return new(level, states);
+        var decision = await EscalationCapDecisionCache.GetAsync(_auth.CurrentUsername,
+            _game, _exp, _escalationCaps);
+        return new(decision.Day, decision.EffectiveLevel, decision.StateKey);
     }
 
     private async Task CheckEscalationSetupAfterAwardAsync(EscalationSetupState? before)
     {
         if (_game == null || _isGroupingMode || _db.IsReadOnly) return;
+        EscalationCapDecisionCache.Invalidate(_auth.CurrentUsername, _game.GameId);
         bool alreadyBusy = _busyOverlay?.IsVisible == true;
         SetBulkBusy(true, "Checking level caps…");
         try
@@ -60,6 +52,11 @@ public partial class ActivityGamePage
 
     private async Task CheckEscalationSetupOnReturnAsync()
     {
+        if (_game == null || _isGroupingMode || _db.IsReadOnly) return;
+        if (EscalationCapDecisionCache.TryGet(_auth.CurrentUsername, _game.GameId,
+                out var ready) && _lastCheckedEscalationState ==
+                new EscalationSetupState(ready!.Day, ready.EffectiveLevel, ready.StateKey))
+            return;
         var current = await CaptureEscalationSetupStateAsync();
         if (_lastCheckedEscalationState != null && current != null &&
             _lastCheckedEscalationState != current)
@@ -419,16 +416,19 @@ public partial class ActivityGamePage
         _showingEscalationSetup = true;
         try
         {
-            int currentLevel = (await _exp.GetProgressAsync(_auth.CurrentUsername, _game.GameId)).level;
-            if (currentLevel >= 100) return;
-            var caps = await _escalationCaps.GetCapsAsync(_auth.CurrentUsername, _game.GameId);
-            var stale = (await _escalationCaps.GetProgressAsync(
-                _auth.CurrentUsername, _game.GameId, currentLevel, _game.UseEscalationCaps))
-                .FirstOrDefault(progress => progress.IsStale);
-            if (stale != null &&
-                (!automaticPrompt || !EscalationCapSetupPopup.SuppressedToday(_auth.CurrentUsername, _game.GameId)))
+            var decision = await EscalationCapDecisionCache.GetAsync(_auth.CurrentUsername,
+                _game, _exp, _escalationCaps);
+            if (!decision.Enabled)
             {
-                await EscalationCapRenewalPopup.ShowAsync(this, _escalationCaps, _activities, stale);
+                _game.UseEscalationCaps = false;
+                return;
+            }
+            if (decision.EffectiveLevel >= 100) return;
+            if (decision.Stale != null && (!automaticPrompt || !decision.SuppressedToday))
+            {
+                await EscalationCapRenewalPopup.ShowAsync(this, _escalationCaps, _activities,
+                    decision.Stale);
+                EscalationCapDecisionCache.Invalidate(_auth.CurrentUsername, _game.GameId);
                 if (refreshAfterDialog)
                 {
                     await RefreshLevelCapsPanelAsync();
@@ -436,28 +436,19 @@ public partial class ActivityGamePage
                 }
                 return;
             }
-            int nextLevel = EscalationCapService.NextMilestone(currentLevel);
-            int afterLifted = caps.Where(cap => cap.LiftedAt.HasValue)
-                .Select(cap => cap.Level + 10)
-                .DefaultIfEmpty(10)
-                .Max();
-            nextLevel = Math.Max(nextLevel, afterLifted);
-            var pendingCap = caps.FirstOrDefault(item => !item.LiftedAt.HasValue &&
-                item.Level <= currentLevel && item.RequirementType == LevelCapRequirementType.NotSetUp);
-            if (pendingCap != null) nextLevel = pendingCap.Level;
-            var cap = caps.FirstOrDefault(item => item.Level == nextLevel);
+            if (automaticPrompt && (decision.SuppressedToday || decision.DeferredThisSession))
+                return;
+            var cap = decision.NextCap;
             if (cap == null)
-                cap = await _escalationCaps.EnsurePlaceholderAsync(_auth.CurrentUsername, _game.GameId, nextLevel);
+                cap = await _escalationCaps.EnsurePlaceholderAsync(_auth.CurrentUsername,
+                    _game.GameId, decision.NextMilestone);
             else if (promptOnlyWhenMissing && cap.RequirementType != LevelCapRequirementType.NotSetUp)
                 return;
 
-            if (automaticPrompt && EscalationCapSetupPopup.SuppressedToday(_auth.CurrentUsername, _game.GameId))
-                return;
             if (cap.RequirementType == LevelCapRequirementType.NotSetUp)
             {
-                if (automaticPrompt && EscalationCapSetupPopup.DeferredThisSession(
-                    _auth.CurrentUsername, _game.GameId, cap.Level)) return;
                 await EscalationCapSetupPopup.ShowAsync(this, _escalationCaps, _activities, cap);
+                EscalationCapDecisionCache.Invalidate(_auth.CurrentUsername, _game.GameId);
                 _game.UseEscalationCaps = (await _games.GetGameAsync(_auth.CurrentUsername,
                     _game.GameId))?.UseEscalationCaps ?? _game.UseEscalationCaps;
             }

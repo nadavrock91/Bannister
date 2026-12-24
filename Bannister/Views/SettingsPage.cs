@@ -1181,6 +1181,7 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         }
         await _appSettings.SetAsync(_auth.CurrentUsername,
             AppSettingsService.EscalationRenewalDaysKey, days.ToString());
+        EscalationCapDecisionCache.InvalidateUser(_auth.CurrentUsername);
         _renewalDaysStatus.Text = $"Untouched caps renew after {days} days.";
     }
 }

@@ -323,6 +323,8 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        _ = EscalationCapDecisionCache.WarmAllAsync(
+            _auth.CurrentUsername, _games, _exp, _escalationCaps);
 
         var mode = _privacyMode.GetDisplayMode(
             _auth.CurrentUsername);

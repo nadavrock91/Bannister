@@ -199,7 +199,8 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
             if (_isInitialLoad && !_isLoadInProgress)
             {
                 _isLoadInProgress = true;
-                if (!_isGroupingMode && !_db.IsReadOnly)
+                if (!_isGroupingMode && !_db.IsReadOnly &&
+                    !EscalationCapDecisionCache.TryGet(_auth.CurrentUsername, GameId, out _))
                     SetBulkBusy(true, "Checking level caps…");
                 try
                 {
@@ -232,13 +233,26 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                     }
                 }
                 // Just refresh EXP and activities without resetting category
-                if (!_isGroupingMode && !_db.IsReadOnly)
+                bool waitingForDecision = !_isGroupingMode && !_db.IsReadOnly &&
+                    !EscalationCapDecisionCache.TryGet(_auth.CurrentUsername, GameId, out _);
+                if (waitingForDecision)
                     SetBulkBusy(true, "Checking level caps…");
                 try
                 {
+                    if (waitingForDecision && _game != null)
+                        _game = await _games.GetGameAsync(_auth.CurrentUsername, _game.GameId) ?? _game;
+                    bool capDecisionChanged = !_isGroupingMode && !_db.IsReadOnly &&
+                        (waitingForDecision ||
+                        !EscalationCapDecisionCache.TryGet(_auth.CurrentUsername, GameId,
+                            out var readyDecision) ||
+                        _lastCheckedEscalationState != new EscalationSetupState(
+                            readyDecision!.Day, readyDecision.EffectiveLevel, readyDecision.StateKey));
+                    if (capDecisionChanged)
+                    {
+                        await CheckTierCrossingAsync();
+                        await CheckEscalationSetupOnReturnAsync();
+                    }
                     await RefreshExpAsync();
-                    await CheckTierCrossingAsync();
-                    await CheckEscalationSetupOnReturnAsync();
                 }
                 finally
                 {

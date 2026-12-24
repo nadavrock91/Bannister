@@ -97,6 +97,7 @@ public sealed class EscalationCapService(
             connection.Insert(cap);
             ExpService.RefreshCapPeriods(connection, username, gameId);
         });
+        EscalationCapDecisionCache.Invalidate(username, gameId);
         return cap;
     }
 
@@ -157,6 +158,7 @@ public sealed class EscalationCapService(
             connection.Update(cap);
             ExpService.RefreshCapPeriods(connection, cap.Username, cap.GameId);
         });
+        EscalationCapDecisionCache.Invalidate(cap.Username, cap.GameId);
     }
 
     public async Task RemoveAsync(EscalationLevelCap cap)
@@ -169,6 +171,7 @@ public sealed class EscalationCapService(
             connection.Delete(cap);
             ExpService.RefreshCapPeriods(connection, cap.Username, cap.GameId);
         });
+        EscalationCapDecisionCache.Invalidate(cap.Username, cap.GameId);
     }
 
     public async Task<List<EscalationCapRetirement>> GetRetirementsAsync(string username, string gameId)
@@ -216,6 +219,7 @@ public sealed class EscalationCapService(
             current.RenewalPeriodDays = days;
             connection.Update(current);
         });
+        EscalationCapDecisionCache.Invalidate(cap.Username, cap.GameId);
     }
 
     public async Task<EscalationLevelCap> RetireAsync(EscalationCapProgress stale)
@@ -283,6 +287,7 @@ public sealed class EscalationCapService(
             ExpService.RefreshCapPeriods(connection, current.Username, current.GameId);
             cap = current;
         });
+        EscalationCapDecisionCache.Invalidate(cap.Username, cap.GameId);
         return cap;
     }
 
@@ -393,6 +398,9 @@ public sealed class EscalationCapService(
                 ExpService.RefreshCapPeriods(connection, username, activity.Game);
             });
         }
+        if (lifted || caps.Any(cap => cap.TargetActivityId == activity.Id &&
+            cap.RequirementType == LevelCapRequirementType.Streak))
+            EscalationCapDecisionCache.Invalidate(username, activity.Game);
         return lifted;
     }
 

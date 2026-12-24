@@ -430,6 +430,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         }
         await ResolveSettings().SetAsync(_auth.CurrentUsername,
             AppSettingsService.EscalationRenewalDaysGameKey(gameId), value);
+        EscalationCapDecisionCache.Invalidate(_auth.CurrentUsername, gameId);
         _renewalOverrideStatus.Text = value.Length == 0
             ? "Using the global renewal setting." : $"This game renews after {value} days.";
         RebuildGrid();

@@ -115,6 +115,7 @@ public sealed partial class ExpAwarder
                     preview.Changes, beforeHeld, afterHeld, lockStateRecorded: true));
                 connection.Update(iteration);
             });
+            EscalationCapDecisionCache.Invalidate(preview.Username, preview.GameId);
             return iteration!;
         }
         finally { _awardLock.Release(); }
@@ -188,6 +189,7 @@ public sealed partial class ExpAwarder
                     lockStateRecorded: true));
                 connection.Update(undo);
             });
+            EscalationCapDecisionCache.Invalidate(username, gameId);
             return undo!;
         }
         finally { _awardLock.Release(); }

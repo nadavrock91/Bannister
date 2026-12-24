@@ -236,6 +236,8 @@ namespace Bannister.Services
             {
                 await conn.InsertAsync(activity);
             }
+            if (activity.HasLevelCap)
+                EscalationCapDecisionCache.Invalidate(activity.Username, activity.Game);
 
             // Log to ideas
             string ideaText = $"{activity.Name} ({activity.Category}, +{activity.ExpGain} EXP)";
@@ -253,7 +255,22 @@ namespace Bannister.Services
         public async Task UpdateActivityAsync(Activity activity)
         {
             var conn = await _db.GetConnectionAsync();
+            var before = await conn.Table<Activity>()
+                .Where(item => item.Id == activity.Id).FirstOrDefaultAsync();
             await conn.UpdateAsync(activity);
+            bool legacyCapChanged = (before?.HasLevelCap == true || activity.HasLevelCap) &&
+                (before?.HasLevelCap != activity.HasLevelCap ||
+                 before?.IsActive != activity.IsActive ||
+                 before?.LevelCapAt != activity.LevelCapAt ||
+                 before?.LevelCapStreakRequired != activity.LevelCapStreakRequired ||
+                 before?.DisplayDayStreak != activity.DisplayDayStreak);
+            bool targetProgressChanged =
+                (before?.DisplayDayStreak != activity.DisplayDayStreak ||
+                 before?.TimesCompleted != activity.TimesCompleted ||
+                 before?.IsActive != activity.IsActive) &&
+                EscalationCapDecisionCache.UsesActivity(activity.Username, activity.Game, activity.Id);
+            if (legacyCapChanged || targetProgressChanged)
+                EscalationCapDecisionCache.Invalidate(activity.Username, activity.Game);
         }
 
         public async Task DeleteActivityAsync(int id)
@@ -264,6 +281,9 @@ namespace Bannister.Services
             {
                 activity.IsActive = false;
                 await conn.UpdateAsync(activity);
+                if (activity.HasLevelCap || EscalationCapDecisionCache.UsesActivity(
+                    activity.Username, activity.Game, activity.Id))
+                    EscalationCapDecisionCache.Invalidate(activity.Username, activity.Game);
             }
         }
 

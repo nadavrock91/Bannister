@@ -354,6 +354,7 @@ namespace Bannister.Services
             if (_db.IsReadOnly) return;
             var conn = await _db.GetConnectionAsync();
             await conn.RunInTransactionAsync(db => RefreshCapPeriods(db, username, game));
+            EscalationCapDecisionCache.Invalidate(username, game);
         }
 
         /// <summary>Current blocking period or latest closed period, measured in local calendar days.</summary>
@@ -567,6 +568,8 @@ namespace Bannister.Services
                 TrackCaps(db, username, game, newTotal, caps, DateTime.UtcNow);
                 awarded = actualDeltaExp;
             });
+            if (!alreadyAwarded)
+                EscalationCapDecisionCache.Invalidate(username, game);
             return (awarded, alreadyAwarded, capReason, capBlock);
         }
 
@@ -654,6 +657,7 @@ namespace Bannister.Services
                 });
                 TrackCaps(db, username, game, targetExp, LoadCaps(db, username, game), DateTime.UtcNow);
             });
+            EscalationCapDecisionCache.Invalidate(username, game);
 
             System.Diagnostics.Debug.WriteLine($"[LEVEL DOWN] {activity.Name} streak broken!");
             System.Diagnostics.Debug.WriteLine($"[LEVEL DOWN] Level {currentLevel} -> {activity.LevelCapAt}, lost {expLost} EXP");
