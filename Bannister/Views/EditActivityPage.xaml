@@ -15,8 +15,8 @@
 
             <!-- Category Picker -->
             <VerticalStackLayout Spacing="8">
-                <Label Text="Category (type new or select existing)" FontAttributes="Bold" />
-                <Picker x:Name="pickerCategory" Title="Select category" />
+                <Label Text="Category (type new or select existing)" FontAttributes="Bold" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                <Picker x:Name="pickerCategory" Title="Select category" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" TitleColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText,TitleColor=InputText" />
             </VerticalStackLayout>
 
             <!-- Calibration lock -->
@@ -27,8 +27,8 @@
 
             <!-- Reward Type Picker -->
             <VerticalStackLayout Spacing="8">
-                <Label Text="Reward Type" FontAttributes="Bold" />
-                <Picker x:Name="pickerRewardType" Title="Select reward type" SelectedIndexChanged="OnRewardTypeChanged">
+                <Label Text="Reward Type" FontAttributes="Bold" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                <Picker x:Name="pickerRewardType" Title="Select reward type" SelectedIndexChanged="OnRewardTypeChanged" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" TitleColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText,TitleColor=InputText">
                     <Picker.ItemsSource>
                         <x:Array Type="{x:Type x:String}">
                             <x:String>Fixed EXP per completion</x:String>
@@ -46,6 +46,7 @@
                 <Label x:Name="lblExpPreview" Text="→ Each completion gives +40 EXP" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
                 <HorizontalStackLayout Spacing="12">
                     <Switch x:Name="switchCustomExp" Toggled="OnCustomExpToggled" />
+                    <Label x:Name="lblCustomExpState" Text="Off" TextColor="{DynamicResource ModePageText2}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
                     <Label Text="Custom EXP amount" TextColor="{DynamicResource ModePageText1}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
                 </HorizontalStackLayout>
                 <VerticalStackLayout x:Name="customExpSection" IsVisible="False">

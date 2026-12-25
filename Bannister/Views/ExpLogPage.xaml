@@ -5,7 +5,7 @@
     <Grid RowDefinitions="Auto,Auto,*,Auto" Padding="20" RowSpacing="15">
         
         <!-- Title -->
-        <Label Grid.Row="0" Text="Activity Log" FontSize="24" FontAttributes="Bold" TextColor="{DynamicResource ModeCardText1}" HorizontalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText1" />
+        <Label Grid.Row="0" Text="Activity Log" FontSize="24" FontAttributes="Bold" TextColor="{DynamicResource ModePageText1}" HorizontalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
         
         <!-- Stats Summary -->
         <Frame Grid.Row="1" Padding="15" CornerRadius="12" BackgroundColor="{DynamicResource ModeCardBackground}" HasShadow="True" BorderColor="Transparent" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=CardBackground">

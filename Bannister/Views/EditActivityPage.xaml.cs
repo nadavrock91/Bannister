@@ -37,6 +37,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
     public EditActivityPage(AuthService auth, ActivityService activities, string gameId, Activity activity)
     {
         InitializeComponent();
+        ModeThemedPage.HideNativeSwitchLabels(switchCustomExp);
         _auth = auth;
         _activities = activities;
         _gameId = gameId;
@@ -77,6 +78,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         txtMeaningfulLevel.Text = Math.Clamp(_activity.MeaningfulUntilLevel, 1, 100).ToString();
         txtFixedExp.Text = _activity.RewardType == "Fixed" ? _activity.ExpGain.ToString() : "";
         switchCustomExp.IsToggled = _activity.RewardType == "Fixed" && _activity.IsCustomExpOverride;
+        lblCustomExpState.Text = switchCustomExp.IsToggled ? "On" : "Off";
         customExpSection.IsVisible = switchCustomExp.IsToggled;
         txtStopContributing.Text = _activity.StopsContributingAtLevel?.ToString() ?? "";
 
@@ -440,6 +442,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
     private void OnCustomExpToggled(object sender, ToggledEventArgs e)
     {
         if (customExpSection == null) return;
+        lblCustomExpState.Text = e.Value ? "On" : "Off";
         customExpSection.IsVisible = e.Value;
         UpdateExpPreviews();
     }

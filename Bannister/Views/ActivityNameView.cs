@@ -44,7 +44,8 @@ internal static class ActivityNameView
                 FontAttributes = fontSize > 12 ? FontAttributes.Bold : FontAttributes.None,
                 LineBreakMode = fontSize > 12 ? LineBreakMode.TailTruncation : LineBreakMode.WordWrap };
             if (fontSize > 12) publicName.MaxLines = 3;
-            return publicName.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            return publicName.ThemeColor(Label.TextColorProperty,
+                ThemeKey.CardText1, ThemeKey.PageText1);
         }
 
         // The row has the same height before and after reveal. Auto columns collapse when
@@ -69,7 +70,8 @@ internal static class ActivityNameView
         View privateVisual = visual is Image image && CanDecodeImage(image) ? image :
             (new Label { Text = "🔒", FontSize = imageSize * 0.44,
                 HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center })
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+                .ThemeColor(Label.TextColorProperty,
+                    ThemeKey.CardText2, ThemeKey.PageText2);
         privateVisual.WidthRequest = imageSize;
         privateVisual.HeightRequest = imageSize;
         row.Add(privateVisual, 0, 0);
@@ -85,7 +87,7 @@ internal static class ActivityNameView
             VerticalTextAlignment = TextAlignment.Center,
             VerticalOptions = LayoutOptions.Center,
             HorizontalOptions = LayoutOptions.Fill
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
         row.Add(name, 1, 0);
 
         var full = (new Button { Text = "⋯", IsVisible = false,
@@ -126,7 +128,7 @@ internal static class ActivityNameView
             MaximumWidthRequest = maximumWidth, HorizontalOptions = LayoutOptions.Fill };
         wrapper.Add((new Label { Text = prefix, MaxLines = 1,
             LineBreakMode = LineBreakMode.TailTruncation })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText2), 0, 0);
         wrapper.Add(row, 0, 1);
         return wrapper;
     }

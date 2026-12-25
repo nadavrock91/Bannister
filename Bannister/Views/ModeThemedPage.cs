@@ -6,6 +6,22 @@ namespace Bannister.Views;
 /// <summary>Shared page canvas and a one-time fallback for text without named colors.</summary>
 public class ModeThemedPage : ContentPage, IModeThemePage
 {
+    public static void HideNativeSwitchLabels(Switch control)
+    {
+#if WINDOWS
+        void Apply()
+        {
+            if (control.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.ToggleSwitch native)
+            {
+                native.OnContent = "";
+                native.OffContent = "";
+            }
+        }
+        control.HandlerChanged += (_, _) => Apply();
+        Apply();
+#endif
+    }
+
     protected virtual bool PreserveCanvasBackground => false;
     private bool _visible;
     private bool _scheduled;

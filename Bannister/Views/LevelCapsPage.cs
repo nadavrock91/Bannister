@@ -262,7 +262,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         };
         blockingStack.Children.Add(PageText("Blocking EXP now only", 12, ThemeKey.PageText2, FontAttributes.Bold));
         _blockingOnly.Toggled += (_, _) => RebuildGrid();
-        HideNativeSwitchLabels(_blockingOnly);
+        ModeThemedPage.HideNativeSwitchLabels(_blockingOnly);
         blockingStack.Children.Add(_blockingOnly);
         filters.Add(blockingStack, 1, 0);
         var blockingHint = PageText("Hides holding, satisfied, and inactive caps.", 10, ThemeKey.PageText2);
@@ -275,7 +275,7 @@ public sealed class LevelCapsPage : ModeThemedPage
         _escalationToggleRow.ColumnSpacing = 12;
         _escalationToggleRow.Add(PageText("Use escalation caps for this game", 13, ThemeKey.PageText1, FontAttributes.Bold), 0, 0);
         _escalationEnabled.Toggled += OnEscalationEnabledToggled;
-        HideNativeSwitchLabels(_escalationEnabled);
+        ModeThemedPage.HideNativeSwitchLabels(_escalationEnabled);
         _escalationToggleRow.Add(_escalationEnabled, 1, 0);
         content.Children.Add(_escalationToggleRow);
         _renewalOverrideRow.Children.Add(PageText(
@@ -948,20 +948,6 @@ public sealed class LevelCapsPage : ModeThemedPage
     private static AppSettingsService ResolveSettings() =>
         (AppSettingsService?)Application.Current?.Handler?.MauiContext?.Services.GetService(typeof(AppSettingsService))
         ?? throw new InvalidOperationException("AppSettingsService is not registered.");
-
-    private static void HideNativeSwitchLabels(Switch control)
-    {
-#if WINDOWS
-        control.HandlerChanged += (_, _) =>
-        {
-            if (control.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.ToggleSwitch native)
-            {
-                native.OnContent = "";
-                native.OffContent = "";
-            }
-        };
-#endif
-    }
 
     private static Label CardText(string text, double size, ThemeKey color, FontAttributes attributes = FontAttributes.None) =>
         (new Label { Text = text, FontSize = size, FontAttributes = attributes })
