@@ -582,12 +582,11 @@ public sealed partial class ExpAwarder(
         try
         {
             var conn = await _db.GetConnectionAsync();
+            if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
             
-            var habit = await conn.Table<NewHabit>()
-                .Where(h => h.Username == username 
-                    && h.PositiveActivityId == activityId 
-                    && h.Status == "active")
-                .FirstOrDefaultAsync();
+            var habit = (await _db.ReadExistingColumnsAsync<NewHabit>(
+                "WHERE Username = ? AND PositiveActivityId = ? AND Status = 'active' LIMIT 1",
+                username, activityId)).FirstOrDefault();
 
             if (habit == null) return;
 

@@ -602,73 +602,53 @@ public class NewHabitService
 
     #region Habit CRUD
 
+    private async Task<List<NewHabit>> ReadHabitsAsync(string suffix, params object[] args)
+    {
+        if (!_db.IsReadOnly)
+            await (await _db.GetConnectionAsync()).CreateTableAsync<NewHabit>();
+        return await _db.ReadExistingColumnsAsync<NewHabit>(suffix, args);
+    }
+
     public async Task<List<NewHabit>> GetAllActiveHabitsAsync(string username)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Status == "active")
-            .ToListAsync();
+        return await ReadHabitsAsync("WHERE Username = ? AND Status = 'active'", username);
     }
 
     public async Task<List<NewHabit>> GetActiveHabitsAsync(string username, string game)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Game == game && h.Status == "active")
-            .ToListAsync();
+        return await ReadHabitsAsync("WHERE Username = ? AND Game = ? AND Status = 'active'",
+            username, game);
     }
 
     public async Task<List<NewHabit>> GetActiveHabitsByFrequencyAsync(string username, string frequency)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Frequency == frequency && h.Status == "active")
-            .ToListAsync();
+        return await ReadHabitsAsync(
+            "WHERE Username = ? AND Frequency = ? AND Status = 'active'", username, frequency);
     }
 
     public async Task<List<NewHabit>> GetAllGraduatedHabitsAsync(string username)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Status == "graduated")
-            .OrderByDescending(h => h.CompletedAt)
-            .ToListAsync();
+        return await ReadHabitsAsync(
+            "WHERE Username = ? AND Status = 'graduated' ORDER BY CompletedAt DESC", username);
     }
 
     public async Task<List<NewHabit>> GetGraduatedHabitsAsync(string username, string game)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Game == game && h.Status == "graduated")
-            .OrderByDescending(h => h.CompletedAt)
-            .ToListAsync();
+        return await ReadHabitsAsync(
+            "WHERE Username = ? AND Game = ? AND Status = 'graduated' ORDER BY CompletedAt DESC",
+            username, game);
     }
 
     public async Task<List<NewHabit>> GetFailedHabitsAsync(string username, string game)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Game == game && h.Status == "failed")
-            .OrderByDescending(h => h.CompletedAt)
-            .ToListAsync();
+        return await ReadHabitsAsync(
+            "WHERE Username = ? AND Game = ? AND Status = 'failed' ORDER BY CompletedAt DESC",
+            username, game);
     }
 
     public async Task<NewHabit?> GetHabitByIdAsync(int habitId)
     {
-        var conn = await _db.GetConnectionAsync();
-        return await conn.FindAsync<NewHabit>(habitId);
+        return (await ReadHabitsAsync("WHERE Id = ?", habitId)).FirstOrDefault();
     }
 
     public async Task UpdateHabitAsync(NewHabit habit)
@@ -681,13 +661,8 @@ public class NewHabitService
 
     public async Task<List<NewHabit>> GetAllPendingHabitsAsync(string username)
     {
-        var conn = await _db.GetConnectionAsync();
-        if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
-        
-        return await conn.Table<NewHabit>()
-            .Where(h => h.Username == username && h.Status == "pending")
-            .OrderBy(h => h.PendingOrder)
-            .ToListAsync();
+        return await ReadHabitsAsync(
+            "WHERE Username = ? AND Status = 'pending' ORDER BY PendingOrder", username);
     }
 
     public async Task<NewHabit> CreatePendingHabitAsync(
@@ -924,9 +899,9 @@ public class NewHabitService
         var conn = await _db.GetConnectionAsync();
         if (!_db.IsReadOnly) await conn.CreateTableAsync<NewHabit>();
 
-        var habit = await conn.Table<NewHabit>()
-            .Where(h => h.PositiveActivityId == positiveActivityId && h.Status == "active")
-            .FirstOrDefaultAsync();
+        var habit = (await ReadHabitsAsync(
+            "WHERE PositiveActivityId = ? AND Status = 'active' LIMIT 1",
+            positiveActivityId)).FirstOrDefault();
 
         if (habit == null) return null;
 

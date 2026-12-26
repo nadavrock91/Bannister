@@ -16,6 +16,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     private readonly DatabaseService _db;
     private Dictionary<int, Activity> _habitActivities = [];
     private readonly Dictionary<int, string> _unlockingDisplayNames = [];
+    private readonly HashSet<int> _blockingUnlockingIds = [];
 
     private static string ReadableActivityName(Activity activity, string? condition = null)
     {
@@ -69,6 +70,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout _topPendingHabitsContainer;
     private VerticalStackLayout _pendingQueueContainer;
     private VerticalStackLayout _unlockingContainer;
+    private VerticalStackLayout _finishedUnlockingContainer;
     private int _topPendingCount;
     private VerticalStackLayout _graduatedHabitsContainer;
     private VerticalStackLayout _allowanceChartContainer;
@@ -281,6 +283,8 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
         _unlockingContainer = new VerticalStackLayout { Spacing = 8, IsVisible = false };
         mainStack.Children.Add(_unlockingContainer);
+        _finishedUnlockingContainer = new VerticalStackLayout { Spacing = 8, IsVisible = false };
+        mainStack.Children.Add(_finishedUnlockingContainer);
 
         // Pending queue section
         var pendingHeader = new Grid
@@ -626,6 +630,9 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             }
         }
 
+        var allPendingHabits = await _newHabits.GetAllPendingHabitsAsync(_auth.CurrentUsername);
+        await LoadUnlockingActivitiesAsync(allPendingHabits, allActiveHabits, availableSlots);
+
         if (activeHabits.Count == 0)
         {
             _activeHabitsContainer.Children.Add((new Label
@@ -645,9 +652,8 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         }
 
         // Load pending habits for this frequency
-        var allPendingHabits = await _newHabits.GetAllPendingHabitsAsync(_auth.CurrentUsername);
-        var pendingHabits = allPendingHabits.Where(h => h.Frequency == _frequency).ToList();
-        await LoadUnlockingActivitiesAsync(allPendingHabits, availableSlots);
+        var pendingHabits = allPendingHabits.Where(h => h.Frequency == _frequency &&
+            h.UnlockingPlacement != NewHabit.UnlockingSection).ToList();
         var topPendingHabits = pendingHabits
             .Where(h => h.IsTopPending)
             .OrderBy(h => h.PendingOrder)
@@ -945,7 +951,10 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         // Game
         var activeGame = (new Label
         {
-            Text = $"📁 {habit.Game}",
+            Text = $"📁 {habit.Game}" +
+                (habit.UnlockingPlacement == NewHabit.UnlockingSection &&
+                 _blockingUnlockingIds.Contains(habit.PositiveActivityId)
+                    ? " · 🔓 Unlocking activity" : ""),
             FontSize = 11, LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3);
         grid.Add(activeGame, 0, 1);
@@ -1037,12 +1046,15 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         return frame;
     }
 
-    private async Task LoadUnlockingActivitiesAsync(List<NewHabit> pendingHabits, int availableSlots)
+    private async Task LoadUnlockingActivitiesAsync(List<NewHabit> pendingHabits,
+        List<NewHabit> activeHabits, int availableSlots)
     {
         _unlockingContainer.Children.Clear();
         _unlockingContainer.IsVisible = false;
+        _finishedUnlockingContainer.Children.Clear();
+        _finishedUnlockingContainer.IsVisible = false;
         _unlockingDisplayNames.Clear();
-        if (_frequency != "Daily") return;
+        _blockingUnlockingIds.Clear();
 
         var games = await _games.GetGamesAsync(_auth.CurrentUsername);
         var entries = new List<(Game game, Activity activity, int level, string progress,
@@ -1073,16 +1085,62 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 // A pre-migration secondary snapshot can still show the legacy caps.
             }
         }
-        if (entries.Count == 0) return;
+        var blockingActivityIds = entries.Select(item => item.activity.Id).ToHashSet();
+        var finished = pendingHabits.Where(h =>
+            h.UnlockingPlacement == NewHabit.UnlockingSection && h.Frequency == _frequency &&
+            !blockingActivityIds.Contains(h.PositiveActivityId)).ToList();
+        if (finished.Count > 0)
+        {
+            _finishedUnlockingContainer.IsVisible = true;
+            _finishedUnlockingContainer.Children.Add((new Label
+            {
+                Text = "Past cap unlocks", FontSize = 18,
+                FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 16, 0, 8)
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText1));
+            foreach (var habit in finished)
+            {
+                var stack = new VerticalStackLayout { Spacing = 4 };
+                stack.Children.Add(HabitNameView(habit));
+                stack.Children.Add((new Label { Text = "Cap no longer blocking · kept out of regular pending",
+                    FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                var regular = (new Button { Text = "Move to regular pending",
+                    HorizontalOptions = LayoutOptions.End, IsEnabled = !_db.IsReadOnly })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+                    .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+                regular.Clicked += async (_, _) =>
+                {
+                    habit.UnlockingPlacement = NewHabit.RegularPending;
+                    await _newHabits.UpdateHabitAsync(habit);
+                    await LoadHabitsAsync();
+                };
+                stack.Children.Add(regular);
+                _finishedUnlockingContainer.Children.Add((new Frame { Content = stack,
+                    Padding = 12, CornerRadius = 10, HasShadow = false })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground));
+            }
+        }
+        var matching = entries.DistinctBy(item =>
+            (item.game.GameId, item.activity.Id, item.level))
+            .Select(item => (item, habit: pendingHabits.Concat(activeHabits)
+                .FirstOrDefault(h => h.PositiveActivityId == item.activity.Id &&
+                    string.Equals(h.Game, item.game.GameId, StringComparison.OrdinalIgnoreCase))))
+            .Where(pair => pair.habit?.UnlockingPlacement != NewHabit.RegularPending &&
+                (pair.habit == null ? _frequency == "Daily" :
+                    string.Equals(pair.habit.Frequency, _frequency, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (matching.Count == 0) return;
         _unlockingContainer.IsVisible = true;
         _unlockingContainer.Children.Add((new Label
         {
             Text = "🔓 Unlocking activities", FontSize = 18,
             FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 16, 0, 8)
         }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText1));
-        foreach (var (game, activity, level, progress, displayName) in entries.DistinctBy(item =>
-            (item.game.GameId, item.activity.Id, item.level)))
+        foreach (var pair in matching)
         {
+            var (game, activity, level, progress, displayName) = pair.item;
+            var existing = pair.habit;
+            if (existing?.UnlockingPlacement == NewHabit.UnlockingSection)
+                _blockingUnlockingIds.Add(activity.Id);
             if (!activity.IsImageOnly) _unlockingDisplayNames[activity.Id] = displayName;
             var card = (new Frame { Padding = 12, CornerRadius = 10, HasShadow = true })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightViolet);
@@ -1095,15 +1153,13 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 Text = $"{game.DisplayName} · unlocks Lv {level} · {progress}",
                 FontSize = 12, LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
-            var existing = pendingHabits.FirstOrDefault(h => h.PositiveActivityId == activity.Id);
             if (existing != null)
             {
-                content.Children.Add((new Label { Text = $"In {existing.Frequency.ToLower()} pending queue",
+                string status = existing.UnlockingPlacement == NewHabit.UnlockingSection
+                    ? existing.IsActive ? "Active unlocking habit" : "Unlocking habit ready to activate"
+                    : $"In regular {existing.Frequency.ToLower()} pending · restore its unlocking placement";
+                content.Children.Add((new Label { Text = status,
                     FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-                // The actual pending card below retains its normal reorder, promote,
-                // activate, graduate, and remove actions.
-                if (existing.Frequency == "Daily")
-                    content.Children.Add(CreatePendingHabitCard(existing, 0, 1, availableSlots));
             }
             var buttons = new FlexLayout { Wrap = FlexWrap.Wrap, Direction = FlexDirection.Row,
                 AlignItems = FlexAlignItems.Center, JustifyContent = FlexJustify.End,
@@ -1114,25 +1170,53 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             open.Clicked += async (_, _) => await Shell.Current.GoToAsync(
                 $"activitygrid?gameId={Uri.EscapeDataString(game.GameId)}");
             buttons.Children.Add(open);
-            if (existing == null)
+            Button Action(string title, ThemeKey color, Func<Task> run)
             {
-                var addDaily = (new Button { Text = "Add to daily queue", FontSize = 12,
+                var button = (new Button { Text = title, FontSize = 12,
+                    Margin = new Thickness(2),
                     IsEnabled = !_db.IsReadOnly })
-                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+                    .ThemeColor(VisualElement.BackgroundColorProperty, color)
                     .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-                addDaily.Clicked += async (_, _) => await PutUnlockingInQueueAsync(activity, game.GameId,
-                    "Daily", null);
-                buttons.Children.Add(addDaily);
+                button.Clicked += async (_, _) => await run();
+                buttons.Children.Add(button);
+                return button;
             }
-            foreach (string target in new[] { "Weekly", "Monthly" })
+            if (existing?.UnlockingPlacement == 0)
             {
-                var move = (new Button { Text = $"Move to {target.ToLower()}", FontSize = 12,
-                    IsEnabled = !_db.IsReadOnly })
-                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightVioletText)
-                    .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-                move.Clicked += async (_, _) =>
-                    await PutUnlockingInQueueAsync(activity, game.GameId, target, existing);
-                buttons.Children.Add(move);
+                Action("Move back to Unlocking", ThemeKey.SuccessButtonBackground,
+                    () => PutUnlockingInQueueAsync(activity, game.GameId, _frequency, existing));
+                foreach (string target in new[] { "Daily", "Weekly", "Monthly" }
+                             .Where(target => target != _frequency))
+                    Action($"Move to {target.ToLower()} unlocking", ThemeKey.HighlightVioletText,
+                        () => PutUnlockingInQueueAsync(activity, game.GameId, target, existing));
+            }
+            else
+            {
+                if (existing == null || existing.IsPending)
+                    Action(existing == null ? "Add to active queue" : "Activate",
+                        ThemeKey.SuccessButtonBackground,
+                        () => ActivateUnlockingAsync(activity, game.GameId, existing));
+                foreach (string target in new[] { "Daily", "Weekly", "Monthly" }
+                             .Where(target => target != _frequency))
+                    Action($"Move to {target.ToLower()} unlocking", ThemeKey.HighlightVioletText,
+                        () => PutUnlockingInQueueAsync(activity, game.GameId, target, existing));
+                if (existing?.UnlockingPlacement == NewHabit.UnlockingSection)
+                    Action("Move to regular pending", ThemeKey.WarningButtonBackground,
+                        async () =>
+                        {
+                            if (existing.IsActive)
+                            {
+                                bool pause = await DisplayAlert("Move to regular pending",
+                                    "This active habit will be paused and moved to regular pending.",
+                                    "Move", "Cancel");
+                                if (!pause) return;
+                                await _newHabits.MoveToPendingAsync(existing);
+                            }
+                            existing.UnlockingPlacement = NewHabit.RegularPending;
+                            existing.IsTopPending = false;
+                            await _newHabits.UpdateHabitAsync(existing);
+                            await LoadHabitsAsync();
+                        });
             }
             content.Children.Add(buttons);
             card.Content = content;
@@ -1144,17 +1228,52 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         string frequency, NewHabit? habit)
     {
         if (_db.IsReadOnly) return;
-        if (habit == null)
+        habit = await EnsureUnlockingHabitAsync(activity, gameId, habit);
+        if (habit == null) return;
+        if (habit.IsActive && habit.Frequency != frequency)
         {
-            var penalty = await GetOrCreateNegativeActivityAsync(activity);
-            if (penalty == null) return;
-            habit = await _newHabits.CreatePendingHabitAsync(_auth.CurrentUsername,
-                gameId, activity.Name, activity.Id, penalty.Id);
+            bool pause = await DisplayAlert("Move unlocking habit",
+                $"Moving to {frequency.ToLower()} will pause this active habit. Its cap unlock stays tracked.",
+                "Move", "Cancel");
+            if (!pause) return;
+            await _newHabits.MoveToPendingAsync(habit);
         }
         habit.Frequency = frequency;
         habit.DaysToGraduate = frequency switch { "Weekly" => 4, "Monthly" => 3, _ => 7 };
+        habit.UnlockingPlacement = NewHabit.UnlockingSection;
         habit.IsTopPending = false;
         await _newHabits.UpdateHabitAsync(habit);
+        await LoadHabitsAsync();
+    }
+
+    private async Task<NewHabit?> EnsureUnlockingHabitAsync(Activity activity, string gameId,
+        NewHabit? habit)
+    {
+        if (habit != null) return habit;
+        var penalty = await GetOrCreateNegativeActivityAsync(activity);
+        if (penalty == null) return null;
+        habit = await _newHabits.CreatePendingHabitAsync(_auth.CurrentUsername,
+            gameId, activity.Name, activity.Id, penalty.Id);
+        habit.Frequency = _frequency;
+        habit.DaysToGraduate = _frequency switch { "Weekly" => 4, "Monthly" => 3, _ => 7 };
+        habit.UnlockingPlacement = NewHabit.UnlockingSection;
+        await _newHabits.UpdateHabitAsync(habit);
+        return habit;
+    }
+
+    private async Task ActivateUnlockingAsync(Activity activity, string gameId, NewHabit? habit)
+    {
+        if (_db.IsReadOnly) return;
+        if (await _newHabits.GetAvailableSlotsAsync(_auth.CurrentUsername, _frequency) <= 0)
+        {
+            await DisplayAlert("No Slots", "Complete or pause an active habit first.", "OK");
+            return;
+        }
+        habit = await EnsureUnlockingHabitAsync(activity, gameId, habit);
+        if (habit == null) return;
+        habit.UnlockingPlacement = NewHabit.UnlockingSection;
+        if (!habit.IsActive) await _newHabits.ActivatePendingHabitAsync(habit);
+        else await _newHabits.UpdateHabitAsync(habit);
         await LoadHabitsAsync();
     }
 

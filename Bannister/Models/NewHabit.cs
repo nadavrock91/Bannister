@@ -5,6 +5,9 @@ namespace Bannister.Models;
 [Table("new_habits")]
 public class NewHabit
 {
+    public const int UnlockingSection = 1;
+    public const int RegularPending = 2;
+
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
     
@@ -41,6 +44,10 @@ public class NewHabit
     
     // Frequency: "Daily", "Weekly", "Monthly"
     public string Frequency { get; set; } = "Daily";
+
+    // 0: older/ordinary pending item, 1: cap-unlocking section,
+    // 2: explicitly moved to the regular pending queue.
+    public int UnlockingPlacement { get; set; }
     
     // Order in pending queue (for pending habits)
     public int PendingOrder { get; set; } = 0;
