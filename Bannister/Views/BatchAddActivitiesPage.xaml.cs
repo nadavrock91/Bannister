@@ -261,7 +261,7 @@ public partial class BatchAddActivitiesPage : Bannister.Views.ModeThemedPage
             {
                 try
                 {
-                    await _activities.CreateActivityAsync(
+                    var createdActivity = await _activities.CreateActivityAsync(
                         _auth.CurrentUsername,
                         _gameId,
                         activity.Name,
@@ -269,18 +269,14 @@ public partial class BatchAddActivitiesPage : Bannister.Views.ModeThemedPage
                         activity.MeaningfulUntilLevel,
                         activity.Category,
                         activity.ImagePath);
+                    await CappedPossibleFlow.OfferNewAsync(this, createdActivity);
 
                     // Set dates if provided
                     if (activity.StartDate.HasValue || activity.EndDate.HasValue)
                     {
-                        var allActivities = await _activities.GetActivitiesAsync(_auth.CurrentUsername, _gameId);
-                        var createdActivity = allActivities.FirstOrDefault(a => a.Name == activity.Name);
-                        if (createdActivity != null)
-                        {
-                            createdActivity.StartDate = activity.StartDate;
-                            createdActivity.EndDate = activity.EndDate;
-                            await _activities.UpdateActivityAsync(createdActivity);
-                        }
+                        createdActivity.StartDate = activity.StartDate;
+                        createdActivity.EndDate = activity.EndDate;
+                        await _activities.UpdateActivityAsync(createdActivity);
                     }
 
                     successCount++;

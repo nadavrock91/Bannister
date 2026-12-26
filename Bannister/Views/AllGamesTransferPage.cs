@@ -348,6 +348,7 @@ public class AllGamesTransferPage : Bannister.Views.ModeThemedPage
                         IsActive = true
                     };
                     await _activities.CreateActivityAsync(newActivity);
+                    await CappedPossibleFlow.OfferNewAsync(this, newActivity);
                     imported++;
                 }
                 catch

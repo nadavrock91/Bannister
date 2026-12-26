@@ -130,25 +130,52 @@ public partial class ManageActivitiesPage : Bannister.Views.ModeThemedPage
     {
         if (sender is Button button && button.CommandParameter is ActivityManageViewModel vm)
         {
-            bool confirm = await DisplayAlert(
-                "Duplicate Activity",
-                $"Create a copy of '{vm.Name}'?",
-                "Yes",
-                "No");
+            bool confirm = vm.Activity.IsImageOnly
+                ? await ConfirmPrivateDuplicateAsync(vm.Activity)
+                : await DisplayAlert("Duplicate Activity", $"Create a copy of '{vm.Name}'?", "Yes", "No");
 
             if (!confirm) return;
 
             try
             {
-                await _activities.CreateActivityAsync(
-                    _auth.CurrentUsername,
-                    _gameId,
-                    $"{vm.Name} (Copy)",
-                    vm.ExpGain,
-                    vm.MeaningfulUntilLevel,
-                    vm.Category,
-                    vm.ImagePath
-                );
+                var source = vm.Activity;
+                string copyName = $"{source.Name} (Copy)";
+                var created = await _activities.CreateActivityAsync(new Activity
+                {
+                    Username = _auth.CurrentUsername,
+                    Game = _gameId,
+                    Name = copyName,
+                    Category = source.IsStreakContainer ? copyName : source.Category,
+                    OriginalCategory = source.OriginalCategory,
+                    ExpGain = source.ExpGain,
+                    MeaningfulUntilLevel = source.MeaningfulUntilLevel,
+                    RewardType = source.RewardType,
+                    PercentOfLevel = source.PercentOfLevel,
+                    PercentCutoffLevel = source.PercentCutoffLevel,
+                    IsCustomExpOverride = source.IsCustomExpOverride,
+                    StopsContributingAtLevel = source.StopsContributingAtLevel,
+                    ImagePath = source.ImagePath,
+                    IsImageOnly = source.IsImageOnly,
+                    ActivityVisibility = source.ActivityVisibility,
+                    VisibilityMigrated = source.VisibilityMigrated,
+                    Notes = source.Notes,
+                    IsStreakTracked = source.IsStreakTracked,
+                    IsStreakContainer = source.IsStreakContainer,
+                    StreakTargetDays = source.StreakTargetDays,
+                    StreakTotalDaysCap = source.StreakTotalDaysCap,
+                    StreakCapReachedNote = source.StreakCapReachedNote,
+                    ShowStreakAsDaysSinceStarted = source.ShowStreakAsDaysSinceStarted,
+                    DisplayDaysOfWeek = source.DisplayDaysOfWeek,
+                    DisplayDayOfMonth = source.DisplayDayOfMonth,
+                    StartDate = source.StartDate,
+                    EndDate = source.EndDate,
+                    NoHabitTarget = source.NoHabitTarget,
+                    HabitTargetDate = source.HabitTargetDate,
+                    IsAutoAward = source.IsAutoAward,
+                    AutoAwardFrequency = source.AutoAwardFrequency,
+                    AutoAwardDays = source.AutoAwardDays
+                }, preserveImageOnlyChoice: true);
+                await CappedPossibleFlow.OfferNewAsync(this, created);
 
                 await DisplayAlert("Success", "Activity duplicated!", "OK");
                 await LoadActivitiesAsync();
@@ -158,6 +185,22 @@ public partial class ManageActivitiesPage : Bannister.Views.ModeThemedPage
                 await DisplayAlert("Error", $"Could not duplicate: {ex.Message}", "OK");
             }
         }
+    }
+
+    private async Task<bool> ConfirmPrivateDuplicateAsync(Activity activity)
+    {
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var yes = new Button { Text = "Yes" };
+        var no = new Button { Text = "No" };
+        var footer = new HorizontalStackLayout { Spacing = 8, Children = { yes, no } };
+        var header = ActivityNameView.Create(this, activity, fontSize: 22,
+            imageSize: 82, rowHeight: 98, maximumWidth: 520);
+        var body = (new Label { Text = "Create a copy of this activity?" })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var popup = ViewportPopup.Show(this, body, footer, header, 540, 390);
+        yes.Clicked += (_, _) => { popup.Close(); done.TrySetResult(true); };
+        no.Clicked += (_, _) => { popup.Close(); done.TrySetResult(false); };
+        return await done.Task;
     }
 
     private async void OnDeleteClicked(object sender, EventArgs e)

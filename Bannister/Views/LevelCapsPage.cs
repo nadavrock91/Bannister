@@ -50,6 +50,10 @@ public sealed class LevelCapsPage : ModeThemedPage
     private readonly Switch _blockingOnly = new();
     private readonly Switch _escalationEnabled = new();
     private readonly Grid _escalationToggleRow = new() { IsVisible = false };
+    private readonly Switch _cappedPossibleEnabled = new();
+    private readonly Grid _cappedPossibleRow = new() { IsVisible = false };
+    private readonly Button _waitingFromCap = new() { IsVisible = false };
+    private bool _updatingCappedPossible;
     private readonly VerticalStackLayout _renewalOverrideRow = new() { Spacing = 4, IsVisible = false };
     private readonly Entry _renewalOverrideEntry = new() { Keyboard = Keyboard.Numeric };
     private readonly Label _renewalOverrideStatus;
@@ -278,6 +282,25 @@ public sealed class LevelCapsPage : ModeThemedPage
         ModeThemedPage.HideNativeSwitchLabels(_escalationEnabled);
         _escalationToggleRow.Add(_escalationEnabled, 1, 0);
         content.Children.Add(_escalationToggleRow);
+        _cappedPossibleRow.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        _cappedPossibleRow.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        _cappedPossibleRow.ColumnSpacing = 12;
+        _cappedPossibleRow.Add(PageText("Move new activities to Possible while capped",
+            13, ThemeKey.PageText1, FontAttributes.Bold), 0, 0);
+        _cappedPossibleEnabled.Toggled += OnCappedPossibleToggled;
+        ModeThemedPage.HideNativeSwitchLabels(_cappedPossibleEnabled);
+        _cappedPossibleRow.Add(_cappedPossibleEnabled, 1, 0);
+        content.Children.Add(_cappedPossibleRow);
+        _waitingFromCap.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _waitingFromCap.Clicked += async (_, _) =>
+        {
+            string? gameId = SelectedGameId();
+            if (gameId == null) return;
+            await CappedPossibleFlow.OfferReleaseAsync(this, _auth.CurrentUsername, gameId);
+            await LoadAsync();
+        };
+        content.Children.Add(_waitingFromCap);
         _renewalOverrideRow.Children.Add(PageText(
             "Renew untouched caps after this many days (empty uses the global setting)",
             12, ThemeKey.PageText2));
@@ -372,10 +395,18 @@ public sealed class LevelCapsPage : ModeThemedPage
             : _games.FindIndex(game => string.Equals(game.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase)) + 1;
         _gameFilter.SelectedIndex = Math.Max(0, selectedIndex);
         UpdateEscalationToggle();
+        await LoadCappedPossibleSettingAsync();
+        await UpdateWaitingFromCapAsync();
         await LoadRenewalOverrideAsync();
         _isLoading = false;
         int rebuildVersion = ++_rebuildVersion;
         await RebuildGridAsync(rebuildVersion);
+        if (!_db.IsReadOnly && SelectedGameId() is string gameId)
+        {
+            await CappedPossibleFlow.OfferReleaseAsync(this, _auth.CurrentUsername,
+                gameId, automatic: true);
+            await UpdateWaitingFromCapAsync();
+        }
     }
 
     private void RebuildGrid()
@@ -386,6 +417,8 @@ public sealed class LevelCapsPage : ModeThemedPage
         int rebuildVersion = ++_rebuildVersion;
         _ = RebuildGridAsync(rebuildVersion);
         UpdateEscalationToggle();
+        _ = LoadCappedPossibleSettingAsync();
+        _ = UpdateWaitingFromCapAsync();
         _ = LoadRenewalOverrideAsync();
     }
 
@@ -394,12 +427,47 @@ public sealed class LevelCapsPage : ModeThemedPage
         string? gameId = SelectedGameId();
         var game = _games.FirstOrDefault(item => item.GameId == gameId);
         _escalationToggleRow.IsVisible = game != null;
+        _cappedPossibleRow.IsVisible = game != null;
+        _waitingFromCap.IsVisible = false;
         _renewalOverrideRow.IsVisible = game != null;
         if (game != null)
         {
             _escalationEnabled.IsEnabled = !_db.IsReadOnly;
             _escalationEnabled.IsToggled = game.UseEscalationCaps;
         }
+    }
+
+    private async Task LoadCappedPossibleSettingAsync()
+    {
+        string? gameId = SelectedGameId();
+        var game = _games.FirstOrDefault(item => item.GameId == gameId);
+        if (game == null) return;
+        string? global = await ResolveSettings().GetAsync(_auth.CurrentUsername,
+            AppSettingsService.MoveNewActivitiesToPossibleWhileCappedKey);
+        if (gameId != SelectedGameId()) return;
+        _updatingCappedPossible = true;
+        _cappedPossibleEnabled.IsToggled = game.MoveNewActivitiesToPossibleWhileCapped ?? global != "0";
+        _cappedPossibleEnabled.IsEnabled = !_db.IsReadOnly;
+        _updatingCappedPossible = false;
+    }
+
+    private async void OnCappedPossibleToggled(object? sender, ToggledEventArgs e)
+    {
+        if (_updatingCappedPossible || _isLoading || _db.IsReadOnly) return;
+        var game = _games.FirstOrDefault(item => item.GameId == SelectedGameId());
+        if (game == null) return;
+        game.MoveNewActivitiesToPossibleWhileCapped = e.Value;
+        await _gamesService.UpdateGameAsync(game);
+    }
+
+    private async Task UpdateWaitingFromCapAsync()
+    {
+        string? gameId = SelectedGameId();
+        if (gameId == null || _db.IsReadOnly) return;
+        int count = await CappedPossibleFlow.ReleasedCountAsync(this, _auth.CurrentUsername, gameId);
+        if (gameId != SelectedGameId()) return;
+        _waitingFromCap.Text = $"{count} activities waiting from cap";
+        _waitingFromCap.IsVisible = count > 0;
     }
 
     private async Task LoadRenewalOverrideAsync()

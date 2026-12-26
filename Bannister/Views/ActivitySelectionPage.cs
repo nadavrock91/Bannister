@@ -376,7 +376,7 @@ public class ActivitySelectionPage : Bannister.Views.ModeThemedPage
                 // This allows activities being tracked for streaks to be added as habits
                 _currentActivities = allActivities.Where(a => 
                     (a.ExpGain > 0 && a.Category != "Negative" && a.IsActive && !a.IsPossible) ||
-                    (a.IsStreakTracked && a.Category != "Negative")
+                    (a.IsStreakTracked && !a.IsPossible && a.Category != "Negative")
                 ).ToList();
             }
 

@@ -261,6 +261,14 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
                 await RefreshActivitiesAsync();
                 await RefreshLevelCapsPanelAsync();
             }
+            if (!_isGroupingMode && !_db.IsReadOnly && _game != null)
+            {
+                await CappedPossibleFlow.OfferPendingAsync(this, _auth.CurrentUsername, _game.GameId);
+                await CappedPossibleFlow.OfferReleaseAsync(this, _auth.CurrentUsername,
+                    _game.GameId, automatic: true);
+                await RefreshActivitiesAsync();
+                await RefreshLevelCapsPanelAsync();
+            }
         }
         catch (Exception ex)
         {

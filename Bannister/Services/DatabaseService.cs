@@ -817,6 +817,13 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacesPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN FocusPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StopsContributingAtLevel INTEGER NULL"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleLevel INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleGameId TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleCapId INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleIsEscalation INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossiblePromptPending INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleReleaseNotified INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE games ADD COLUMN MoveNewActivitiesToPossibleWhileCapped INTEGER NULL"); } catch { }
             // NULL is the intentional default: no contribution limit for existing activities.
             await _db!.ExecuteAsync("UPDATE game_activities SET StopsContributingAtLevel = NULL WHERE StopsContributingAtLevel IS NULL");
             try { await _db!.ExecuteAsync("ALTER TABLE companions ADD COLUMN AvatarImage BLOB NULL"); } catch { }

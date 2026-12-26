@@ -45,7 +45,7 @@ public class StreakService
         string username, string game, ActivityService activityService)
     {
         var activities = await activityService.GetActivitiesAsync(username, game);
-        var trackedActivities = activities.Where(a => a.IsStreakTracked).ToList();
+        var trackedActivities = activities.Where(a => a.IsStreakTracked && !a.IsPossible).ToList();
 
         var result = new List<(Activity, StreakAttempt?, int)>();
 

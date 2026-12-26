@@ -54,6 +54,9 @@ public class Game
     /// <summary>Whether milestone escalation caps are enforced for this game.</summary>
     public bool UseEscalationCaps { get; set; } = false;
 
+    /// <summary>Null inherits the global setting for new activities while this game is blocked.</summary>
+    public bool? MoveNewActivitiesToPossibleWhileCapped { get; set; }
+
     /// <summary>
     /// Last time GameVisibility was changed.
     /// Set to UtcNow on first load if null.

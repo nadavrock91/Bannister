@@ -226,10 +226,13 @@ namespace Bannister.Services
 
         private static List<CapSnapshot> LoadCaps(SQLite.SQLiteConnection db, string username, string game)
         {
-            var caps = db.Table<Activity>()
-                .Where(a => a.Username == username && a.Game == game && a.HasLevelCap)
-                .ToList().Select(a => new CapSnapshot(a, null)).ToList();
-            bool enabled = db.Table<Game>().FirstOrDefault(g => g.Username == username && g.GameId == game)
+            // SELECT * maps only columns present in an older read-only snapshot.
+            var caps = db.Query<Activity>(
+                "SELECT * FROM game_activities WHERE Username = ? AND Game = ? AND HasLevelCap = 1",
+                username, game).Select(a => new CapSnapshot(a, null)).ToList();
+            bool enabled = db.Query<Game>(
+                "SELECT * FROM games WHERE Username = ? AND GameId = ? LIMIT 1",
+                username, game).FirstOrDefault()
                 ?.UseEscalationCaps == true;
             foreach (var cap in db.Table<EscalationLevelCap>()
                 .Where(c => c.Username == username && c.GameId == game).OrderBy(c => c.Level).ToList())

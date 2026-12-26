@@ -15,6 +15,7 @@ public sealed class AppSetting
 public partial class AppSettingsService
 {
     public const string EscalationCapsNewGamesKey = "escalation_caps_new_games";
+    public const string MoveNewActivitiesToPossibleWhileCappedKey = "move_new_activities_to_possible_while_capped";
     public const string EscalationRenewalDaysKey = "escalation_cap_renewal_days";
     public static string EscalationRenewalDaysGameKey(string gameId) =>
         $"{EscalationRenewalDaysKey}:{gameId}";

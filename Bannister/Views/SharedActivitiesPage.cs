@@ -408,7 +408,7 @@ Padding = 14, CornerRadius = 10,
                 }
                 else
                 {
-                    await _activityService.CreateActivityAsync(new Activity
+                    var createdActivity = await _activityService.CreateActivityAsync(new Activity
                     {
                         Username = _auth.CurrentUsername, Game = item.Game,
                         Name = item.Name, Category = item.Category,
@@ -423,6 +423,7 @@ Padding = 14, CornerRadius = 10,
                         TimesCompleted = item.TimesCompleted,
                         MeaningfulUntilLevel = item.MeaningfulUntilLevel
                     });
+                    await CappedPossibleFlow.OfferNewAsync(this, createdActivity);
                 }
                 applied++;
             }

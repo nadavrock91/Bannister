@@ -521,6 +521,19 @@ public partial class ActivityGamePage
         }
         else grid.Children.Add(nameLabel);
 
+        if (activity.Activity.IsPossible && activity.Activity.CappedPossibleLevel > 0)
+        {
+            grid.Children.Add((new Label
+            {
+                Text = "⏸ capped" + (activity.Activity.IsStreakTracked ? " · streak attempt" : ""),
+                FontSize = 11,
+                Padding = new Thickness(6, 3),
+                HorizontalOptions = LayoutOptions.Start,
+                VerticalOptions = LayoutOptions.Start
+            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningBackground)
+              .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText));
+        }
+
         if (activity.Activity.IsZeroCount)
         {
             var zeroBadge = (new Frame

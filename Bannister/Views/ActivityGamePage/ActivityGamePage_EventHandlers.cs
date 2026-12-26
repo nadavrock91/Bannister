@@ -1054,7 +1054,7 @@ public partial class ActivityGamePage
         }
         else if (result == "Game settings")
         {
-            ShowEscalationCapsOption();
+            await ShowEscalationCapsOptionAsync();
         }
         else if (result == "Manual EXP Adjustment")
         {

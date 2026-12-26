@@ -200,6 +200,24 @@ public partial class ActivityGamePage
             }
             
             _levelCapsStack.Children.Clear();
+            int waitingFromCap = await CappedPossibleFlow.ReleasedCountAsync(this,
+                _auth.CurrentUsername, _game.GameId);
+            if (waitingFromCap > 0)
+            {
+                var waitingButton = (new Button
+                {
+                    Text = $"{waitingFromCap} activities waiting from cap",
+                    FontSize = 12
+                }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningButtonBackground)
+                  .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+                waitingButton.Clicked += async (_, _) =>
+                {
+                    await CappedPossibleFlow.OfferReleaseAsync(this, _auth.CurrentUsername, _game.GameId);
+                    await RefreshActivitiesAsync();
+                    await RefreshLevelCapsPanelAsync();
+                };
+                _levelCapsStack.Children.Add(waitingButton);
+            }
 
             var notSetUp = escalationCaps.FirstOrDefault(cap =>
                 cap.Cap.RequirementType == LevelCapRequirementType.NotSetUp && !cap.Cap.LiftedAt.HasValue);
@@ -214,7 +232,7 @@ public partial class ActivityGamePage
                     _setupEscalationButton.Text = $"Set up Lv {notSetUp.Cap.Level} unlock";
             }
 
-            if (levelCaps.Count == 0 && escalationCaps.Count == 0)
+            if (levelCaps.Count == 0 && escalationCaps.Count == 0 && waitingFromCap == 0)
             {
                 _levelCapsFrame.IsVisible = false;
                 return;
@@ -392,6 +410,17 @@ public partial class ActivityGamePage
                 capFrame.Content = capStack;
                 _levelCapsStack.Children.Add(capFrame);
             }
+            if (waitingFromCap > 0 && !_db.IsReadOnly)
+            {
+                await CappedPossibleFlow.OfferReleaseAsync(this, _auth.CurrentUsername,
+                    _game.GameId, automatic: true);
+                if (await CappedPossibleFlow.ReleasedCountAsync(this, _auth.CurrentUsername,
+                    _game.GameId) != waitingFromCap)
+                {
+                    await RefreshActivitiesAsync();
+                    await RefreshLevelCapsPanelAsync();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -464,9 +493,11 @@ public partial class ActivityGamePage
         }
     }
 
-    private void ShowEscalationCapsOption()
+    private async Task ShowEscalationCapsOptionAsync()
     {
         if (_game == null) return;
+        string? cappedDefault = await new AppSettingsService(_db).GetAsync(
+            _auth.CurrentUsername, AppSettingsService.MoveNewActivitiesToPossibleWhileCappedKey);
         var body = new VerticalStackLayout { Spacing = 10 };
         body.Children.Add((new Label
         {
@@ -480,6 +511,18 @@ public partial class ActivityGamePage
             IsEnabled = !_db.IsReadOnly
         };
         body.Children.Add(toggle);
+        body.Children.Add((new Label
+        {
+            Text = "Move new activities to Possible while capped",
+            FontSize = 14,
+            FontAttributes = FontAttributes.Bold
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        var cappedPossibleToggle = new Switch
+        {
+            IsToggled = _game.MoveNewActivitiesToPossibleWhileCapped ?? cappedDefault != "0",
+            IsEnabled = !_db.IsReadOnly
+        };
+        body.Children.Add(cappedPossibleToggle);
         body.Children.Add((new Label
         {
             Text = "New private activities are image-only",
@@ -507,6 +550,7 @@ public partial class ActivityGamePage
         {
             if (_db.IsReadOnly) return;
             _game.UseEscalationCaps = toggle.IsToggled;
+            _game.MoveNewActivitiesToPossibleWhileCapped = cappedPossibleToggle.IsToggled;
             _game.NewPrivateActivitiesImageOnly = imageOnlyToggle.IsToggled;
             await _games.UpdateGameAsync(_game);
             popup?.Close();

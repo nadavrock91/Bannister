@@ -1055,7 +1055,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             await _activities.UpdateActivityAsync(_activity);
 
             // Start first streak attempt if converting to streak container
-            if (convertingToStreak && _streaks != null)
+            if (convertingToStreak && !_activity.IsPossible && _streaks != null)
             {
                 await _streaks.StartNewStreakAsync(
                     _auth.CurrentUsername,

@@ -35,11 +35,14 @@ namespace Bannister.Services
         }
         private readonly DatabaseService _db;
         private readonly IdeaLoggerService _ideaLogger;
+        private readonly CappedPossibleService _cappedPossible;
 
-        public ActivityService(DatabaseService db, IdeaLoggerService ideaLogger)
+        public ActivityService(DatabaseService db, IdeaLoggerService ideaLogger,
+            CappedPossibleService cappedPossible)
         {
             _db = db;
             _ideaLogger = ideaLogger;
+            _cappedPossible = cappedPossible;
         }
 
         public async Task<List<Activity>> GetActivitiesAsync(string username, string game)
@@ -200,10 +203,11 @@ namespace Bannister.Services
                 StartDate = DateTime.Now  // Set creation date
             };
             await ApplyPrivateGameDefaultsAsync(conn, activity, false);
+            await _cappedPossible.ApplyOnCreateAsync(activity);
             await conn.InsertAsync(activity);
 
             // Log to ideas
-            string ideaText = $"{name} ({category}, +{expGain} EXP)";
+            string ideaText = $"{(activity.IsImageOnly ? "🔒 Private activity" : name)} ({category}, +{expGain} EXP)";
             await _ideaLogger.LogSilentlyAsync(new IdeaLogRequest
             {
                 Username = username,
@@ -221,6 +225,7 @@ namespace Bannister.Services
             var conn = await _db.GetConnectionAsync();
             await ApplyPrivateGameDefaultsAsync(conn, activity, preserveImageOnlyChoice);
             activity.IsActive = true;
+            await _cappedPossible.ApplyOnCreateAsync(activity);
             if (requireUniqueName)
             {
                 await conn.RunInTransactionAsync(db =>
@@ -240,7 +245,8 @@ namespace Bannister.Services
                 EscalationCapDecisionCache.Invalidate(activity.Username, activity.Game);
 
             // Log to ideas
-            string ideaText = $"{activity.Name} ({activity.Category}, +{activity.ExpGain} EXP)";
+            string ideaText = $"{(activity.IsImageOnly ? "🔒 Private activity" : activity.Name)} " +
+                $"({(activity.IsImageOnly && activity.Category == activity.Name ? "Private category" : activity.Category)}, +{activity.ExpGain} EXP)";
             await _ideaLogger.LogSilentlyAsync(new IdeaLogRequest
             {
                 Username = activity.Username,
@@ -257,7 +263,13 @@ namespace Bannister.Services
             var conn = await _db.GetConnectionAsync();
             var before = await conn.Table<Activity>()
                 .Where(item => item.Id == activity.Id).FirstOrDefaultAsync();
+            bool activatingFromCap = before?.IsPossible == true &&
+                before.CappedPossibleLevel > 0 && !activity.IsPossible;
+            if (activatingFromCap || before?.CappedPossibleLevel > 0 &&
+                !string.Equals(before.CappedPossibleGameId, activity.Game, StringComparison.OrdinalIgnoreCase))
+                CappedPossibleService.ClearReason(activity);
             await conn.UpdateAsync(activity);
+            if (activatingFromCap) await _cappedPossible.StartStreakIfNeededAsync(activity);
             bool legacyCapChanged = (before?.HasLevelCap == true || activity.HasLevelCap) &&
                 (before?.HasLevelCap != activity.HasLevelCap ||
                  before?.IsActive != activity.IsActive ||
@@ -586,6 +598,7 @@ namespace Bannister.Services
                 activity.EndDate = null;
                 activity.IsActive = false;
                 activity.IsPossible = false;
+                CappedPossibleService.ClearReason(activity);
                 activity.Multiplier = 1;
                 activity.IsAutoAward = false;
                 activity.AutoAwardFrequency = "None";

@@ -54,6 +54,14 @@ public class Activity
     // Possible activity - idea for future, not yet active
     public bool IsPossible { get; set; } = false;
 
+    /// <summary>Why a newly created activity was placed in Possible; zero means a normal Possible activity.</summary>
+    public int CappedPossibleLevel { get; set; }
+    public string CappedPossibleGameId { get; set; } = "";
+    public int CappedPossibleCapId { get; set; }
+    public bool CappedPossibleIsEscalation { get; set; }
+    public bool CappedPossiblePromptPending { get; set; }
+    public bool CappedPossibleReleaseNotified { get; set; }
+
     /// <summary>True for a generated one-click escalation unlock activity.</summary>
     public bool IsLevelUnlock { get; set; } = false;
 

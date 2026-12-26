@@ -1574,7 +1574,9 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             if ((await _activities.GetActivitiesAsync(_auth.CurrentUsername, GameId))
                 .Any(existing => OuterGameService.NamesMatch(existing.Name, activityName)))
             {
-                await DisplayAlert("Duplicate activity", $"An activity named '{activityName}' already exists in this game.", "OK");
+                await DisplayAlert("Duplicate activity", _isImageOnly
+                    ? "This private activity already exists in this game."
+                    : $"An activity named '{activityName}' already exists in this game.", "OK");
                 return;
             }
             bool isZeroCount = chkIsZeroCount.IsChecked;
@@ -1610,7 +1612,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 bool confirm = await DisplayAlert(
                     "Create Streak Activity?",
                     $"This will:\n" +
-                    $"• Make '{activityName}' its own category\n" +
+                    "• Make this activity its own category\n" +
                     $"• Track each day as a streak attempt\n" +
                     $"• Start your first attempt automatically\n\n" +
                     $"Continue?",
@@ -1640,7 +1642,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 PercentCutoffLevel = percentCutoff,
                 ImagePath = _selectedImageFilename ?? "",
                 IsImageOnly = _isImageOnly,
-                Notes = _descriptionEditor.Text?.ReplaceLineEndings("\n").Trim() ?? (_isImageOnly ? activityName : ""),
+                Notes = _descriptionEditor.Text?.ReplaceLineEndings("\n").Trim() ?? "",
                 ActivityVisibility = _selectedVisibility,
                 VisibilityMigrated = true,
                 IsStreakTracked = chkStreakTracked.IsChecked,
@@ -1687,9 +1689,11 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 preserveImageOnlyChoice: true);
             
             _activities.LastCreatedActivityId = activity.Id;
+            await CappedPossibleFlow.OfferNewAsync(this, activity);
 
             // Start first streak attempt if this is a streak container
-            if (isStreakContainer && _streaks != null)
+            if (isStreakContainer && !activity.IsPossible && _streaks != null &&
+                (await _streaks.GetStreakAttemptsAsync(_auth.CurrentUsername, GameId, activity.Id)).Count == 0)
             {
                 await _streaks.StartNewStreakAsync(
                     _auth.CurrentUsername,
@@ -1708,7 +1712,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 if (isStreakContainer)
                 {
                     await DisplayAlert("Streak Activity Created! 🔥",
-                        $"'{activityName}' is now a streak activity.\n\n" +
+                        "This is now a streak activity.\n\n" +
                         $"Navigate to its category to see your attempts and record daily progress.",
                         "OK");
                 }

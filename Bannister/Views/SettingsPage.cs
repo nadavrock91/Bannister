@@ -34,6 +34,7 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
     private Switch _diceModeSwitch;
     private Label _diceModeStatus;
     private Switch _newGameEscalationCapsSwitch = null!;
+    private Switch _cappedPossibleDefaultSwitch = null!;
     private Entry _renewalDaysEntry = null!;
     private Label _renewalDaysStatus = null!;
     private bool _loadingSettings;
@@ -114,6 +115,10 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
             _auth.CurrentUsername, AppSettingsService.EscalationCapsNewGamesKey);
         _newGameEscalationCapsSwitch.IsToggled = escalationCaps != "0";
         _newGameEscalationCapsSwitch.IsEnabled = !_db.IsReadOnly;
+        _cappedPossibleDefaultSwitch.IsToggled =
+            await _appSettings.GetAsync(_auth.CurrentUsername,
+                AppSettingsService.MoveNewActivitiesToPossibleWhileCappedKey) != "0";
+        _cappedPossibleDefaultSwitch.IsEnabled = !_db.IsReadOnly;
         string? renewalDays = await _appSettings.GetAsync(
             _auth.CurrentUsername, AppSettingsService.EscalationRenewalDaysKey);
         _renewalDaysEntry.Text = int.TryParse(renewalDays, out int configuredDays) &&
@@ -298,6 +303,27 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         escalationCapsRow.Add(_newGameEscalationCapsSwitch, 1, 0);
         homeStack.Children.Add(escalationCapsRow);
+        var cappedPossibleRow = new Grid
+        {
+            ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) },
+            ColumnSpacing = 12
+        };
+        cappedPossibleRow.Add((new Label
+        {
+            Text = "Move new activities to Possible while a game is level-capped (default)",
+            VerticalOptions = LayoutOptions.Center,
+            LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 0, 0);
+        _cappedPossibleDefaultSwitch = new Switch { IsToggled = true };
+        _cappedPossibleDefaultSwitch.Toggled += async (_, args) =>
+        {
+            if (_loadingSettings || _db.IsReadOnly) return;
+            await _appSettings.SetAsync(_auth.CurrentUsername,
+                AppSettingsService.MoveNewActivitiesToPossibleWhileCappedKey,
+                args.Value ? "1" : "0");
+        };
+        cappedPossibleRow.Add(_cappedPossibleDefaultSwitch, 1, 0);
+        homeStack.Children.Add(cappedPossibleRow);
         var privateImageRow = new Grid
         {
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
