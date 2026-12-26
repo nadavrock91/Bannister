@@ -244,10 +244,11 @@ public sealed partial class ExpAwarder
         if (change.MeaningfulLevelOnly)
         {
             if (activity.RewardType != "Fixed")
-                throw new InvalidOperationException($"{activity.Name} is not a Fixed reward activity.");
+                throw new InvalidOperationException($"Activity #{activity.Id} is not a Fixed reward activity.");
             activity.MeaningfulUntilLevel = meaningfulLevel;
             activity.ExpGain = flatExp;
             activity.IsCustomExpOverride = false;
+            if (change.ClearStalePercent) activity.PercentOfLevel = 0;
             return;
         }
         activity.RewardType = change.RewardType;
@@ -416,14 +417,19 @@ public sealed partial class ExpAwarder
                 throw new InvalidOperationException($"Activity {change.ActivityId} is no longer in this game.");
             if (byId[change.ActivityId].IsCalibrationLocked)
                 throw new InvalidOperationException($"Activity #{change.ActivityId} is locked from calibration.");
-            string? error = ValidateCalibrationSettings(change,
-                byId[change.ActivityId].StopsContributingAtLevel);
-            if (error == null && change.TargetLevel is < 1 or > 100)
+            string? error = change.MeaningfulLevelOnly
+                ? byId[change.ActivityId].RewardType == "Fixed"
+                    ? ResolveFixedCalibrationReward(change,
+                        byId[change.ActivityId].MeaningfulUntilLevel, out _, out _)
+                    : "Level-only calibration requires a Fixed reward."
+                : ValidateCalibrationSettings(change,
+                    byId[change.ActivityId].StopsContributingAtLevel);
+            if (!change.MeaningfulLevelOnly && error == null && change.TargetLevel is < 1 or > 100)
                 error = $"Target level {change.TargetLevel} must be 1–100.";
-            if (error == null && string.IsNullOrWhiteSpace(change.Reason))
+            if (!change.MeaningfulLevelOnly && error == null && string.IsNullOrWhiteSpace(change.Reason))
                 error = "A reason is required.";
             if (error != null)
-                throw new InvalidOperationException($"Invalid EXP settings for {byId[change.ActivityId].Name}: {error}");
+                throw new InvalidOperationException($"Invalid EXP settings for activity #{change.ActivityId}: {error}");
         }
         long initial = (long)(snapshot.State?.TotalExp ?? 0) - snapshot.Logs.Sum(item => (long)item.DeltaExp);
         long running = initial;

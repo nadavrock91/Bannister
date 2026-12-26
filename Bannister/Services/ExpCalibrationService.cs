@@ -172,7 +172,7 @@ public sealed class ExpCalibrationService(
             if (preview.AfterTotalExp > Math.Max(preview.BeforeTotalExp, ceiling))
             {
                 preview.CanApply = false;
-                preview.Warnings.Add($"Replay would pass the active Lv {activity.LevelCapAt} cap on {activity.Name}. Adjust the changes first.");
+                preview.Warnings.Add($"Replay would pass the active Lv {activity.LevelCapAt} cap on {ActivityDisplayName(activity)}. Adjust the changes first.");
             }
         }
         if (game.UseEscalationCaps)

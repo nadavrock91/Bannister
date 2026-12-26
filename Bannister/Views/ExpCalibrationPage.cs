@@ -197,7 +197,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                     ? "Only the meaningful level and its derived EXP gain change. Explicit Custom overrides require a switch. " +
                         $"{activityRows.Values.Count(activity => activity.RewardType == "Fixed" && activity.IsCustomExpOverride)} explicitly marked Custom in this game." +
                         (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : "") +
-                        (levelWarnings.Count > 0 ? "\nSkipped rows:\n" + string.Join("\n", levelWarnings.Take(12)) : "")
+                        (levelWarnings.Count > 0 ? "\nSkipped rows:\n" + string.Join("\n", levelWarnings) : "")
                     : assessment + (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : ""),
                 ReviewBulkActions = meaningfulOnly
                     ? [new LlmTableReviewBulkAction<ExpCalibrationChange>("Switch all custom overrides to level-first", (rows, checkedRows) =>
@@ -212,14 +212,40 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                        new LlmTableReviewBulkAction<ExpCalibrationChange>("Keep all custom overrides", (rows, _) =>
                         {
                             foreach (var row in rows.Where(item => activityRows[item.ActivityId].IsCustomExpOverride))
+                            {
                                 row.SwitchCustomToLevelFirst = false;
+                                row.ClearStalePercent = false;
+                            }
+                        }),
+                       new LlmTableReviewBulkAction<ExpCalibrationChange>("Also clear all stale Fixed percents", (rows, _) =>
+                        {
+                            foreach (var row in rows.Where(item => activityRows[item.ActivityId].RewardType == "Fixed" &&
+                                activityRows[item.ActivityId].PercentOfLevel != 0 &&
+                                (!activityRows[item.ActivityId].IsCustomExpOverride || item.SwitchCustomToLevelFirst)))
+                                row.ClearStalePercent = true;
+                        }),
+                       new LlmTableReviewBulkAction<ExpCalibrationChange>("Keep all stored percents", (rows, _) =>
+                        {
+                            foreach (var row in rows) row.ClearStalePercent = false;
                         })]
-                    : [],
+                    : [new LlmTableReviewBulkAction<ExpCalibrationChange>("Set all Fixed percents to 0", (rows, checkedRows) =>
+                        {
+                            for (int index = 0; index < rows.Count; index++)
+                            {
+                                if (rows[index].RewardType != "Fixed" || rows[index].PercentOfLevel == 0) continue;
+                                rows[index].PercentOfLevel = 0;
+                                checkedRows[index] = Validate(rows[index], activityRows) == null;
+                            }
+                        })],
                 ReviewPrimaryText = row => meaningfulOnly
                     ? LevelReviewText(row, activityRows[row.ActivityId]).Replace(row.ActivityName, SafeName(row.ActivityId, row.ActivityName))
                     : $"{SafeName(row.ActivityId, row.ActivityName)}: {Format(activityRows[row.ActivityId])} → {Format(row)}",
                 ReviewSecondaryText = row => meaningfulOnly
-                    ? LevelReviewStatus(row, activityRows[row.ActivityId])
+                    ? LevelReviewStatus(row, activityRows[row.ActivityId]) +
+                        (activityRows[row.ActivityId].RewardType == "Fixed" && activityRows[row.ActivityId].PercentOfLevel != 0
+                            ? $" · Stored percent {activityRows[row.ActivityId].PercentOfLevel.ToString(CultureInfo.InvariantCulture)} is ignored" +
+                              (row.ClearStalePercent && (!activityRows[row.ActivityId].IsCustomExpOverride ||
+                                  row.SwitchCustomToLevelFirst) ? " and will be cleared" : " and left unchanged") : "")
                     : $"Target Lv {row.TargetLevel} · {row.Reason}",
                 ReviewValidation = row => meaningfulOnly ? ValidateLevel(row, activityRows) : Validate(row, activityRows),
                 ReviewEditorWithValidationRefresh = meaningfulOnly
@@ -233,7 +259,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                         var applicable = meaningfulOnly
                             ? selected.Where(row => activityRows[row.ActivityId].RewardType == "Fixed" &&
                                 (!activityRows[row.ActivityId].IsCustomExpOverride || row.SwitchCustomToLevelFirst) &&
-                                (row.SwitchCustomToLevelFirst ||
+                                (row.SwitchCustomToLevelFirst || row.ClearStalePercent ||
                                     row.FixedRewardDirective != activityRows[row.ActivityId].MeaningfulUntilLevel.ToString(CultureInfo.InvariantCulture))).ToList()
                             : selected.ToList();
                         if (applicable.Count == 0)
@@ -426,7 +452,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         if (!int.TryParse(row.FixedRewardDirective, NumberStyles.Integer, CultureInfo.InvariantCulture, out int level) ||
             level is < 1 or > 100)
             return "Meaningful until level must be 1-100.";
-        return ExpAwarder.ValidateCalibrationSettings(row, activity.StopsContributingAtLevel);
+        return null;
     }
 
     private static View EditLevel(ExpCalibrationChange row, Activity activity, Action refreshValidation)
@@ -434,7 +460,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         if (activity.RewardType != "Fixed")
             return Text("This activity does not use a Fixed level-first reward and will remain unchanged.", ThemeKey.CardText2, 11);
         var stack = new VerticalStackLayout { Spacing = 4 };
-        var entry = (new Entry { Text = row.FixedRewardDirective, Keyboard = Keyboard.Numeric })
+        var entry = (new Editor { Text = row.FixedRewardDirective, Keyboard = Keyboard.Numeric,
+            AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = 48 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
         entry.TextChanged += (_, _) =>
@@ -444,12 +471,33 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         };
         stack.Children.Add(Text("Meaningful until level", ThemeKey.CardText2, 11));
         stack.Children.Add(entry);
+        CheckBox? clearStale = null;
+        if (activity.PercentOfLevel != 0)
+        {
+            var clear = new CheckBox { IsChecked = row.ClearStalePercent };
+            clear.IsEnabled = !activity.IsCustomExpOverride || row.SwitchCustomToLevelFirst;
+            clearStale = clear;
+            clear.CheckedChanged += (_, args) =>
+            {
+                row.ClearStalePercent = args.Value;
+                refreshValidation();
+            };
+            stack.Children.Add(new HorizontalStackLayout { Spacing = 5,
+                Children = { clear, Text(activity.IsCustomExpOverride
+                    ? "Also clear stale percent (requires switching Custom override)"
+                    : "Also clear stale percent (set to 0)", ThemeKey.CardText2, 11) } });
+        }
         if (activity.IsCustomExpOverride)
         {
             var check = new CheckBox { IsChecked = row.SwitchCustomToLevelFirst };
             check.CheckedChanged += (_, args) =>
             {
                 row.SwitchCustomToLevelFirst = args.Value;
+                if (clearStale != null)
+                {
+                    clearStale.IsEnabled = args.Value;
+                    if (!args.Value) clearStale.IsChecked = false;
+                }
                 refreshValidation();
             };
             var toggle = new HorizontalStackLayout { Spacing = 5,
@@ -478,8 +526,16 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         Add("Reward type (Fixed or PercentOfLevel)", row.RewardType, value => row.RewardType = value);
         Add("Fixed: meaningful level 1–100 or CUSTOM:<level>:<EXP>; percent: NONE",
             row.FixedRewardDirective, value => row.FixedRewardDirective = value);
-        Add("Percent of level", row.PercentOfLevel.ToString(CultureInfo.InvariantCulture), value =>
+        var percentEditor = Add("Percent of level", row.PercentOfLevel.ToString(CultureInfo.InvariantCulture), value =>
             row.PercentOfLevel = double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? number : double.NaN);
+        if (row.RewardType == "Fixed" && row.PercentOfLevel != 0)
+        {
+            var fix = (new Button { Text = "Set percent to 0", FontSize = 12 })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            fix.Clicked += (_, _) => { percentEditor.Text = "0"; fix.IsVisible = false; };
+            stack.Children.Add(fix);
+        }
         Add("Cutoff level", row.PercentCutoffLevel.ToString(CultureInfo.InvariantCulture), value =>
             row.PercentCutoffLevel = int.TryParse(value, out int number) ? number : 0);
         Add("Multiplier (future awards)", row.Multiplier.ToString(CultureInfo.InvariantCulture), value =>
@@ -490,11 +546,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             row.TargetLevel = int.TryParse(value, out int number) ? number : 0);
         Add("Reason", row.Reason, value => row.Reason = value);
         return stack;
-        void Add(string label, string value, Action<string> update)
+        Editor Add(string label, string value, Action<string> update)
         {
             stack.Children.Add((new Label { Text = label, FontSize = 11 })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
-            var entry = (new Entry { Text = value })
+            var entry = (new Editor { Text = value,
+                AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = 46 })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
                 .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
             entry.TextChanged += (_, _) =>
@@ -503,6 +560,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 refreshValidation();
             };
             stack.Children.Add(entry);
+            return entry;
         }
     }
 

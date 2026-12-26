@@ -239,8 +239,9 @@ public static class LlmTableImportFlow
         var completion = new TaskCompletionSource<IReadOnlyList<T>?>();
         ViewportPopupHandle? popup = null;
         var selected = Enumerable.Range(0, rows.Count)
-            .Select(index => request.ReviewInitiallyChecked?.Invoke(rows[index]) ??
-                (!request.SingleSelection || index == 0)).ToArray();
+            .Select(index => (request.ReviewInitiallyChecked?.Invoke(rows[index]) ??
+                (!request.SingleSelection || index == 0)) &&
+                request.ReviewValidation?.Invoke(rows[index]) == null).ToArray();
         var displayOrder = Enumerable.Range(0, rows.Count).ToList();
         int pageIndex = 0;
         int activeSortIndex = request.ReviewSorts.Count > 0 ? 0 : -1;
@@ -290,6 +291,7 @@ public static class LlmTableImportFlow
                 string? initialError = request.ReviewValidation?.Invoke(row);
                 if (initialError != null) selected[originalIndex] = false;
                 bool updatingValidation = false;
+                bool selectAfterRepair = initialError != null;
                 var check = new CheckBox
                 {
                     IsChecked = selected[originalIndex],
@@ -382,6 +384,14 @@ public static class LlmTableImportFlow
                         updatingValidation = true;
                         check.IsChecked = false;
                         updatingValidation = false;
+                    }
+                    else if (selectAfterRepair)
+                    {
+                        selected[capturedIndex] = true;
+                        updatingValidation = true;
+                        check.IsChecked = true;
+                        updatingValidation = false;
+                        selectAfterRepair = false;
                     }
                     check.IsEnabled = error == null;
                     UpdateCounts();

@@ -189,8 +189,12 @@ internal static class ActivityNameView
         try
         {
             using var stream = File.OpenRead(source.File);
-            using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
-            return bitmap != null && bitmap.Width > 0 && bitmap.Height > 0;
+            using var codec = SkiaSharp.SKCodec.Create(stream);
+            if (codec == null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
+                return false;
+            using var bitmap = new SkiaSharp.SKBitmap(codec.Info);
+            return codec.GetPixels(bitmap.Info, bitmap.GetPixels()) ==
+                SkiaSharp.SKCodecResult.Success;
         }
         catch (Exception ex)
         {

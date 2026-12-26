@@ -16,6 +16,7 @@ public sealed class ExpCalibrationChange
     public string Reason { get; set; } = "";
     public bool MeaningfulLevelOnly { get; set; }
     public bool SwitchCustomToLevelFirst { get; set; }
+    public bool ClearStalePercent { get; set; }
 
     public string? ResolveStopLevel(int? existing, out int? stop)
     {
