@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Bannister.Services;
-using SkiaSharp;
 
 namespace Bannister.Views;
 
@@ -45,7 +44,6 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
     private readonly string _statePath;
     private WizardState _state;
     private int _previewVersion;
-    private readonly Dictionary<string, (ImageSource First, ImageSource Last)> _sheetPreviews = [];
     private bool _initialized;
 
     private string WorkRoot => Path.Combine(FileSystem.AppDataDirectory, "Monsters",
@@ -218,7 +216,6 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         {
             EnsureSheetOrder();
             body.Children.Add(Text("Check the sheet order before cropping. Levels come from this order and each panel's position, even when no numbers are drawn in the images.", 13));
-            int version = ++_previewVersion;
             for (int slot = 0; slot < 5; slot++)
             {
                 int imported = _state.SheetOrder[slot];
@@ -230,26 +227,10 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
                 content.Children.Add(Text($"Levels {slot * 20 + 1}–{(slot + 1) * 20}", 16, true));
                 content.Children.Add(Text(_state.SheetOriginalNames.ElementAtOrDefault(imported - 1)
                     ?? $"Imported sheet {imported}", 12));
-                var previewRow = new HorizontalStackLayout { Spacing = 12 };
-                previewRow.Children.Add(new Image { Source = ImageSource.FromFile(path),
-                    WidthRequest = 85, HeightRequest = 130, Aspect = Aspect.AspectFit });
-                bool cropped = _state.CroppedSheets.Contains(slot + 1);
-                string firstPanel = Path.Combine(PanelsFolder, $"level_{slot * 20 + 1:000}.png");
-                string lastPanel = Path.Combine(PanelsFolder, $"level_{(slot + 1) * 20:000}.png");
-                var first = new Image { Source = cropped && File.Exists(firstPanel)
-                    ? ImageSource.FromFile(firstPanel) : CapMonsterService.BlackFallback(),
-                    WidthRequest = 64, HeightRequest = 64, Aspect = Aspect.AspectFit };
-                var last = new Image { Source = cropped && File.Exists(lastPanel)
-                    ? ImageSource.FromFile(lastPanel) : CapMonsterService.BlackFallback(),
-                    WidthRequest = 64, HeightRequest = 64, Aspect = Aspect.AspectFit };
-                var firstStack = new VerticalStackLayout { Spacing = 2,
-                    Children = { first, Text(cropped ? "Cropped first" : "First", 11) } };
-                var lastStack = new VerticalStackLayout { Spacing = 2,
-                    Children = { last, Text(cropped ? "Cropped last" : "Last", 11) } };
-                previewRow.Children.Add(firstStack);
-                previewRow.Children.Add(lastStack);
-                content.Children.Add(previewRow);
-                if (!cropped) _ = LoadSheetPreviewsAsync(path, first, last, version);
+                var size = SheetThumbnailSize(path);
+                content.Children.Add(new Image { Source = ImageSource.FromFile(path),
+                    WidthRequest = size.Width, HeightRequest = size.Height,
+                    HorizontalOptions = LayoutOptions.Center, Aspect = Aspect.AspectFit });
                 var buttons = new HorizontalStackLayout { Spacing = 8 };
                 int captured = slot;
                 if (slot > 0) buttons.Children.Add(Action("Move up", () => MoveSheetAsync(captured, -1)));
@@ -258,16 +239,70 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
                 card.Content = content;
                 body.Children.Add(card);
             }
-            body.Children.Add(Action("Crop five sheets in this order", OpenCropperAsync));
+            body.Children.Add(Action("Crop sheets", OpenCropperAsync));
         }
         if (panels > 0)
         {
+            body.Children.Add(Text($"Cropped result: {panels}/100 panels", 16, true));
+            body.Children.Add(BuildPanelGrid());
             body.Children.Add(Text(PanelsFolder));
 #if ANDROID
             body.Children.Add(Text("On Android, Open folder shares the panels as a ZIP so another app can access them.", 12));
 #endif
             body.Children.Add(Action("Open folder", () => OpenFolderAsync(PanelsFolder)));
         }
+    }
+
+    private static (double Width, double Height) SheetThumbnailSize(string path)
+    {
+        try
+        {
+            using var input = File.OpenRead(path);
+            using var codec = SkiaSharp.SKCodec.Create(input);
+            if (codec == null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
+                return (220, 390);
+            double screenWidth = DeviceDisplay.Current.MainDisplayInfo.Width /
+                DeviceDisplay.Current.MainDisplayInfo.Density;
+            double availableWidth = Math.Clamp(screenWidth - 80, 160, 320);
+            double scale = Math.Min(availableWidth / codec.Info.Width,
+                420d / codec.Info.Height);
+            return (codec.Info.Width * scale, codec.Info.Height * scale);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Monster sheet dimensions: {ex}");
+            return (220, 390);
+        }
+    }
+
+    private View BuildPanelGrid()
+    {
+        double screenWidth = DeviceDisplay.Current.MainDisplayInfo.Width /
+            DeviceDisplay.Current.MainDisplayInfo.Density;
+        int columns = screenWidth < 600 ? 5 : 10;
+        var grid = new Grid { ColumnSpacing = 3, RowSpacing = 3 };
+        for (int col = 0; col < columns; col++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        for (int row = 0; row < 100 / columns; row++)
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        for (int level = 1; level <= 100; level++)
+        {
+            string path = Path.Combine(PanelsFolder, $"level_{level:000}.png");
+            bool exists = File.Exists(path);
+            var tile = (new Border { Padding = 2, StrokeThickness = 1 })
+                .ThemeColor(Border.StrokeProperty, exists ? ThemeKey.Separator : ThemeKey.ErrorText)
+                .ThemeColor(VisualElement.BackgroundColorProperty,
+                    exists ? ThemeKey.CardBackground : ThemeKey.ErrorBackground);
+            tile.Content = new VerticalStackLayout { Spacing = 1, Children =
+            {
+                new Image { Source = exists ? ImageSource.FromFile(path) :
+                    CapMonsterService.BlackFallback(), HeightRequest = 56,
+                    Aspect = Aspect.AspectFit },
+                Text(level.ToString("000"), 10)
+            }};
+            grid.Add(tile, (level - 1) % columns, (level - 1) / columns);
+        }
+        return grid;
     }
 
     private string ImportedSheetPath(int imported) =>
@@ -295,56 +330,6 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         Save();
         Render();
         return Task.CompletedTask;
-    }
-
-    private async Task LoadSheetPreviewsAsync(string path, Image first, Image last, int version)
-    {
-        try
-        {
-            if (!_sheetPreviews.TryGetValue(path, out var sources))
-            {
-                var bytes = await Task.Run(() => CropEndPreviewBytes(path));
-                sources = (ImageSource.FromStream(() => new MemoryStream(bytes.First, false)),
-                    ImageSource.FromStream(() => new MemoryStream(bytes.Last, false)));
-                _sheetPreviews[path] = sources;
-            }
-            if (version != _previewVersion) return;
-            first.Source = sources.First;
-            last.Source = sources.Last;
-        }
-        catch (Exception ex) { Debug.WriteLine($"Monster sheet preview: {ex}"); }
-    }
-
-    private static (byte[] First, byte[] Last) CropEndPreviewBytes(string path)
-    {
-        using var bitmap = SKBitmap.Decode(path) ?? throw new InvalidDataException("Cannot preview sheet.");
-        SKRectI first;
-        SKRectI last;
-        var detected = MagentaGridDetector.Detect(bitmap);
-        if (detected.Rows.Count == 5 && detected.Rows.All(row => row.Count == 4))
-        {
-            first = detected.Rows[0][0];
-            last = detected.Rows[4][3];
-        }
-        else
-        {
-            int width = bitmap.Width / 4;
-            int height = bitmap.Height / 5;
-            first = new SKRectI(0, 0, width, height);
-            last = new SKRectI(width * 3, height * 4, bitmap.Width, bitmap.Height);
-        }
-        return (CropThumb(bitmap, first), CropThumb(bitmap, last));
-    }
-
-    private static byte[] CropThumb(SKBitmap bitmap, SKRectI rect)
-    {
-        using var thumb = new SKBitmap(96, 96);
-        using var canvas = new SKCanvas(thumb);
-        canvas.Clear(SKColors.Black);
-        canvas.DrawBitmap(bitmap, rect, new SKRect(0, 0, 96, 96));
-        using var image = SKImage.FromBitmap(thumb);
-        using var png = image.Encode(SKEncodedImageFormat.Png, 85);
-        return png.ToArray();
     }
 
     private void RenderFullScale(VerticalStackLayout body)
@@ -593,11 +578,15 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         var options = new GridCuttingOptions
         {
             Title = "Monster level sheets",
-            MinimumColumns = 4, MaximumColumns = 4,
-            MinimumRows = 5, MaximumRows = 5,
+            InitialPreset = new GridCutPreset { Name = "Monster sheets",
+                Columns = 4, Rows = 5 },
             SelectAllInitially = true,
             InitialSources = sources,
             AutoCropInitialSourcesExpectedCells = 20,
+            RequireExactAutoCellCount = true,
+            StayOnFailedCrop = true,
+            AllowSourceDeletion = false,
+            ShowQueueSummary = false,
             CloseAfterLastSource = true,
             ShowSuccessAlert = false,
             OutputAsync = async output =>

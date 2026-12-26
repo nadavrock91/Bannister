@@ -16,6 +16,10 @@ public sealed class GridCuttingOptions
     public int MinimumColumns { get; init; } = 1;
     public bool SelectAllInitially { get; init; }
     public int AutoCropInitialSourcesExpectedCells { get; init; }
+    public bool RequireExactAutoCellCount { get; init; }
+    public bool StayOnFailedCrop { get; init; }
+    public bool AllowSourceDeletion { get; init; } = true;
+    public bool ShowQueueSummary { get; init; } = true;
     public bool ShowSuccessAlert { get; init; } = true;
     public bool CloseAfterLastSource { get; init; }
     public bool ShowSpacingOptions { get; init; }
@@ -152,7 +156,8 @@ public class GridCuttingPage : ModeThemedPage
             _cellH = Math.Clamp(Preferences.Default.Get("grid_cut_default_height", 100), 10, 10000);
         }
         _step = Math.Clamp(Preferences.Default.Get("grid_cut_step", 5), 1, 1000);
-        _deleteSources = Preferences.Default.Get("grid_cut_delete_sources", false);
+        _deleteSources = options.AllowSourceDeletion &&
+            Preferences.Default.Get("grid_cut_delete_sources", false);
         _folderAction = Enum.TryParse<GridSourceAfterCrop>(Preferences.Default.Get("grid_cut_folder_action", "MoveToCropped"), out var action)
             ? action : GridSourceAfterCrop.MoveToCropped;
         Title = options.Title;
@@ -436,9 +441,11 @@ public class GridCuttingPage : ModeThemedPage
             };
             v.Children.Add(actionPicker);
         }
-        _deleteSourceSwitch = new Switch { IsToggled = _deleteSources };
+        _deleteSourceSwitch = new Switch { IsToggled = _deleteSources,
+            IsEnabled = _options.AllowSourceDeletion };
         _deleteSourceSwitch.Toggled += async (_, _) =>
         {
+            if (!_options.AllowSourceDeletion) return;
             _deleteSources = _deleteSourceSwitch.IsToggled;
             Preferences.Default.Set("grid_cut_delete_sources", _deleteSources);
             if (_deleteSources && _options.PickDeletableSourcesAsync != null &&
@@ -448,7 +455,8 @@ public class GridCuttingPage : ModeThemedPage
                 await PickImageAsync();
             }
         };
-        v.Children.Add(new HorizontalStackLayout { Spacing = 8, Children =
+        v.Children.Add(new HorizontalStackLayout { Spacing = 8,
+            IsVisible = _options.AllowSourceDeletion, Children =
         {
             _deleteSourceSwitch,
             (new Label { Text = "Delete each source image after its panels are saved", VerticalOptions = LayoutOptions.Center })
@@ -1239,6 +1247,14 @@ public class GridCuttingPage : ModeThemedPage
             bool useAuto = detected.CellCount == _expectedCells;
             if (!useAuto)
             {
+                if (_options.RequireExactAutoCellCount)
+                {
+                    if (detected.CellCount > 0) PreplaceDetectedLines(detected);
+                    RequestPreview();
+                    await MediaDialogs.NoticeAsync(this, "Cell count differs",
+                        $"Found {detected.CellCount} cells, expected {_expectedCells}. Adjust the pre-placed lines and crop manually. This sheet will not auto-crop with the wrong count.");
+                    return;
+                }
                 string? choice = await MediaDialogs.ChooseAsync(this, "Cell count differs",
                     $"Found {detected.CellCount} cells, expected {_expectedCells}. Use auto anyway or crop manually?",
                     "Use auto anyway", "Crop manually");
@@ -1470,6 +1486,7 @@ public class GridCuttingPage : ModeThemedPage
         if (_busy || _viewerOpening || _sourceBitmap == null || _source == null || _sourceBytes == null) return;
         _busy = true;
         ++_previewVersion;
+        bool advancedToNext = false;
 
         var autoRects = _autoRects;
         var g = BuildGeometry();
@@ -1649,6 +1666,7 @@ public class GridCuttingPage : ModeThemedPage
             if (_sourceIndex + 1 < _sources.Count)
             {
                 await LoadSourceAsync(_sourceIndex + 1);
+                advancedToNext = true;
                 _statusLabel.Text = autoRects != null
                     ? $"Image {_sourceIndex}/{_sources.Count}: {panels.Count} cells cut"
                     : $"Grid {_sourceIndex + 1} of {_sources.Count}: adjust cut lines, then crop.";
@@ -1668,8 +1686,11 @@ public class GridCuttingPage : ModeThemedPage
             _statusLabel.ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText, ThemeKey.PageText1, classifyPageText: true);
             _statusLabel.IsVisible = true;
             await MediaDialogs.NoticeAsync(this, "Error", ex.Message);
-            if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
-            else await FinishQueueAsync(false);
+            if (!_options.StayOnFailedCrop)
+            {
+                if (_sourceIndex + 1 < _sources.Count) await LoadSourceAsync(_sourceIndex + 1);
+                else await FinishQueueAsync(false);
+            }
         }
         finally
         {
@@ -1680,7 +1701,8 @@ public class GridCuttingPage : ModeThemedPage
             _pickButton.IsEnabled = true;
             _busy = false;
             RequestPreview();
-            if (_autoMode && _source != null && _sources.Count > 0 &&
+            if ((!_options.StayOnFailedCrop || advancedToNext) &&
+                _autoMode && _source != null && _sources.Count > 0 &&
                 _sourceIndex > 0 && _sourceIndex < _sources.Count)
                 Dispatcher.DispatchDelayed(TimeSpan.FromMilliseconds(autoRects != null ? 900 : 1),
                     async () => await ProcessAutoCurrentAsync());
@@ -1787,7 +1809,8 @@ public class GridCuttingPage : ModeThemedPage
             summary += "\nIf an individually picked image could not be deleted, use a source folder instead.";
         _statusLabel.Text = summary;
         _statusLabel.IsVisible = true;
-        await MediaDialogs.NoticeAsync(this, cancelled ? "Queue cancelled" : "Queue complete", summary);
+        if (_options.ShowQueueSummary)
+            await MediaDialogs.NoticeAsync(this, cancelled ? "Queue cancelled" : "Queue complete", summary);
         if (cancelled || _options.CloseAfterLastSource) await Navigation.PopAsync();
         else
         {
