@@ -602,6 +602,12 @@ public sealed class LevelCapsPage : ModeThemedPage
         _summary.Text = totalCaps == 0 && !string.IsNullOrWhiteSpace(gameId)
             ? "No level caps in this game yet"
             : $"{_visibleRows.Count} of {totalCaps} {(totalCaps == 1 ? "cap" : "caps")} shown";
+        var capLosses = new List<(string GameName, CapLossTotals Loss)>();
+        foreach (var game in relevantGames)
+            capLosses.Add((game.DisplayName,
+                await _exp.GetCapLossTotalsAsync(_auth.CurrentUsername, game.GameId)));
+        foreach (var (gameName, loss) in capLosses.Where(item => item.Loss.TotalLost > 0))
+            _summary.Text += $"\n{gameName}: {loss.Summary}\n{loss.Breakdown}";
 
         var headers = new List<string>
         {

@@ -65,6 +65,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
 
         // Populate fields with existing data
         txtActivityName.Text = _activity.Name;
+        txtActivityNotes.Text = _activity.Notes;
         activityNameRevealHost.IsVisible = _activity.IsImageOnly;
         activityNameRevealHost.Content = _activity.IsImageOnly
             ? ActivityNameView.Create(this, _activity) : null;
@@ -994,6 +995,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
 
             // Update other fields
             _activity.Name = activityName;
+            _activity.Notes = (txtActivityNotes.Text ?? "").ReplaceLineEndings("\n");
             _activity.ImagePath = _selectedImageFilename ?? "";
             _activity.StartDate = startDateTime;
             _activity.EndDate = endDateTime;

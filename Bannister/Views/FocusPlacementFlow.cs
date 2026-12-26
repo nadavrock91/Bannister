@@ -109,6 +109,8 @@ internal static class FocusPlacementFlow
         IReadOnlyList<int>? newPointIds)
     {
         if (newPointIds == null || newPointIds.Count == 0) return;
+        string linkedGameId = LinkedGameId(username);
+        if (string.IsNullOrWhiteSpace(linkedGameId)) return;
         var services = page.Handler?.MauiContext?.Services;
         if (services == null) return;
         var database = services.GetRequiredService<DatabaseService>();
@@ -119,7 +121,8 @@ internal static class FocusPlacementFlow
         var source = new List<CompanionDataPoint>();
         foreach (var companion in await companions.GetCompanionsAsync(username))
             source.AddRange((await companions.GetPointsAsync(username, companion.Id))
-                .Where(point => ids.Contains(point.Id)));
+                .Where(point => ids.Contains(point.Id) &&
+                    string.Equals(point.GameId, linkedGameId, StringComparison.OrdinalIgnoreCase)));
         var games = (await services.GetRequiredService<GameService>().GetGamesAsync(username))
             .ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
         var mode = services.GetRequiredService<PrivacyModeService>().GetDisplayMode(username);

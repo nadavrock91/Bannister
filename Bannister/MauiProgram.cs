@@ -13,6 +13,24 @@ public static class MauiProgram
 {
     public static MauiApp CreateMauiApp()
     {
+        Microsoft.Maui.Handlers.EditorHandler.Mapper.AppendToMapping(nameof(Editor.TextColor),
+            (handler, _) =>
+            {
+                var tint = AppColors.Get(ThemeKey.InputText).WithAlpha(0.28f);
+                byte alpha = (byte)Math.Round(tint.Alpha * 255);
+                byte red = (byte)Math.Round(tint.Red * 255);
+                byte green = (byte)Math.Round(tint.Green * 255);
+                byte blue = (byte)Math.Round(tint.Blue * 255);
+#if ANDROID
+                handler.PlatformView?.SetHighlightColor(Android.Graphics.Color.Argb(
+                    alpha, red, green, blue));
+#elif WINDOWS
+                if (handler.PlatformView != null)
+                    handler.PlatformView.SelectionHighlightColor =
+                        new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                            Windows.UI.Color.FromArgb(alpha, red, green, blue));
+#endif
+            });
         Microsoft.Maui.Handlers.PickerHandler.Mapper.AppendToMapping(nameof(Picker.Title), (handler, _) =>
         {
             if (handler.VirtualView is Picker picker) ThemeColorExtensions.FixPickerHeader(picker);

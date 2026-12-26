@@ -40,6 +40,17 @@ namespace Bannister.Services
         public int HeldExp => Math.Max(0, StoredExp - EffectiveExp);
     }
 
+    public sealed record CapLossTotals(long HeldNow, long BlockedAwards, int EffectiveExp)
+    {
+        public long TotalLost => HeldNow + BlockedAwards;
+        public int CurrentLevel => ExpEngine.GetLevelFromTotalExp(EffectiveExp);
+        public int UncappedLevel => ExpEngine.GetLevelFromTotalExp((int)Math.Min(int.MaxValue,
+            (long)EffectiveExp + TotalLost));
+        public string Summary => $"Blocked by caps: {TotalLost:N0} EXP · you'd be Lv {UncappedLevel} " +
+            $"({Math.Max(0, UncappedLevel - CurrentLevel)} levels lost)";
+        public string Breakdown => $"Held now: {HeldNow:N0} EXP · blocked awards: {BlockedAwards:N0} EXP";
+    }
+
     public sealed record ExpCapBlock(int Level, int RequiredActivityId, string UnlockText,
         int Requested, int Added)
     {
@@ -108,6 +119,49 @@ namespace Bannister.Services
                 throw new InvalidOperationException(
                     "This secondary device needs a fresh sync before capped EXP can be shown.", ex);
             }
+        }
+
+        public async Task<CapLossTotals> GetCapLossTotalsAsync(string username, string game)
+        {
+            var totals = await GetExpTotalsAsync(username, game);
+            var conn = await _db.GetConnectionAsync();
+            // Read only the text column. Old logs may have an empty LoggedAt that cannot
+            // be materialized as DateTime, and the award suffix is independent of date.
+            var rows = await conn.QueryAsync<CapAwardMarker>(
+                "SELECT Id, ActivityName FROM exp_log WHERE Username = ? AND Game = ? " +
+                "AND ActivityName LIKE '%[CAPPED:%'", username, game);
+            long blocked = 0;
+            var recordedIds = new HashSet<int>();
+            try
+            {
+                var recorded = await conn.QueryAsync<CapBlockedAward>(
+                    "SELECT ExpLogId, BlockedExp FROM cap_blocked_awards WHERE Username = ? AND Game = ?",
+                    username, game);
+                foreach (var award in recorded)
+                {
+                    blocked += Math.Max(0, award.BlockedExp);
+                    recordedIds.Add(award.ExpLogId);
+                }
+            }
+            catch (SQLite.SQLiteException ex) when (_db.IsReadOnly &&
+                EscalationCapService.IsMissingSchema(ex)) { }
+            foreach (var row in rows)
+            {
+                if (recordedIds.Contains(row.Id)) continue;
+                var match = System.Text.RegularExpressions.Regex.Match(row.ActivityName ?? "",
+                    @"\[CAPPED:\s*(\d+)\s*/\s*(\d+)\]\s*$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (match.Success && long.TryParse(match.Groups[1].Value, out long awarded) &&
+                    long.TryParse(match.Groups[2].Value, out long requested))
+                    blocked += Math.Max(0, requested - awarded);
+            }
+            return new CapLossTotals(totals.HeldExp, blocked, totals.EffectiveExp);
+        }
+
+        private sealed class CapAwardMarker
+        {
+            public int Id { get; set; }
+            public string ActivityName { get; set; } = "";
         }
 
         public async Task<int> GetTotalExpAsync(string username, string game) =>
@@ -567,7 +621,7 @@ namespace Bannister.Services
                     ? $"{activityName} [CAPPED: {actualDeltaExp}/{deltaExp}]"
                     : activityName;
 
-                db.Insert(new ExpLog
+                var expLog = new ExpLog
                 {
                     Username = username,
                     Game = game,
@@ -578,7 +632,14 @@ namespace Bannister.Services
                     LevelBefore = levelBefore,
                     LevelAfter = levelAfter,
                     LoggedAt = loggedAtUtc
-                });
+                };
+                db.Insert(expLog);
+                if (deltaExp > actualDeltaExp)
+                    db.Insert(new CapBlockedAward
+                    {
+                        Username = username, Game = game, ExpLogId = expLog.Id,
+                        BlockedExp = deltaExp - actualDeltaExp
+                    });
 
                 // TotalDays includes the log inserted above, even for a zero-EXP unlock.
                 if (caps.Any(c => c.Escalation?.RequirementType == LevelCapRequirementType.TotalDays &&

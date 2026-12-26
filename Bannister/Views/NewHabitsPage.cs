@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using Microsoft.Maui.Layouts;
 
 namespace Bannister.Views;
 
@@ -44,6 +45,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout _activeHabitsContainer;
     private VerticalStackLayout _topPendingHabitsContainer;
     private VerticalStackLayout _pendingQueueContainer;
+    private VerticalStackLayout _unlockingContainer;
     private int _topPendingCount;
     private VerticalStackLayout _graduatedHabitsContainer;
     private VerticalStackLayout _allowanceChartContainer;
@@ -253,6 +255,9 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
         _topPendingHabitsContainer = new VerticalStackLayout { Spacing = 8 };
         mainStack.Children.Add(_topPendingHabitsContainer);
+
+        _unlockingContainer = new VerticalStackLayout { Spacing = 8, IsVisible = false };
+        mainStack.Children.Add(_unlockingContainer);
 
         // Pending queue section
         var pendingHeader = new Grid
@@ -619,6 +624,7 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         // Load pending habits for this frequency
         var allPendingHabits = await _newHabits.GetAllPendingHabitsAsync(_auth.CurrentUsername);
         var pendingHabits = allPendingHabits.Where(h => h.Frequency == _frequency).ToList();
+        await LoadUnlockingActivitiesAsync(allPendingHabits, availableSlots);
         var topPendingHabits = pendingHabits
             .Where(h => h.IsTopPending)
             .OrderBy(h => h.PendingOrder)
@@ -1002,6 +1008,119 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
         frame.Content = grid;
         return frame;
+    }
+
+    private async Task LoadUnlockingActivitiesAsync(List<NewHabit> pendingHabits, int availableSlots)
+    {
+        _unlockingContainer.Children.Clear();
+        _unlockingContainer.IsVisible = false;
+        if (_frequency != "Daily") return;
+
+        var games = await _games.GetGamesAsync(_auth.CurrentUsername);
+        var entries = new List<(Game game, Activity activity, int level, string progress)>();
+        var settings = Application.Current?.Handler?.MauiContext?.Services.GetService<AppSettingsService>();
+        var escalation = settings == null ? null : new EscalationCapService(_db, _activities, settings);
+        foreach (var game in games)
+        {
+            var totals = await _exp.GetExpTotalsAsync(_auth.CurrentUsername, game.GameId);
+            int level = ExpEngine.GetLevelFromTotalExp(totals.EffectiveExp);
+            foreach (var (activity, blocking) in await _exp.GetAllLevelCapsAsync(
+                _auth.CurrentUsername, game.GameId, level))
+                if (blocking)
+                    entries.Add((game, activity, activity.LevelCapAt,
+                        $"{activity.DisplayDayStreak}/{activity.LevelCapStreakRequired} days"));
+            if (escalation == null || !game.UseEscalationCaps) continue;
+            try
+            {
+                foreach (var cap in await escalation.GetProgressAsync(
+                    _auth.CurrentUsername, game.GameId, level, true))
+                    if (cap.Evaluation.IsBlocking && cap.TargetActivity != null)
+                        entries.Add((game, cap.TargetActivity, cap.Cap.Level, cap.ProgressText));
+            }
+            catch (InvalidOperationException) when (_db.IsReadOnly)
+            {
+                // A pre-migration secondary snapshot can still show the legacy caps.
+            }
+        }
+        if (entries.Count == 0) return;
+        _unlockingContainer.IsVisible = true;
+        _unlockingContainer.Children.Add((new Label
+        {
+            Text = "🔓 Unlocking activities", FontSize = 18,
+            FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 16, 0, 8)
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText1));
+        foreach (var (game, activity, level, progress) in entries.DistinctBy(item =>
+            (item.game.GameId, item.activity.Id, item.level)))
+        {
+            var card = (new Frame { Padding = 12, CornerRadius = 10, HasShadow = true })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightViolet);
+            var content = new VerticalStackLayout { Spacing = 5 };
+            content.Children.Add(ActivityNameView.Create(this, activity));
+            content.Children.Add((new Label
+            {
+                Text = $"{game.DisplayName} · unlocks Lv {level} · {progress}",
+                FontSize = 12, LineBreakMode = LineBreakMode.WordWrap
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+            var existing = pendingHabits.FirstOrDefault(h => h.PositiveActivityId == activity.Id);
+            if (existing != null)
+            {
+                content.Children.Add((new Label { Text = $"In {existing.Frequency.ToLower()} pending queue",
+                    FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                // The actual pending card below retains its normal reorder, promote,
+                // activate, graduate, and remove actions.
+                if (existing.Frequency == "Daily")
+                    content.Children.Add(CreatePendingHabitCard(existing, 0, 1, availableSlots));
+            }
+            var buttons = new FlexLayout { Wrap = FlexWrap.Wrap, Direction = FlexDirection.Row,
+                AlignItems = FlexAlignItems.Center };
+            var open = (new Button { Text = "Open game", FontSize = 12 })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            open.Clicked += async (_, _) => await Shell.Current.GoToAsync(
+                $"activitygrid?gameId={Uri.EscapeDataString(game.GameId)}");
+            buttons.Children.Add(open);
+            if (existing == null)
+            {
+                var addDaily = (new Button { Text = "Add to daily queue", FontSize = 12,
+                    IsEnabled = !_db.IsReadOnly })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+                    .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+                addDaily.Clicked += async (_, _) => await PutUnlockingInQueueAsync(activity, game.GameId,
+                    "Daily", null);
+                buttons.Children.Add(addDaily);
+            }
+            foreach (string target in new[] { "Weekly", "Monthly" })
+            {
+                var move = (new Button { Text = $"Move to {target.ToLower()}", FontSize = 12,
+                    IsEnabled = !_db.IsReadOnly })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightVioletText)
+                    .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+                move.Clicked += async (_, _) =>
+                    await PutUnlockingInQueueAsync(activity, game.GameId, target, existing);
+                buttons.Children.Add(move);
+            }
+            content.Children.Add(buttons);
+            card.Content = content;
+            _unlockingContainer.Children.Add(card);
+        }
+    }
+
+    private async Task PutUnlockingInQueueAsync(Activity activity, string gameId,
+        string frequency, NewHabit? habit)
+    {
+        if (_db.IsReadOnly) return;
+        if (habit == null)
+        {
+            var penalty = await GetOrCreateNegativeActivityAsync(activity);
+            if (penalty == null) return;
+            habit = await _newHabits.CreatePendingHabitAsync(_auth.CurrentUsername,
+                gameId, activity.Name, activity.Id, penalty.Id);
+        }
+        habit.Frequency = frequency;
+        habit.DaysToGraduate = frequency switch { "Weekly" => 4, "Monthly" => 3, _ => 7 };
+        habit.IsTopPending = false;
+        await _newHabits.UpdateHabitAsync(habit);
+        await LoadHabitsAsync();
     }
 
     private Frame CreatePendingHabitCard(

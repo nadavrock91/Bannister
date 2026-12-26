@@ -456,11 +456,13 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             MinimumHeightRequest = 54
         };
         txtName.ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText)
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         mainStack.Children.Add(txtName);
         _descriptionEditor = (new Editor { Placeholder = "Description", IsVisible = false, AutoSize = EditorAutoSizeOption.TextChanges })
-            .ThemeColor(Editor.TextColorProperty, ThemeKey.PageText1)
-            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.PageText2);
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         mainStack.Children.Add(_descriptionEditor);
 
         // Category with suggestions
@@ -476,6 +478,9 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             AutoSize = EditorAutoSizeOption.TextChanges,
             MinimumHeightRequest = 54
         };
+        entryCategory.ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         entryCategory.TextChanged += OnCategoryTextChanged;
         mainStack.Children.Add(entryCategory);
 

@@ -192,14 +192,27 @@ public partial class ActivityGamePage
                 .ToDictionary(status => status.CapKey);
             int blockingCount = levelCaps.Count(cap => cap.isBlocking);
             blockingCount += escalationCaps.Count(cap => cap.Evaluation.IsBlocking);
+            var capLoss = await _exp.GetCapLossTotalsAsync(_auth.CurrentUsername, _game.GameId);
             if (btnLevelCaps != null)
             {
-                btnLevelCaps.Text = blockingCount > 0
+                string capTitle = blockingCount > 0
                     ? $"Level Caps ({blockingCount} blocking)"
                     : "Level Caps";
+                btnLevelCaps.Text = capLoss.TotalLost > 0
+                    ? $"{capTitle}\n{capLoss.Summary}" : capTitle;
             }
             
             _levelCapsStack.Children.Clear();
+            if (capLoss.TotalLost > 0)
+            {
+                _levelCapsStack.Children.Add((new Label { Text = capLoss.Summary,
+                    FontSize = 13, FontAttributes = FontAttributes.Bold,
+                    LineBreakMode = LineBreakMode.WordWrap })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText, ThemeKey.PageText1));
+                _levelCapsStack.Children.Add((new Label { Text = capLoss.Breakdown,
+                    FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+            }
             int waitingFromCap = await CappedPossibleFlow.ReleasedCountAsync(this,
                 _auth.CurrentUsername, _game.GameId);
             if (waitingFromCap > 0)
@@ -232,7 +245,8 @@ public partial class ActivityGamePage
                     _setupEscalationButton.Text = $"Set up Lv {notSetUp.Cap.Level} unlock";
             }
 
-            if (levelCaps.Count == 0 && escalationCaps.Count == 0 && waitingFromCap == 0)
+            if (levelCaps.Count == 0 && escalationCaps.Count == 0 && waitingFromCap == 0 &&
+                capLoss.TotalLost == 0)
             {
                 _levelCapsFrame.IsVisible = false;
                 return;

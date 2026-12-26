@@ -345,9 +345,8 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
         if (location == null) { _lastCalculatedButton.IsVisible = false; return; }
         var game = await _games.GetGameAsync(_auth.CurrentUsername, location.GameId);
         var activity = location.ActivityId > 0 ? await _activities.GetActivityAsync(location.ActivityId) : null;
-        _lastCalculatedButton.Text = activity?.IsImageOnly == true
-            ? $"↩ Last: {game?.DisplayName ?? location.GameId} / 🔒 Private activity"
-            : location.GetButtonText(game?.DisplayName ?? location.GameId);
+        _lastCalculatedButton.Text = location.GetButtonText(game, activity,
+            _privacyMode.GetDisplayMode(_auth.CurrentUsername));
         _lastCalculatedButton.IsVisible = true;
     }
 

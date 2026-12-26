@@ -425,7 +425,16 @@ public partial class ActivityGamePage
         }).ThemeColor(Border.StrokeProperty, ThemeKey.SuccessButtonBackground);
         selectionBorder.SetBinding(Border.IsVisibleProperty, "IsSelected");
 
-        var grid = new Grid { InputTransparent = false };
+        var grid = new Grid
+        {
+            InputTransparent = false,
+            ColumnDefinitions = { new(GridLength.Star), new(44) }
+        };
+        var actionRail = new VerticalStackLayout
+        {
+            WidthRequest = 44, Spacing = 2, Padding = new Thickness(2, 3),
+            HorizontalOptions = LayoutOptions.End, VerticalOptions = LayoutOptions.Start
+        };
 
         // Add tap gesture to grid
         var gridTapGesture = new TapGestureRecognizer();
@@ -548,7 +557,7 @@ public partial class ActivityGamePage
                 BorderColor = Colors.Transparent,
                 HorizontalOptions = LayoutOptions.End,
                 VerticalOptions = LayoutOptions.Start,
-                Margin = new Thickness(4, 4, 42, 4)
+                Margin = new Thickness(4)
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightTealText);
             zeroBadge.Content = (new Label
             {
@@ -567,7 +576,7 @@ public partial class ActivityGamePage
             Padding = new Thickness(6, 2),
             CornerRadius = 8,
             BorderColor = Colors.Transparent,
-            Margin = 4
+            Margin = 0
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.TimelineAccent);
         
         // Show if multiplier > 1 (we'll update this when temporary is set)
@@ -588,7 +597,7 @@ public partial class ActivityGamePage
                 $"This activity has a x{activity.Multiplier} multiplier.\n\nEach click counts as {activity.Multiplier} applications.", "OK");
         };
         multiplierFrame.GestureRecognizers.Add(multiplierTapGesture);
-        grid.Children.Add(multiplierFrame);
+        actionRail.Children.Add(multiplierFrame);
 
         // EXP Badge (top-left)
         var expFrame = (new Frame
@@ -719,7 +728,7 @@ public partial class ActivityGamePage
                 Padding = new Thickness(6, 2),
                 CornerRadius = 8,
                 BorderColor = Colors.Transparent,
-                Margin = new Thickness(4, 28, 40, 4) // Below multiplier, left of menu
+                Margin = 0
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightVioletText);
             
             var timesLabel = (new Label
@@ -736,7 +745,7 @@ public partial class ActivityGamePage
                     $"✓ Completed {activity.TimesCompleted} time(s)", "OK");
             };
             timesFrame.GestureRecognizers.Add(timesTapGesture);
-            grid.Children.Add(timesFrame);
+            actionRail.Children.Add(timesFrame);
         }
 
         // Notes Badge (bottom-right, above name label, only if has notes)
@@ -750,7 +759,7 @@ public partial class ActivityGamePage
                 Padding = new Thickness(6, 2),
                 CornerRadius = 8,
                 BorderColor = Colors.Transparent,
-                Margin = new Thickness(4, 4, 40, 36) // Above name label, left of menu/+ buttons
+                Margin = new Thickness(4, 4, 4, 36)
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralDarkButton);
             
             var notesLabel = (new Label
@@ -825,16 +834,16 @@ public partial class ActivityGamePage
             HorizontalOptions = LayoutOptions.End,
             FontSize = 18,
             FontAttributes = FontAttributes.Bold,
-            WidthRequest = 30,
-            HeightRequest = 30,
-            CornerRadius = 15,
+            WidthRequest = 38,
+            HeightRequest = 38,
+            CornerRadius = 19,
             Padding = 0,
-            Margin = new Thickness(4, 40, 4, 4)
+            Margin = 0
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Overlay).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         menuButton.Clicked += async (s, e) => {
             await ShowContextMenu(activity);
         };
-        grid.Children.Add(menuButton);
+        actionRail.Children.Add(menuButton);
 
         // Selection button (+/-)
         var selectionButton = (new Button
@@ -844,11 +853,11 @@ public partial class ActivityGamePage
             HorizontalOptions = LayoutOptions.End,
             FontSize = 24,
             FontAttributes = FontAttributes.Bold,
-            WidthRequest = 35,
-            HeightRequest = 35,
-            CornerRadius = 17,
+            WidthRequest = 38,
+            HeightRequest = 38,
+            CornerRadius = 19,
             Padding = 0,
-            Margin = new Thickness(4, 75, 4, 4)
+            Margin = 0
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         
         selectionButton.SetBinding(Button.TextProperty, new Binding("IsSelected", 
@@ -858,7 +867,8 @@ public partial class ActivityGamePage
             activity.IsSelected = !activity.IsSelected;
         };
         
-        grid.Children.Add(selectionButton);
+        actionRail.Children.Add(selectionButton);
+        grid.Add(actionRail, 1, 0);
 
         innerFrame.Content = grid;
 

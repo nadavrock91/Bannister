@@ -10,7 +10,9 @@
                 <Label Text="Activity name" FontAttributes="Bold" />
                 <ContentView x:Name="activityNameRevealHost" IsVisible="False" />
                 <Button x:Name="btnEditHiddenName" Text="Edit name" IsVisible="False" Clicked="OnEditHiddenNameClicked" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
-                <Editor x:Name="txtActivityName" Placeholder="Enter activity name" AutoSize="TextChanges" MinimumHeightRequest="54" />
+                <Editor x:Name="txtActivityName" Placeholder="Enter activity name" AutoSize="TextChanges" MinimumHeightRequest="54" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" PlaceholderColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText,PlaceholderColor=InputText" />
+                <Label Text="Description / notes" FontAttributes="Bold" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                <Editor x:Name="txtActivityNotes" Placeholder="Description or notes" AutoSize="TextChanges" MinimumHeightRequest="80" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" PlaceholderColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText,PlaceholderColor=InputText" />
             </VerticalStackLayout>
 
             <!-- Category Picker -->

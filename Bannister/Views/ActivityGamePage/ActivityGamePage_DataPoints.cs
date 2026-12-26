@@ -133,7 +133,11 @@ public partial class ActivityGamePage
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         var place = (new Button { Text = "Place in Focus Context",
-            IsVisible = !_db.IsReadOnly && displayed.Any(point => !point.FocusPointId.HasValue) })
+            IsVisible = !_db.IsReadOnly && _game != null &&
+                string.Equals(FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername),
+                    _game.GameId, StringComparison.OrdinalIgnoreCase) &&
+                displayed.Any(point => !point.FocusPointId.HasValue &&
+                    string.Equals(point.GameId, _game.GameId, StringComparison.OrdinalIgnoreCase)) })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
         var interview = (new Button { Text = "Interview about this game" })

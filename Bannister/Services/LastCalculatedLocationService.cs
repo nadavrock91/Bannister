@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Bannister.Models;
 
 namespace Bannister.Services;
 
@@ -16,6 +17,18 @@ public sealed class LastCalculatedLocation
 
     public string GetButtonText(string gameDisplayName) =>
         $"↩ Last: {gameDisplayName} / {(OpensGameLanding ? "Auto" : Category)}";
+
+    public string GetButtonText(Game? game, Activity? activity, ActivityDisplayMode mode)
+    {
+        bool publicMode = mode == ActivityDisplayMode.PublicOnly;
+        bool privateTarget = publicMode && (game == null || game.GameVisibility == 0 ||
+            !OpensGameLanding && (activity == null || activity.ActivityVisibility == 0 ||
+                activity.IsImageOnly));
+        string gameName = privateTarget ? "🔒 Private game" : game?.DisplayName ?? GameId;
+        string target = OpensGameLanding ? "Auto" : privateTarget || activity?.IsImageOnly == true
+            ? "🔒 Private activity" : Category;
+        return $"↩ Last: {gameName} / {target}";
+    }
 
     public string GetActivityGridRoute()
     {
