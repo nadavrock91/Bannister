@@ -424,7 +424,7 @@ namespace Bannister.Services
             foreach (var activity in activities)
             {
                 var lastLog = expLogs
-                    .Where(log => log.ActivityId == activity.Id)
+                    .Where(log => log.ActivityId == activity.Id && log.KnownLoggedAt.HasValue)
                     .OrderByDescending(log => log.LoggedAt)
                     .FirstOrDefault();
 

@@ -13,6 +13,7 @@ public sealed class ExpCalibrationService(
 {
     public static string ActivityDisplayName(Activity activity)
     {
+        if (activity.IsImageOnly) return "Private activity";
         string name = (activity.Name ?? "").Trim();
         if (name.Length == 0) return "";
         if (name.Contains('_') && !name.Contains(' '))
@@ -87,7 +88,7 @@ public sealed class ExpCalibrationService(
             foreach (var activity in activityRows.Where(item => ActivityDisplayName(item).Length > 0))
             {
                 var own = logs.Where(item => item.ActivityId == activity.Id).ToList();
-                levelPrompt.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | current Lv {activity.MeaningfulUntilLevel} | {activity.Category} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded awards | {own.Sum(item => item.DeltaExp)} historical EXP");
+                levelPrompt.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | current Lv {activity.MeaningfulUntilLevel} | {(activity.IsImageOnly && activity.Category == activity.Name ? "Private category" : activity.Category)} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded awards | {own.Sum(item => item.DeltaExp)} historical EXP");
             }
             levelPrompt.AppendLine("Return only one row per activity, with no Markdown or extra fields:");
             levelPrompt.AppendLine($"GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
@@ -111,23 +112,30 @@ public sealed class ExpCalibrationService(
         sb.AppendLine("Activities and current EXP settings:");
         sb.AppendLine("Award rules: a first zero-count completion expands base EXP tenfold; streak milestone bonuses are +5/+10/+20/+30/+50/+75/+100/+200/+300/+500/+1000 EXP at 3/5/7/10/14/21/30/60/90/180/365 days respectively. Negative and penalty log rows are retained during replay.");
         foreach (var activity in activityRows)
-            sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | category {activity.Category} | {(activity.IsActive ? "Active" : "Inactive")} | {activity.RewardType} | meaningful until Lv {activity.MeaningfulUntilLevel} | {(activity.RewardType != "Fixed" ? "other" : activity.IsCustomExpOverride ? "explicit custom" : ExpAwarder.UsesMeaningfulLevelFormula(activity) ? "level formula" : "legacy EXP value (unmarked)")} | flat {activity.ExpGain} | percent {activity.PercentOfLevel.ToString(CultureInfo.InvariantCulture)} | cutoff Lv {activity.PercentCutoffLevel} | stops giving EXP at Lv {activity.StopsContributingAtLevel?.ToString() ?? "none"} | multiplier {activity.Multiplier} | zero-count {activity.IsZeroCount} | streak tracked {activity.IsStreakTracked} | current display streak {activity.DisplayDayStreak} | auto-award {activity.AutoAwardFrequency} {activity.AutoAwardDays} | display {activity.DisplayDaysOfWeek} day {activity.DisplayDayOfMonth}");
+            sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | category {(activity.IsImageOnly && activity.Category == activity.Name ? "Private category" : activity.Category)} | {(activity.IsActive ? "Active" : "Inactive")} | {activity.RewardType} | meaningful until Lv {activity.MeaningfulUntilLevel} | {(activity.RewardType != "Fixed" ? "other" : activity.IsCustomExpOverride ? "explicit custom" : ExpAwarder.UsesMeaningfulLevelFormula(activity) ? "level formula" : "legacy EXP value (unmarked)")} | flat {activity.ExpGain} | percent {activity.PercentOfLevel.ToString(CultureInfo.InvariantCulture)} | cutoff Lv {activity.PercentCutoffLevel} | stops giving EXP at Lv {activity.StopsContributingAtLevel?.ToString() ?? "none"} | multiplier {activity.Multiplier} | zero-count {activity.IsZeroCount} | streak tracked {activity.IsStreakTracked} | current display streak {activity.DisplayDayStreak} | auto-award {activity.AutoAwardFrequency} {activity.AutoAwardDays} | display {activity.DisplayDaysOfWeek} day {activity.DisplayDayOfMonth}");
         sb.AppendLine("EXP history by activity (awards, total, first/last, share of current total, last 30 days):");
         foreach (var activity in activityRows)
         {
             var own = logs.Where(item => item.ActivityId == activity.Id).OrderBy(item => item.LoggedAt).ToList();
+            var dated = own.Where(item => item.KnownLoggedAt.HasValue).ToList();
             int sum = own.Sum(item => item.DeltaExp);
             double share = total == 0 ? 0 : 100.0 * sum / total;
-            int recentDays = own.Where(item => item.LoggedAt >= DateTime.UtcNow.AddDays(-30))
+            int recentDays = dated.Where(item => item.LoggedAt >= DateTime.UtcNow.AddDays(-30))
                 .Select(item => item.LoggedAt.ToLocalTime().Date).Distinct().Count();
-            sb.AppendLine($"- ID {activity.Id} | {activity.Name} | {own.Count} awards/log rows | {sum} EXP | {(own.Count == 0 ? "none" : own[0].LoggedAt.ToLocalTime().ToString("d"))} to {(own.Count == 0 ? "none" : own[^1].LoggedAt.ToLocalTime().ToString("d"))} | {share:F1}% | active on {recentDays} of last 30 days");
+            string firstDate = own.Count == 0 ? "none" : dated.Count == 0
+                ? "unknown date" : dated[0].LoggedAt.ToLocalTime().ToString("d");
+            string lastDate = own.Count == 0 ? "none" : dated.Count == 0
+                ? "unknown date" : dated[^1].LoggedAt.ToLocalTime().ToString("d");
+            sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | {own.Count} awards/log rows | {sum} EXP | {firstDate} to {lastDate} | {own.Count - dated.Count} unknown date | {share:F1}% | active on {recentDays} of last 30 days");
         }
         sb.AppendLine("EXP totals per local month:");
-        foreach (var group in logs.GroupBy(item => item.LoggedAt.ToLocalTime().ToString("yyyy-MM", CultureInfo.InvariantCulture)).OrderBy(item => item.Key))
+        foreach (var group in logs.Where(item => item.KnownLoggedAt.HasValue)
+            .GroupBy(item => item.LoggedAt.ToLocalTime().ToString("yyyy-MM", CultureInfo.InvariantCulture)).OrderBy(item => item.Key))
             sb.AppendLine($"- {group.Key}: {group.Sum(item => item.DeltaExp)} EXP");
+        sb.AppendLine($"- unknown date: {logs.Where(item => !item.KnownLoggedAt.HasValue).Sum(item => item.DeltaExp)} EXP");
         sb.AppendLine("Level caps and recorded blocking periods:");
         foreach (var activity in activityRows.Where(item => item.HasLevelCap))
-            sb.AppendLine($"- Activity cap Lv {activity.LevelCapAt}: {activity.Name}, streak {activity.DisplayDayStreak}/{activity.LevelCapStreakRequired}");
+            sb.AppendLine($"- Activity cap Lv {activity.LevelCapAt}: {ActivityDisplayName(activity)}, streak {activity.DisplayDayStreak}/{activity.LevelCapStreakRequired}");
         foreach (var cap in capProgress)
             sb.AppendLine($"- Escalation Lv {cap.Cap.Level}: {cap.RequirementText}; {cap.ProgressText}; {cap.Evaluation.State}");
         foreach (var period in periods.OrderBy(item => item.CappedSinceUtc))

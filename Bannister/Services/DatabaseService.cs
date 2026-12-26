@@ -1071,7 +1071,7 @@ namespace Bannister.Services
             await InitAsync();
             return await _db!.Table<ExpLog>()
                 .Where(x => x.Username == username && x.Game == gameId)
-                .OrderByDescending(x => x.LoggedAt)
+                .OrderByDescending(x => x.LoggedAtRaw)
                 .ToListAsync();
         }
 
@@ -1079,13 +1079,11 @@ namespace Bannister.Services
             DateTime startDate, DateTime endDate)
         {
             await InitAsync();
-            return await _db!.Table<ExpLog>()
-                .Where(x => x.Username == username
-                    && x.Game == gameId
-                    && x.LoggedAt >= startDate
-                    && x.LoggedAt <= endDate)
-                .OrderByDescending(x => x.LoggedAt)
-                .ToListAsync();
+            return (await _db!.Table<ExpLog>()
+                .Where(x => x.Username == username && x.Game == gameId)
+                .ToListAsync())
+                .Where(x => x.KnownLoggedAt is DateTime date && date >= startDate && date <= endDate)
+                .OrderByDescending(x => x.KnownLoggedAt).ToList();
         }
 
         public async Task<int> GetTotalExpForGameAsync(string username, string gameId)
@@ -1112,12 +1110,7 @@ namespace Bannister.Services
             var today = DateTime.Today;
             var tomorrow = today.AddDays(1);
 
-            var logs = await _db!.Table<ExpLog>()
-                .Where(x => x.Username == username
-                    && x.Game == gameId
-                    && x.LoggedAt >= today
-                    && x.LoggedAt < tomorrow)
-                .ToListAsync();
+            var logs = await GetExpLogsForDateRangeAsync(username, gameId, today, tomorrow.AddTicks(-1));
 
             return logs.Where(x => x.DeltaExp > 0).Sum(x => x.DeltaExp);
         }
@@ -1128,11 +1121,7 @@ namespace Bannister.Services
             var today = DateTime.Today;
             var startOfWeek = today.AddDays(-(int)today.DayOfWeek);
 
-            var logs = await _db!.Table<ExpLog>()
-                .Where(x => x.Username == username
-                    && x.Game == gameId
-                    && x.LoggedAt >= startOfWeek)
-                .ToListAsync();
+            var logs = await GetExpLogsForDateRangeAsync(username, gameId, startOfWeek, DateTime.MaxValue);
 
             return logs.Where(x => x.DeltaExp > 0).Sum(x => x.DeltaExp);
         }

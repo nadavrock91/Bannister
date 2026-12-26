@@ -158,7 +158,7 @@ public sealed partial class ExpAwarder
                 foreach (var row in restored.Logs.OrderBy(item => item.Id))
                     connection.Execute("INSERT INTO exp_log (Id, Username, Game, ActivityId, ActivityName, DeltaExp, TotalExp, LevelBefore, LevelAfter, LoggedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         row.Id, row.Username, row.Game, row.ActivityId, row.ActivityName,
-                        row.DeltaExp, row.TotalExp, row.LevelBefore, row.LevelAfter, row.LoggedAt);
+                        row.DeltaExp, row.TotalExp, row.LevelBefore, row.LevelAfter, row.LoggedAtRaw);
                 connection.Execute("DELETE FROM exp_state WHERE Username = ? AND Game = ?", username, gameId);
                 if (restored.State != null)
                     connection.Execute("INSERT INTO exp_state (Id, Username, Game, TotalExp, UpdatedAt) VALUES (?, ?, ?, ?, ?)",
@@ -431,10 +431,14 @@ public sealed partial class ExpAwarder
         var unchanged = new List<ExpCalibrationUnchanged>();
         var replayed = new List<ExpLog>();
         var totals = new Dictionary<int, (long Before, long After)>();
-        foreach (var original in snapshot.Logs.OrderBy(item => item.LoggedAt).ThenBy(item => item.Id))
+        var orderedLogs = snapshot.Logs.Any(item => !item.KnownLoggedAt.HasValue)
+            ? snapshot.Logs.OrderBy(item => item.Id)
+            : snapshot.Logs.OrderBy(item => item.LoggedAt).ThenBy(item => item.Id);
+        foreach (var original in orderedLogs)
         {
             int nextDelta = original.DeltaExp;
-            if (selected.TryGetValue(original.ActivityId, out var proposal))
+            if (selected.TryGetValue(original.ActivityId, out var proposal) &&
+                original.KnownLoggedAt.HasValue)
             {
                 string? rewardError = ResolveFixedCalibrationReward(proposal,
                     byId[original.ActivityId].MeaningfulUntilLevel, out _, out int proposedFlatExp);
@@ -479,6 +483,14 @@ public sealed partial class ExpAwarder
                 var prior = totals.GetValueOrDefault(original.ActivityId);
                 totals[original.ActivityId] = (prior.Before + original.DeltaExp, prior.After + nextDelta);
             }
+            else if (selected.ContainsKey(original.ActivityId))
+            {
+                unchanged.Add(new(original.Id, original.ActivityName, original.LoggedAt,
+                    "Unknown date; original EXP preserved"));
+                var prior = totals.GetValueOrDefault(original.ActivityId);
+                totals[original.ActivityId] = (prior.Before + original.DeltaExp,
+                    prior.After + original.DeltaExp);
+            }
             long before = running;
             running += nextDelta;
             if (running is < int.MinValue or > int.MaxValue)
@@ -490,7 +502,7 @@ public sealed partial class ExpAwarder
                 DeltaExp = nextDelta, TotalExp = (int)running,
                 LevelBefore = ExpEngine.GetProgress((int)Math.Clamp(before, int.MinValue, int.MaxValue)).level,
                 LevelAfter = ExpEngine.GetProgress((int)running).level,
-                LoggedAt = original.LoggedAt
+                LoggedAtRaw = original.LoggedAtRaw
             });
         }
         int beforeTotal = snapshot.State?.TotalExp ?? 0;

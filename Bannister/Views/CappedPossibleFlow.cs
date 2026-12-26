@@ -95,6 +95,9 @@ internal static class CappedPossibleFlow
     {
         var service = Service(page);
         if (service == null || !RepairOffersShown.Add(username + "\n" + gameId)) return;
+        EventHandler? disappearing = null;
+        try
+        {
         var candidates = await service.RepairableStreaksAsync(username, gameId);
         if (candidates.Count == 0) return;
         var rows = new List<(Activity Activity, CheckBox Check)>();
@@ -118,19 +121,49 @@ internal static class CappedPossibleFlow
         ViewportPopupHandle? popup = null;
         convert.Clicked += async (_, _) =>
         {
-            foreach (var row in rows.Where(row => row.Check.IsChecked))
-                await service.ParkEmptyStreakAsync(row.Activity.Id);
-            popup?.Close();
+            try
+            {
+                foreach (var row in rows.Where(row => row.Check.IsChecked))
+                    await service.ParkEmptyStreakAsync(row.Activity.Id);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Parked streak conversion skipped: {ex}");
+            }
+            finally
+            {
+                try { popup?.Close(); }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Parked streak popup close skipped: {ex}");
+                }
+                done.TrySetResult();
+            }
+        };
+        keep.Clicked += (_, _) =>
+        {
+            try { popup?.Close(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Parked streak popup close skipped: {ex}");
+            }
             done.TrySetResult();
         };
-        keep.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
-        EventHandler? disappearing = null;
         disappearing = (_, _) => { page.Disappearing -= disappearing; done.TrySetResult(); };
         page.Disappearing += disappearing;
         popup = ViewportPopup.Show(page, body, buttons,
             Text("Park empty streak attempts", 18, true), 700, 720);
         await done.Task;
         page.Disappearing -= disappearing;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Parked streak offer skipped: {ex}");
+        }
+        finally
+        {
+            if (disappearing != null) page.Disappearing -= disappearing;
+        }
     }
 
     public static async Task<int> ReleasedCountAsync(ContentPage page, string username, string gameId)

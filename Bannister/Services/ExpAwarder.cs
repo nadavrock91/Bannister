@@ -490,11 +490,12 @@ public sealed partial class ExpAwarder(
         int expInserted = 0;
         foreach (var rec in expRecords)
         {
+            string timestampRaw = rec.TimestampRaw ?? ExpLog.ToStorageText(rec.Timestamp);
             var existing = await conn.Table<ExpLog>()
                 .Where(r => r.Username == username &&
                     r.Game == rec.GameId &&
                     r.ActivityName == rec.ActivityName &&
-                    r.LoggedAt == rec.Timestamp)
+                    r.LoggedAtRaw == timestampRaw)
                 .FirstOrDefaultAsync();
             if (existing != null) continue;
 
@@ -515,7 +516,7 @@ public sealed partial class ExpAwarder(
                 TotalExp = totalBefore + rec.ExpGained,
                 LevelBefore = levelBefore,
                 LevelAfter = levelAfter,
-                LoggedAt = rec.Timestamp
+                LoggedAtRaw = timestampRaw
             });
             expInserted++;
         }

@@ -77,7 +77,7 @@ public class SystemsYearlyProgressPage : Bannister.Views.ModeThemedPage
             var (currentLevel, _, _) = await _exp.GetProgressAsync(_auth.CurrentUsername, game.GameId);
 
             var priorLog = allLogs
-                .Where(l => l.LoggedAt < periodStart)
+                .Where(l => l.KnownLoggedAt is DateTime date && date < periodStart)
                 .OrderByDescending(l => l.LoggedAt)
                 .FirstOrDefault();
 

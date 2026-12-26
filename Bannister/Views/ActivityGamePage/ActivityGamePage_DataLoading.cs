@@ -533,7 +533,8 @@ public partial class ActivityGamePage
         {
             var logs = await _db.GetExpLogsForGameAsync(_auth.CurrentUsername, _game.GameId);
 
-            logs = logs.OrderBy(l => l.LoggedAt).ToList();
+            logs = logs.Where(l => l.KnownLoggedAt.HasValue)
+                .OrderBy(l => l.KnownLoggedAt).ToList();
 
             // Build EXP chart data
             _expChartData.Clear();
@@ -615,10 +616,10 @@ public partial class ActivityGamePage
             {
                 var logs = await _db.GetExpLogsForGameAsync(_auth.CurrentUsername, activityVM.Activity.Game);
                 var lastLog = logs
-                    .Where(log => log.ActivityId == activityVM.Id)
+                    .Where(log => log.ActivityId == activityVM.Id && log.KnownLoggedAt.HasValue)
                     .OrderByDescending(log => log.LoggedAt)
                     .FirstOrDefault();
-                activityVM.LastUsedDate = lastLog?.LoggedAt;
+                activityVM.LastUsedDate = lastLog?.KnownLoggedAt;
             }
         }
         else
@@ -628,11 +629,11 @@ public partial class ActivityGamePage
             foreach (var activityVM in _allActivities)
             {
                 var lastLog = expLogs
-                    .Where(log => log.ActivityId == activityVM.Id)
+                    .Where(log => log.ActivityId == activityVM.Id && log.KnownLoggedAt.HasValue)
                     .OrderByDescending(log => log.LoggedAt)
                     .FirstOrDefault();
 
-                activityVM.LastUsedDate = lastLog?.LoggedAt;
+                activityVM.LastUsedDate = lastLog?.KnownLoggedAt;
             }
         }
 

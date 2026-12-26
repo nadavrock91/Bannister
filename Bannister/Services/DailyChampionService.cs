@@ -21,7 +21,7 @@ public class DailyChampionService
             .Where(x => x.Username == username)
             .ToListAsync();
 
-        return logs
+        return logs.Where(x => x.KnownLoggedAt.HasValue)
             .GroupBy(x => x.LoggedAt.Date)
             .Select(g => new DailyTotal
             {

@@ -94,60 +94,87 @@ public sealed class CappedPossibleService(
         activity.PendingStreakShowAsDaysSinceStarted = false;
     }
 
-    private static bool IsEmptyParkableAttempt(SQLite.SQLiteConnection conn, Activity activity)
+    private static int EmptyParkableAttemptId(SQLite.SQLiteConnection conn, Activity activity)
     {
         if (!activity.IsActive || !activity.IsPossible ||
             !(activity.IsStreakTracked && activity.IsStreakContainer || activity.PendingStreakAttempt) ||
             activity.TimesCompleted != 0 ||
             activity.DisplayDayStreak != 0 || activity.LastDisplayDayUsed != null)
-            return false;
-        var attempts = conn.Table<StreakAttempt>().Where(row => row.Username == activity.Username &&
-            row.Game == activity.Game && row.ActivityId == activity.Id).ToList();
-        if (attempts.Count != 1) return false;
-        var attempt = attempts[0];
-        if (attempt.AttemptNumber != 1 || attempt.DaysAchieved != 0 || attempt.EndedAt != null ||
-            attempt.LastUsedDate?.Date != attempt.StartedAt?.Date) return false;
-        var logs = conn.Table<StreakLog>().Where(row => row.StreakAttemptId == attempt.Id).ToList();
-        if (logs.Count != 1 || logs[0].ChangeType != "created") return false;
-        if (conn.Table<StreakTargetCompletion>().Any(row => row.StreakAttemptId == attempt.Id)) return false;
-        if (conn.Table<ExpLog>().Any(row => row.Username == activity.Username &&
-            row.Game == activity.Game && row.ActivityId == activity.Id)) return false;
-        return true;
+            return 0;
+        // These existence checks must never materialize rows. Legacy date text in any
+        // of these tables may be empty and cannot be parsed by SQLite-net's DateTime setter.
+        if (conn.ExecuteScalar<int>("SELECT COUNT(*) FROM streak_attempts " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ?",
+            activity.Username, activity.Game, activity.Id) != 1) return 0;
+        int attemptId = conn.ExecuteScalar<int>("SELECT COALESCE(MAX(Id), 0) FROM streak_attempts " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ? AND AttemptNumber = 1 " +
+            "AND DaysAchieved = 0 AND IsActive = 1 AND EndedAt IS NULL " +
+            "AND StartedAt IS NOT NULL AND StartedAt <> '' " +
+            "AND LastUsedDate IS NOT NULL AND LastUsedDate <> '' " +
+            "AND date(StartedAt) IS NOT NULL AND date(StartedAt) = date(LastUsedDate)",
+            activity.Username, activity.Game, activity.Id);
+        if (attemptId == 0) return 0;
+        if (conn.ExecuteScalar<int>("SELECT COUNT(*) FROM streak_logs WHERE StreakAttemptId = ?",
+            attemptId) != 1 ||
+            conn.ExecuteScalar<int>("SELECT COUNT(*) FROM streak_logs WHERE StreakAttemptId = ? " +
+                "AND ChangeType = 'created'", attemptId) != 1) return 0;
+        if (conn.ExecuteScalar<int>("SELECT COUNT(*) FROM streak_target_completions " +
+            "WHERE StreakAttemptId = ?", attemptId) != 0) return 0;
+        if (conn.ExecuteScalar<int>("SELECT COUNT(*) FROM exp_log " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ?",
+            activity.Username, activity.Game, activity.Id) != 0) return 0;
+        return attemptId;
     }
 
     public async Task<List<Activity>> RepairableStreaksAsync(string username, string gameId)
     {
         if (database.IsReadOnly) return [];
-        var conn = await database.GetConnectionAsync();
-        var candidates = await conn.Table<Activity>().Where(row => row.Username == username &&
-            row.Game == gameId && row.IsPossible && row.IsStreakTracked).ToListAsync();
-        var eligible = new List<Activity>();
-        await conn.RunInTransactionAsync(db =>
+        try
         {
-            foreach (var activity in candidates)
-                if (IsEmptyParkableAttempt(db, activity)) eligible.Add(activity);
-        });
-        return eligible;
+            var conn = await database.GetConnectionAsync();
+            var candidates = await conn.Table<Activity>().Where(row => row.Username == username &&
+                row.Game == gameId && row.IsPossible && row.IsStreakTracked).ToListAsync();
+            var eligible = new List<Activity>();
+            await conn.RunInTransactionAsync(db =>
+            {
+                foreach (var activity in candidates)
+                    if (EmptyParkableAttemptId(db, activity) != 0) eligible.Add(activity);
+            });
+            return eligible;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Parked streak offer skipped: {ex}");
+            return [];
+        }
     }
 
     public async Task<bool> ParkEmptyStreakAsync(int activityId)
     {
         if (database.IsReadOnly) return false;
-        var conn = await database.GetConnectionAsync();
-        bool repaired = false;
-        await conn.RunInTransactionAsync(db =>
+        try
         {
-            var activity = db.Table<Activity>().FirstOrDefault(row => row.Id == activityId);
-            if (activity == null || !IsEmptyParkableAttempt(db, activity)) return;
-            var attempt = db.Table<StreakAttempt>().First(row => row.ActivityId == activityId &&
-                row.Username == activity.Username && row.Game == activity.Game);
-            ParkStreak(activity);
-            db.Update(activity);
-            db.Execute("DELETE FROM streak_logs WHERE StreakAttemptId = ?", attempt.Id);
-            db.Delete(attempt);
-            repaired = true;
-        });
-        return repaired;
+            var conn = await database.GetConnectionAsync();
+            bool repaired = false;
+            await conn.RunInTransactionAsync(db =>
+            {
+                var activity = db.Table<Activity>().FirstOrDefault(row => row.Id == activityId);
+                if (activity == null) return;
+                int attemptId = EmptyParkableAttemptId(db, activity);
+                if (attemptId == 0) return;
+                ParkStreak(activity);
+                db.Update(activity);
+                db.Execute("DELETE FROM streak_logs WHERE StreakAttemptId = ?", attemptId);
+                db.Execute("DELETE FROM streak_attempts WHERE Id = ?", attemptId);
+                repaired = true;
+            });
+            return repaired;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Empty streak parking skipped for activity {activityId}: {ex}");
+            return false;
+        }
     }
 
     public async Task SuspendStreakAsync(Activity activity)
@@ -155,14 +182,9 @@ public sealed class CappedPossibleService(
         if (database.IsReadOnly || !activity.IsPossible || !activity.PendingStreakAttempt) return;
         if (await ParkEmptyStreakAsync(activity.Id)) return;
         var conn = await database.GetConnectionAsync();
-        var attempts = await conn.Table<StreakAttempt>().Where(row => row.Username == activity.Username &&
-            row.Game == activity.Game && row.ActivityId == activity.Id && row.IsActive).ToListAsync();
-        foreach (var attempt in attempts)
-        {
-            attempt.IsActive = false;
-            attempt.EndedAt = DateTime.UtcNow;
-            await conn.UpdateAsync(attempt);
-        }
+        await conn.ExecuteAsync("UPDATE streak_attempts SET IsActive = 0, EndedAt = ? " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ? AND IsActive = 1",
+            DateTime.UtcNow, activity.Username, activity.Game, activity.Id);
     }
 
     public async Task<List<Activity>> WaitingAsync(string username, string gameId)
@@ -196,8 +218,11 @@ public sealed class CappedPossibleService(
     public async Task StartStreakIfNeededAsync(Activity activity)
     {
         if (!activity.IsStreakTracked || !activity.IsStreakContainer) return;
-        var attempts = await streaks.GetStreakAttemptsAsync(activity.Username, activity.Game, activity.Id);
-        if (!attempts.Any(attempt => attempt.IsActive))
+        var conn = await database.GetConnectionAsync();
+        int activeCount = await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM streak_attempts " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ? AND IsActive = 1",
+            activity.Username, activity.Game, activity.Id);
+        if (activeCount == 0)
             await streaks.StartNewStreakAsync(activity.Username, activity.Game, activity.Id, activity.Name);
     }
 

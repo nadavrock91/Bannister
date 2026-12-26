@@ -79,7 +79,7 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
                 ActivityId = log.ActivityId,
                 ActivityName = act == null ? $"Activity #{log.ActivityId}" : log.ActivityName,
                 ExpEarned = log.DeltaExp,
-                ExecutedAt = log.LoggedAt,
+                ExecutedAtText = log.LoggedAtDisplay,
                 LevelBefore = log.LevelBefore,
                 LevelAfter = log.LevelAfter,
                 IsImageOnly = act?.IsImageOnly ?? false,
@@ -148,7 +148,7 @@ public partial class ExpLogPage : Bannister.Views.ModeThemedPage
     {
         bool confirm = await DisplayAlert(
             "Delete Entry?",
-            $"Delete '{(vm.IsImageOnly && !vm.Revealed ? "Private activity" : vm.ActivityName)}' ({vm.ExpEarned:+#;-#;0} EXP)?\n\nThis will remove the EXP from your total.",
+            $"Delete '{(vm.IsImageOnly ? "Private activity" : vm.ActivityName)}' ({vm.ExpEarned:+#;-#;0} EXP)?\n\nThis will remove the EXP from your total.",
             "Delete",
             "Cancel");
 
@@ -234,7 +234,7 @@ public class ExpLogViewModel : System.ComponentModel.INotifyPropertyChanged
         }
     }
     public int ExpEarned { get; set; }
-    public DateTime ExecutedAt { get; set; }
+    public string ExecutedAtText { get; set; } = "unknown date";
     public int LevelBefore { get; set; }
     public int LevelAfter { get; set; }
 

@@ -279,7 +279,8 @@ public class AllGamesComparisonPage : Bannister.Views.ModeThemedPage
         {
             foreach (var log in logs)
             {
-                var monthStart = new DateTime(log.LoggedAt.Year, log.LoggedAt.Month, 1);
+                if (log.KnownLoggedAt is not DateTime loggedAt) continue;
+                var monthStart = new DateTime(loggedAt.Year, loggedAt.Month, 1);
                 months.Add(monthStart);
             }
         }
@@ -298,7 +299,7 @@ public class AllGamesComparisonPage : Bannister.Views.ModeThemedPage
 
         // Find the last log entry before or on this date
         var logsBeforeDate = logs
-            .Where(l => l.LoggedAt <= date)
+            .Where(l => l.KnownLoggedAt is DateTime loggedAt && loggedAt <= date)
             .OrderByDescending(l => l.LoggedAt)
             .FirstOrDefault();
 

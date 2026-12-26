@@ -240,6 +240,13 @@ public class DatabasesPage : Bannister.Views.ModeThemedPage
             _totalCount = await _currentConn.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM [{_currentTableName}]");
             int startRow = _offset + 1, endRow = Math.Min(_offset + PageSize, _totalCount);
             _lblStatus.Text = $"{_currentTableName} • {startRow}-{endRow} of {_totalCount:N0} • {_columns.Count} cols";
+            if (string.Equals(_currentTableName, "exp_log", StringComparison.OrdinalIgnoreCase) &&
+                _columns.Contains("LoggedAt"))
+            {
+                int blankDates = await _currentConn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM exp_log WHERE LoggedAt = ''");
+                _lblStatus.Text += $" • {blankDates:N0} blank LoggedAt";
+            }
 
             if (_totalCount == 0)
             {

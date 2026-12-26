@@ -181,7 +181,7 @@ public class LevelOverTimeChartsPage : Bannister.Views.ModeThemedPage
             return new List<ChartDataPoint>();
 
         // Group by day and get max level reached that day
-        var dailyData = logs
+        var dailyData = logs.Where(l => l.KnownLoggedAt.HasValue)
             .GroupBy(l => l.LoggedAt.Date)
             .OrderBy(g => g.Key)
             .Select(g => new { Date = g.Key, Level = g.Max(l => l.LevelAfter) })

@@ -38,7 +38,8 @@ internal static class ActivityExpRecommendationFlow
             .Where(item => item.Game == game.GameId && item.Id != draft.Id && item.IsActive &&
                 ActivityDisplayRules.IsVisible(item, mode)).ToList();
         var logs = await Resolve<DatabaseService>(page).GetExpLogsForGameAsync(game.Username, game.GameId);
-        var recent = logs.Where(item => item.LoggedAt >= DateTime.UtcNow.AddDays(-30))
+        var recent = logs.Where(item => item.KnownLoggedAt is DateTime date &&
+            date >= DateTime.UtcNow.AddDays(-30))
             .GroupBy(item => item.ActivityId).ToDictionary(group => group.Key,
                 group => (Count: group.Count(), Exp: group.Sum(item => item.DeltaExp)));
         var exp = Resolve<ExpService>(page);

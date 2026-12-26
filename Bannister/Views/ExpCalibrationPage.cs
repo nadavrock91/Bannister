@@ -548,7 +548,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         {
             body.Children.Add(Card("Entries kept unchanged because their original inputs are missing:", 13));
             foreach (var row in preview.UnchangedLogs)
-                body.Children.Add(Card($"#{row.LogId} · {row.LoggedAt.ToLocalTime():d} · {SafeName(row.ActivityName)}: {row.Reason}", 11));
+                body.Children.Add(Card($"#{row.LogId} · {(row.LoggedAt == DateTime.MinValue ? "unknown date" : row.LoggedAt.ToLocalTime().ToString("d"))} · {SafeName(row.ActivityName)}: {row.Reason}", 11));
         }
         var footer = new HorizontalStackLayout { Spacing = 8, HorizontalOptions = LayoutOptions.End };
         var cancel = Button("Cancel", ThemeKey.SecondaryButtonBackground);
@@ -695,7 +695,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 {
                     logHost.Children.Remove(more);
                     foreach (var log in details.Logs.Skip(shown).Take(50))
-                        logHost.Children.Add(Card($"{log.LoggedAt.ToLocalTime():g} · {SafeName(log.ActivityName)}: " +
+                        logHost.Children.Add(Card($"{(log.LoggedAt == DateTime.MinValue ? "unknown date" : log.LoggedAt.ToLocalTime().ToString("g"))} · {SafeName(log.ActivityName)}: " +
                             $"{log.BeforeExp?.ToString() ?? "—"} → {log.AfterExp?.ToString() ?? "—"} EXP", 11));
                     shown = Math.Min(shown + 50, details.Logs.Count);
                     more.IsVisible = shown < details.Logs.Count;

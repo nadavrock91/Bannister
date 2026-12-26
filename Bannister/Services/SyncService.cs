@@ -616,6 +616,7 @@ public class SyncService
                     r.ActivityName,
                     ExpGained = r.DeltaExp,
                     Timestamp = r.LoggedAt,
+                    TimestampRaw = r.LoggedAtRaw,
                     Note = ""
                 })
                 .ToList();
@@ -1028,6 +1029,7 @@ public class SyncService
         public string ActivityName { get; set; } = "";
         public int ExpGained { get; set; }
         public DateTime Timestamp { get; set; }
+        public string? TimestampRaw { get; set; }
         public string Note { get; set; } = "";
     }
 

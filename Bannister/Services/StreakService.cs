@@ -83,13 +83,10 @@ public class StreakService
             return activeStreak;
 
         // Get the highest attempt number for this activity
-        var allAttempts = await conn.Table<StreakAttempt>()
-            .Where(s => s.Username == username && s.Game == game && s.ActivityId == activityId)
-            .ToListAsync();
-
-        int nextAttemptNumber = allAttempts.Count > 0 
-            ? allAttempts.Max(a => a.AttemptNumber) + 1 
-            : 1;
+        int nextAttemptNumber = 1 + await conn.ExecuteScalarAsync<int>(
+            "SELECT COALESCE(MAX(AttemptNumber), 0) FROM streak_attempts " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ?",
+            username, game, activityId);
 
         // Create new streak attempt
         var newStreak = new StreakAttempt

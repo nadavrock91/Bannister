@@ -182,7 +182,7 @@ public class ExpOverTimeChartsPage : Bannister.Views.ModeThemedPage
             return new List<ChartDataPoint>();
 
         // Group by day and calculate cumulative EXP
-        var dailyData = logs
+        var dailyData = logs.Where(l => l.KnownLoggedAt.HasValue)
             .GroupBy(l => l.LoggedAt.Date)
             .OrderBy(g => g.Key)
             .Select(g => new { Date = g.Key, DailyExp = g.Sum(l => l.DeltaExp) })

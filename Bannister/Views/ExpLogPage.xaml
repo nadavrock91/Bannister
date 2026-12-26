@@ -65,7 +65,7 @@
                                 <Label Grid.Row="1" Text="{Binding LevelChangeText}" FontSize="14" TextColor="{DynamicResource ModeCardText2}" IsVisible="{Binding LeveledUp}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText2" />
                                 
                                 <!-- Timestamp -->
-                                <Label Grid.Row="2" Text="{Binding ExecutedAt, StringFormat='{0:MMM dd, yyyy h:mm tt}'}" FontSize="12" TextColor="{DynamicResource ModeCardText3}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText3" />
+                                <Label Grid.Row="2" Text="{Binding ExecutedAtText}" FontSize="12" TextColor="{DynamicResource ModeCardText3}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=CardText3" />
                                 
                             </Grid>
                             

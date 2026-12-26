@@ -24,7 +24,8 @@ internal static class EscalationRecommendationFlow
         int level = (await exp.GetProgressAsync(cap.Username, cap.GameId)).level;
         int totalExp = await exp.GetTotalExpAsync(cap.Username, cap.GameId);
         var logs = await Resolve<DatabaseService>().GetExpLogsForGameAsync(cap.Username, cap.GameId);
-        var recent = logs.Where(log => log.LoggedAt >= DateTime.UtcNow.AddDays(-30))
+        var recent = logs.Where(log => log.KnownLoggedAt is DateTime date &&
+            date >= DateTime.UtcNow.AddDays(-30))
             .GroupBy(log => log.ActivityId).ToDictionary(group => group.Key, group => group.Count());
         var sb = new StringBuilder();
         sb.AppendLine("Escalation caps force me to escalate my systems before I can keep leveling.");

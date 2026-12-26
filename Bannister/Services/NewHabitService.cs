@@ -529,13 +529,13 @@ public class NewHabitService
         // Query exp_log for this activity in the date range
         var logs = await conn.Table<ExpLog>()
             .Where(x => x.Username == username
-                && x.ActivityId == habit.PositiveActivityId
-                && x.LoggedAt >= weekStart
-                && x.LoggedAt < weekEnd)
+                && x.ActivityId == habit.PositiveActivityId)
             .ToListAsync();
 
         // Count distinct local dates (a habit done twice same day = 1 application)
-        return logs.Select(l => l.LoggedAt.ToLocalTime().Date).Distinct().Count();
+        return logs.Where(l => l.KnownLoggedAt is DateTime date &&
+                date >= weekStart && date < weekEnd)
+            .Select(l => l.KnownLoggedAt!.Value.ToLocalTime().Date).Distinct().Count();
     }
 
     /// <summary>

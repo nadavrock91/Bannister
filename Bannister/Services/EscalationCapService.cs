@@ -421,11 +421,11 @@ public sealed class EscalationCapService(
     {
         int activityId = cap.TargetActivityId;
         DateTime createdAt = cap.CreatedAt;
-        var logs = await (await _db.GetConnectionAsync()).Table<ExpLog>()
-            .Where(log => log.Username == cap.Username && log.Game == cap.GameId &&
-                log.ActivityId == activityId && log.LoggedAt >= createdAt)
-            .ToListAsync();
-        return logs.Select(log => log.LoggedAt.ToLocalTime().Date).Distinct().Count();
+        return await (await _db.GetConnectionAsync()).ExecuteScalarAsync<int>(
+            "SELECT COUNT(DISTINCT date(LoggedAt, 'localtime')) FROM exp_log " +
+            "WHERE Username = ? AND Game = ? AND ActivityId = ? " +
+            "AND LoggedAt >= ? AND date(LoggedAt) IS NOT NULL",
+            cap.Username, cap.GameId, activityId, createdAt);
     }
 
     private async Task<Activity> CreateUnlockActivityAsync(EscalationLevelCap cap)

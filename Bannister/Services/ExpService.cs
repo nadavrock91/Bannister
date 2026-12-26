@@ -64,14 +64,14 @@ namespace Bannister.Services
                 if (_db.IsReadOnly) return; // skip on secondary devices; downstream reads handle missing state
 
                 // Calculate total EXP from historical exp_log entries
-                var logs = await conn.Table<ExpLog>()
-                    .Where(x => x.Username == username && x.Game == game)
-                    .ToListAsync();
-                
-                int totalExp = logs.Sum(log => log.DeltaExp);
+                int logCount = await conn.ExecuteScalarAsync<int>(
+                    "SELECT COUNT(*) FROM exp_log WHERE Username = ? AND Game = ?", username, game);
+                int totalExp = await conn.ExecuteScalarAsync<int>(
+                    "SELECT COALESCE(SUM(DeltaExp), 0) FROM exp_log WHERE Username = ? AND Game = ?",
+                    username, game);
                 
                 System.Diagnostics.Debug.WriteLine($"EnsureUserStateAsync: Creating new state for {username}/{game}");
-                System.Diagnostics.Debug.WriteLine($"  Found {logs.Count} historical exp_log entries");
+                System.Diagnostics.Debug.WriteLine($"  Found {logCount} historical exp_log entries");
                 System.Diagnostics.Debug.WriteLine($"  Calculated TotalExp from history: {totalExp}");
 
                 await conn.InsertAsync(new ExpState
@@ -249,10 +249,11 @@ namespace Bannister.Services
                     LevelCapRequirementType.UnlockOnce or LevelCapRequirementType.TotalAmount =>
                         Math.Max(0, (target?.TimesCompleted ?? cap.BaselineAmount) - cap.BaselineAmount),
                     LevelCapRequirementType.Streak => target?.DisplayDayStreak ?? 0,
-                    LevelCapRequirementType.TotalDays => db.Table<ExpLog>()
-                        .Where(log => log.Username == username && log.Game == game &&
-                            log.ActivityId == cap.TargetActivityId && log.LoggedAt >= cap.CreatedAt)
-                        .ToList().Select(log => log.LoggedAt.ToLocalTime().Date).Distinct().Count(),
+                    LevelCapRequirementType.TotalDays => db.ExecuteScalar<int>(
+                        "SELECT COUNT(DISTINCT date(LoggedAt, 'localtime')) FROM exp_log " +
+                        "WHERE Username = ? AND Game = ? AND ActivityId = ? " +
+                        "AND LoggedAt >= ? AND date(LoggedAt) IS NOT NULL",
+                        username, game, cap.TargetActivityId, cap.CreatedAt),
                     _ => 0
                 };
                 caps.Add(new(null, cap, target, amount));
@@ -273,6 +274,15 @@ namespace Bannister.Services
             db.Query<LevelCapPeriod>(@"SELECT Id, Username, GameId, IsEscalation, CapId, Level,
                 CappedSinceUtc, EndedAtUtc, IsEstimated FROM level_cap_periods
                 WHERE Username = ? AND GameId = ? AND EndedAtUtc IS NULL", username, game);
+
+        private sealed class CapExpLogRow
+        {
+            public string ActivityName { get; set; } = "";
+            public int DeltaExp { get; set; }
+            public int TotalExp { get; set; }
+            public int LevelAfter { get; set; }
+            public string? LoggedAtText { get; set; }
+        }
 
         private static List<LevelCapPeriod> TrackCaps(SQLite.SQLiteConnection db, string username, string game,
             int totalExp, List<CapSnapshot> caps, DateTime now, bool backfill = false)
@@ -295,8 +305,9 @@ namespace Bannister.Services
             }
             periods.RemoveAll(p => p.EndedAtUtc.HasValue);
             var logs = backfill && blocking.Count > 0
-                ? db.Table<ExpLog>().Where(l => l.Username == username && l.Game == game)
-                    .OrderByDescending(l => l.Id).ToList()
+                ? db.Query<CapExpLogRow>("SELECT ActivityName, DeltaExp, TotalExp, LevelAfter, " +
+                    "CAST(LoggedAt AS TEXT) AS LoggedAtText FROM exp_log " +
+                    "WHERE Username = ? AND Game = ? ORDER BY Id DESC", username, game)
                 : null;
             foreach (var cap in blocking.Values)
             {
@@ -315,7 +326,7 @@ namespace Bannister.Services
         // Insertion order follows state changes even when catch-up awards are backdated.
         // Walk back through stored totals to the award that first reached this ceiling.
         // A marked capped award can cover a missing total.
-        private static DateTime EstimateStart(List<ExpLog> logs, CapSnapshot cap, int totalExp, DateTime now)
+        private static DateTime EstimateStart(List<CapExpLogRow> logs, CapSnapshot cap, int totalExp, DateTime now)
         {
             int ceiling = cap.Ceiling;
             DateTime start = now;
@@ -324,8 +335,12 @@ namespace Bannister.Services
                 bool cappedAward = log.ActivityName?.Contains("[CAPPED:", StringComparison.OrdinalIgnoreCase) == true;
                 if (log.LevelAfter <= 0 && log.TotalExp == 0 && log.DeltaExp == 0 && !cappedAward) continue;
                 if (log.TotalExp < ceiling && !(cappedAward && log.TotalExp == 0)) break;
-                if (log.LoggedAt > DateTime.MinValue && log.LoggedAt <= now)
-                    start = DateTime.SpecifyKind(log.LoggedAt, DateTimeKind.Utc);
+                if (DateTime.TryParse(log.LoggedAtText,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal |
+                    System.Globalization.DateTimeStyles.AdjustToUniversal, out var loggedAt) &&
+                    loggedAt > DateTime.MinValue && loggedAt <= now)
+                    start = DateTime.SpecifyKind(loggedAt, DateTimeKind.Utc);
                 if (log.DeltaExp > 0 && log.TotalExp - (long)log.DeltaExp < ceiling) break;
             }
             if (cap.Escalation is { } escalation && escalation.CreatedAt > start)
@@ -586,7 +601,7 @@ namespace Bannister.Services
 
             var localDate = date.Date;
             return logs
-                .Where(log => log.LoggedAt.ToLocalTime().Date == localDate)
+                .Where(log => log.KnownLoggedAt?.ToLocalTime().Date == localDate)
                 .OrderByDescending(log => log.LoggedAt)
                 .ToList();
         }
