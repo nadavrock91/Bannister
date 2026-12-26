@@ -204,6 +204,7 @@ namespace Bannister.Services
             };
             await ApplyPrivateGameDefaultsAsync(conn, activity, false);
             await _cappedPossible.ApplyOnCreateAsync(activity);
+            CappedPossibleService.ParkStreak(activity);
             await conn.InsertAsync(activity);
 
             // Log to ideas
@@ -226,6 +227,7 @@ namespace Bannister.Services
             await ApplyPrivateGameDefaultsAsync(conn, activity, preserveImageOnlyChoice);
             activity.IsActive = true;
             await _cappedPossible.ApplyOnCreateAsync(activity);
+            CappedPossibleService.ParkStreak(activity);
             if (requireUniqueName)
             {
                 await conn.RunInTransactionAsync(db =>
@@ -263,13 +265,36 @@ namespace Bannister.Services
             var conn = await _db.GetConnectionAsync();
             var before = await conn.Table<Activity>()
                 .Where(item => item.Id == activity.Id).FirstOrDefaultAsync();
-            bool activatingFromCap = before?.IsPossible == true &&
-                before.CappedPossibleLevel > 0 && !activity.IsPossible;
+            bool activatingFromPossible = before?.IsPossible == true && !activity.IsPossible;
+            bool activatingFromCap = activatingFromPossible && before!.CappedPossibleLevel > 0;
+            if (activity.IsPossible && activity.PendingStreakAttempt && !activity.IsStreakTracked)
+            {
+                if (before != null && before.Category != activity.Category)
+                    activity.PendingStreakOriginalCategory = activity.Category;
+                if (before != null && before.Name != activity.Name)
+                    activity.PendingStreakCategory = activity.Name;
+            }
+            if (activity.IsPossible)
+                CappedPossibleService.ParkStreak(activity);
+            else if (activatingFromPossible && activity.PendingStreakAttempt)
+            {
+                // The edit form may have changed the planned target before activation.
+                if (activity.IsStreakTracked)
+                {
+                    activity.IsPossible = true;
+                    CappedPossibleService.ParkStreak(activity);
+                    activity.IsPossible = false;
+                }
+                CappedPossibleService.RestoreStreak(activity);
+            }
             if (activatingFromCap || before?.CappedPossibleLevel > 0 &&
                 !string.Equals(before.CappedPossibleGameId, activity.Game, StringComparison.OrdinalIgnoreCase))
                 CappedPossibleService.ClearReason(activity);
             await conn.UpdateAsync(activity);
-            if (activatingFromCap) await _cappedPossible.StartStreakIfNeededAsync(activity);
+            if (activity.IsPossible && activity.PendingStreakAttempt &&
+                (before?.IsPossible == false || before?.IsStreakTracked == true))
+                await _cappedPossible.SuspendStreakAsync(activity);
+            if (activatingFromPossible) await _cappedPossible.StartStreakIfNeededAsync(activity);
             bool legacyCapChanged = (before?.HasLevelCap == true || activity.HasLevelCap) &&
                 (before?.HasLevelCap != activity.HasLevelCap ||
                  before?.IsActive != activity.IsActive ||
@@ -780,6 +805,9 @@ namespace Bannister.Services
                 
                 // Skip negative EXP activities (penalties shouldn't have streaks)
                 if (activity.ExpGain < 0)
+                    continue;
+
+                if (activity.IsPossible)
                     continue;
                 
                 // Skip if opted out or no streak

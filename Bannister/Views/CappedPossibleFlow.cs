@@ -6,6 +6,7 @@ namespace Bannister.Views;
 
 internal static class CappedPossibleFlow
 {
+    private static readonly HashSet<string> RepairOffersShown = new(StringComparer.Ordinal);
     private static CappedPossibleService? Service(ContentPage page) =>
         page.Handler?.MauiContext?.Services.GetService<CappedPossibleService>();
 
@@ -90,6 +91,48 @@ internal static class CappedPossibleFlow
             await OfferNewAsync(page, activity);
     }
 
+    public static async Task OfferRepairAsync(ContentPage page, string username, string gameId)
+    {
+        var service = Service(page);
+        if (service == null || !RepairOffersShown.Add(username + "\n" + gameId)) return;
+        var candidates = await service.RepairableStreaksAsync(username, gameId);
+        if (candidates.Count == 0) return;
+        var rows = new List<(Activity Activity, CheckBox Check)>();
+        var body = new VerticalStackLayout { Spacing = 10 };
+        body.Children.Add(Text("These Possible activities started an empty streak attempt. Park them until activation? Only attempts with no completions can be converted."));
+        foreach (var activity in candidates)
+        {
+            var check = new CheckBox { IsChecked = true };
+            var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
+            row.Add(check, 0, 0);
+            row.Add(ActivityVisual(page, activity, 17, 64), 1, 0);
+            body.Children.Add(row);
+            rows.Add((activity, check));
+        }
+        var buttons = new VerticalStackLayout { Spacing = 8 };
+        var convert = Action("Park selected empty attempts", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+        var keep = Action("Keep as they are", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        buttons.Children.Add(convert);
+        buttons.Children.Add(keep);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ViewportPopupHandle? popup = null;
+        convert.Clicked += async (_, _) =>
+        {
+            foreach (var row in rows.Where(row => row.Check.IsChecked))
+                await service.ParkEmptyStreakAsync(row.Activity.Id);
+            popup?.Close();
+            done.TrySetResult();
+        };
+        keep.Clicked += (_, _) => { popup?.Close(); done.TrySetResult(); };
+        EventHandler? disappearing = null;
+        disappearing = (_, _) => { page.Disappearing -= disappearing; done.TrySetResult(); };
+        page.Disappearing += disappearing;
+        popup = ViewportPopup.Show(page, body, buttons,
+            Text("Park empty streak attempts", 18, true), 700, 720);
+        await done.Task;
+        page.Disappearing -= disappearing;
+    }
+
     public static async Task<int> ReleasedCountAsync(ContentPage page, string username, string gameId)
     {
         var service = Service(page);
@@ -115,7 +158,8 @@ internal static class CappedPossibleFlow
             var details = new VerticalStackLayout { Spacing = 3 };
             details.Children.Add(ActivityVisual(page, activity, 17, 64));
             details.Children.Add(Text($"Moved from Lv {activity.CappedPossibleLevel} cap" +
-                (activity.IsStreakTracked ? " · streak attempt" : ""), 12));
+                (activity.PendingStreakAttempt
+                    ? $" · will be a streak attempt ({activity.PendingStreakTargetDays} days)" : ""), 12));
             row.Add(details, 1, 0);
             body.Children.Add(row);
             checkedRows.Add((activity, check));

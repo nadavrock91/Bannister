@@ -521,11 +521,15 @@ public partial class ActivityGamePage
         }
         else grid.Children.Add(nameLabel);
 
-        if (activity.Activity.IsPossible && activity.Activity.CappedPossibleLevel > 0)
+        if (activity.Activity.IsPossible &&
+            (activity.Activity.CappedPossibleLevel > 0 || activity.Activity.PendingStreakAttempt))
         {
             grid.Children.Add((new Label
             {
-                Text = "⏸ capped" + (activity.Activity.IsStreakTracked ? " · streak attempt" : ""),
+                Text = (activity.Activity.CappedPossibleLevel > 0 ? "⏸ capped" : "⏸") +
+                    (activity.Activity.PendingStreakAttempt
+                        ? $" · will be a streak attempt ({activity.Activity.PendingStreakTargetDays} days)"
+                        : ""),
                 FontSize = 11,
                 Padding = new Thickness(6, 3),
                 HorizontalOptions = LayoutOptions.Start,

@@ -263,6 +263,7 @@ public partial class ActivityGamePage : Bannister.Views.ModeThemedPage
             }
             if (!_isGroupingMode && !_db.IsReadOnly && _game != null)
             {
+                await CappedPossibleFlow.OfferRepairAsync(this, _auth.CurrentUsername, _game.GameId);
                 await CappedPossibleFlow.OfferPendingAsync(this, _auth.CurrentUsername, _game.GameId);
                 await CappedPossibleFlow.OfferReleaseAsync(this, _auth.CurrentUsername,
                     _game.GameId, automatic: true);

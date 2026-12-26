@@ -62,6 +62,16 @@ public class Activity
     public bool CappedPossiblePromptPending { get; set; }
     public bool CappedPossibleReleaseNotified { get; set; }
 
+    /// <summary>Streak settings to apply only when this Possible activity becomes Active.</summary>
+    public bool PendingStreakAttempt { get; set; }
+    public int PendingStreakTargetDays { get; set; }
+    public int PendingStreakTotalDaysCap { get; set; }
+    public string PendingStreakCapReachedNote { get; set; } = "";
+    public string PendingStreakCategory { get; set; } = "";
+    public string PendingStreakOriginalCategory { get; set; } = "";
+    public bool PendingStreakAutoIncrement { get; set; }
+    public bool PendingStreakShowAsDaysSinceStarted { get; set; }
+
     /// <summary>True for a generated one-click escalation unlock activity.</summary>
     public bool IsLevelUnlock { get; set; } = false;
 

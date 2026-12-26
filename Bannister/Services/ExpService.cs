@@ -121,7 +121,7 @@ namespace Bannister.Services
 
         public static LevelCapEvaluation EvaluateLevelCap(Activity activity, int currentLevel, int totalExp)
         {
-            if (!activity.IsActive)
+            if (!activity.IsActive || activity.IsPossible)
                 return new(LevelCapState.Inactive, false);
             if (activity.DisplayDayStreak >= activity.LevelCapStreakRequired)
                 return new(LevelCapState.Satisfied, false);
@@ -218,7 +218,8 @@ namespace Bannister.Services
                 ? EvaluateLevelCap(Legacy, ExpEngine.GetLevelFromTotalExp(totalExp), totalExp)
                 : EvaluateLevelCap(Escalation!, ExpEngine.GetLevelFromTotalExp(totalExp), Amount, totalExp, Enabled);
             public bool IsUnmet => Legacy != null
-                ? Legacy.HasLevelCap && Legacy.IsActive && Legacy.DisplayDayStreak < Legacy.LevelCapStreakRequired
+                ? Legacy.HasLevelCap && Legacy.IsActive && !Legacy.IsPossible &&
+                  Legacy.DisplayDayStreak < Legacy.LevelCapStreakRequired
                 : Enabled && !Escalation!.LiftedAt.HasValue &&
                   (Escalation.RequirementType == LevelCapRequirementType.NotSetUp || Amount < Escalation.RequiredAmount);
             public int Ceiling => CapCeilingExp(Level);
@@ -613,7 +614,8 @@ namespace Bannister.Services
         internal async Task<(bool leveledDown, int fromLevel, int toLevel, int expLost)>
             HandleStreakBreakLevelDownAsync(string username, string game, Activity activity)
         {
-            if (_db.IsReadOnly || !activity.HasLevelCap || !activity.LevelDownOnStreakBreak)
+            if (_db.IsReadOnly || activity.IsPossible || !activity.HasLevelCap ||
+                !activity.LevelDownOnStreakBreak)
             {
                 return (false, 0, 0, 0);
             }

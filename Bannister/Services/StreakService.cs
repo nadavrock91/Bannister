@@ -33,9 +33,16 @@ public class StreakService
     public async Task<List<StreakAttempt>> GetActiveStreaksAsync(string username, string game)
     {
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<StreakAttempt>()
+        var attempts = await conn.Table<StreakAttempt>()
             .Where(s => s.Username == username && s.Game == game && s.IsActive)
             .ToListAsync();
+        var possible = _db.IsReadOnly
+            ? await _db.ReadExistingColumnsAsync<Activity>(
+                "WHERE [Username] = ? AND [Game] = ? AND [IsPossible] = 1", username, game)
+            : await conn.Table<Activity>().Where(a => a.Username == username &&
+                a.Game == game && a.IsPossible).ToListAsync();
+        var possibleIds = possible.Select(a => a.Id).ToHashSet();
+        return attempts.Where(attempt => !possibleIds.Contains(attempt.ActivityId)).ToList();
     }
 
     /// <summary>
@@ -242,10 +249,11 @@ public class StreakService
 
         foreach (var streak in activeStreaks)
         {
+            if (!activityDict.TryGetValue(streak.ActivityId, out var activity) || activity.IsPossible)
+                continue;
             // Skip auto-increment streaks - they don't break from non-use
             // Also skip ShowStreakAsDaysSinceStarted - those track calendar days from StartedAt, not consecutive-use
-            if (activityDict.TryGetValue(streak.ActivityId, out var activity)
-                && (activity.IsStreakAutoIncrement || activity.ShowStreakAsDaysSinceStarted))
+            if (activity.IsStreakAutoIncrement || activity.ShowStreakAsDaysSinceStarted)
             {
                 continue;
             }
@@ -306,7 +314,8 @@ public class StreakService
         foreach (var streak in activeStreaks)
         {
             // Only auto-increment if activity has the flag
-            if (!activityDict.TryGetValue(streak.ActivityId, out var activity) || !activity.IsStreakAutoIncrement)
+            if (!activityDict.TryGetValue(streak.ActivityId, out var activity) ||
+                activity.IsPossible || !activity.IsStreakAutoIncrement)
             {
                 continue;
             }

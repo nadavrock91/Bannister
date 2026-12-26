@@ -1709,7 +1709,13 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             }
             else
             {
-                if (isStreakContainer)
+                if (activity.PendingStreakAttempt)
+                {
+                    await DisplayAlert("Possible activity saved",
+                        $"Streak tracking will start when this activity moves to Active ({activity.PendingStreakTargetDays} day target).",
+                        "OK");
+                }
+                else if (isStreakContainer)
                 {
                     await DisplayAlert("Streak Activity Created! 🔥",
                         "This is now a streak activity.\n\n" +

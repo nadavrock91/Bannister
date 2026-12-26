@@ -47,7 +47,7 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         _streaks = Application.Current?.Handler?.MauiContext?.Services.GetService<StreakService>();
 
         // Store original state
-        _wasStreakTracked = activity.IsStreakTracked;
+        _wasStreakTracked = activity.IsStreakTracked || activity.PendingStreakAttempt;
         _wasStreakContainer = activity.IsStreakContainer;
         _originalCategory = activity.Category ?? "Misc";
     }
@@ -100,14 +100,19 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         UpdateExpPreviews();
 
         // Set streak tracking
-        chkStreakTracked.IsChecked = _activity.IsStreakTracked;
-        txtStreakTargetDays.Text = (_activity.StreakTargetDays > 0 ? _activity.StreakTargetDays : 365).ToString();
-        txtStreakTargetDays.IsEnabled = _activity.IsStreakTracked;
-        txtStreakTotalDaysCap.Text = _activity.StreakTotalDaysCap.ToString();
-        txtStreakCapReachedNote.Text = _activity.StreakCapReachedNote ?? "";
-        txtStreakTotalDaysCap.IsEnabled = _activity.IsStreakTracked;
-        txtStreakCapReachedNote.IsEnabled = _activity.IsStreakTracked;
-        chkShowStreakAsDaysSinceStarted.IsChecked = _activity.ShowStreakAsDaysSinceStarted;
+        bool plannedStreak = _activity.IsStreakTracked || _activity.PendingStreakAttempt;
+        chkStreakTracked.IsChecked = plannedStreak;
+        txtStreakTargetDays.Text = (_activity.PendingStreakAttempt
+            ? _activity.PendingStreakTargetDays : _activity.StreakTargetDays).ToString();
+        txtStreakTargetDays.IsEnabled = plannedStreak;
+        txtStreakTotalDaysCap.Text = (_activity.PendingStreakAttempt
+            ? _activity.PendingStreakTotalDaysCap : _activity.StreakTotalDaysCap).ToString();
+        txtStreakCapReachedNote.Text = _activity.PendingStreakAttempt
+            ? _activity.PendingStreakCapReachedNote : _activity.StreakCapReachedNote;
+        txtStreakTotalDaysCap.IsEnabled = plannedStreak;
+        txtStreakCapReachedNote.IsEnabled = plannedStreak;
+        chkShowStreakAsDaysSinceStarted.IsChecked = _activity.PendingStreakAttempt
+            ? _activity.PendingStreakShowAsDaysSinceStarted : _activity.ShowStreakAsDaysSinceStarted;
 
         // Set possible status
         chkIsPossible.IsChecked = _activity.IsPossible;
@@ -941,9 +946,11 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                 bool confirm = await DisplayAlert(
                     "Convert to Streak Activity?",
                     $"This will:\n" +
-                    $"• Make '{activityName}' its own category\n" +
+                    $"• Make '{(_activity.IsImageOnly ? ActivityNameView.Text(_activity) : activityName)}' its own category when active\n" +
                     $"• Track each day as a streak attempt\n" +
-                    $"• Start your first attempt automatically\n\n" +
+                    (chkIsPossible.IsChecked
+                        ? "• Save these settings until the activity is moved to Active\n\n"
+                        : "• Start your first attempt automatically\n\n") +
                     $"Continue?",
                     "Convert",
                     "Cancel");
@@ -1008,6 +1015,8 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             _activity.StreakTargetDays = newStreakTracked ? streakTargetDays : 365;
             _activity.StreakTotalDaysCap = int.TryParse(txtStreakTotalDaysCap.Text, out int cap) ? Math.Max(0, cap) : 0;
             _activity.StreakCapReachedNote = txtStreakCapReachedNote.Text?.Trim() ?? "";
+            if (_activity.PendingStreakAttempt && !newStreakTracked)
+                CappedPossibleService.ClearPendingStreak(_activity);
 
             // Only update habit target if not a streak container
             if (!_activity.IsStreakContainer)

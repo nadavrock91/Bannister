@@ -37,6 +37,134 @@ public sealed class CappedPossibleService(
         activity.CappedPossiblePromptPending = true;
     }
 
+    public static void ParkStreak(Activity activity)
+    {
+        if (!activity.IsPossible || !activity.IsStreakTracked) return;
+        activity.PendingStreakAttempt = true;
+        activity.PendingStreakTargetDays = activity.StreakTargetDays;
+        activity.PendingStreakTotalDaysCap = activity.StreakTotalDaysCap;
+        activity.PendingStreakCapReachedNote = activity.StreakCapReachedNote;
+        activity.PendingStreakCategory = activity.IsStreakContainer ? activity.Category : activity.Name;
+        activity.PendingStreakOriginalCategory = activity.IsStreakContainer &&
+            !string.IsNullOrWhiteSpace(activity.OriginalCategory)
+            ? activity.OriginalCategory : activity.Category;
+        activity.PendingStreakAutoIncrement = activity.IsStreakAutoIncrement;
+        activity.PendingStreakShowAsDaysSinceStarted = activity.ShowStreakAsDaysSinceStarted;
+        activity.Category = string.IsNullOrWhiteSpace(activity.PendingStreakOriginalCategory)
+            ? "Misc" : activity.PendingStreakOriginalCategory;
+        activity.IsStreakTracked = false;
+        activity.IsStreakContainer = false;
+        activity.IsStreakAutoIncrement = false;
+        activity.ShowStreakAsDaysSinceStarted = false;
+    }
+
+    public static void RestoreStreak(Activity activity)
+    {
+        if (!activity.PendingStreakAttempt) return;
+        activity.OriginalCategory = string.IsNullOrWhiteSpace(activity.PendingStreakOriginalCategory)
+            ? activity.Category : activity.PendingStreakOriginalCategory;
+        activity.Category = string.IsNullOrWhiteSpace(activity.PendingStreakCategory)
+            ? activity.Name : activity.PendingStreakCategory;
+        activity.StreakTargetDays = activity.PendingStreakTargetDays > 0 ? activity.PendingStreakTargetDays : 365;
+        activity.StreakTotalDaysCap = activity.PendingStreakTotalDaysCap;
+        activity.StreakCapReachedNote = activity.PendingStreakCapReachedNote;
+        activity.IsStreakAutoIncrement = activity.PendingStreakAutoIncrement;
+        activity.ShowStreakAsDaysSinceStarted = activity.PendingStreakShowAsDaysSinceStarted;
+        activity.IsStreakTracked = true;
+        activity.IsStreakContainer = true;
+        activity.PendingStreakAttempt = false;
+        activity.PendingStreakTargetDays = 0;
+        activity.PendingStreakTotalDaysCap = 0;
+        activity.PendingStreakCapReachedNote = "";
+        activity.PendingStreakCategory = "";
+        activity.PendingStreakOriginalCategory = "";
+        activity.PendingStreakAutoIncrement = false;
+        activity.PendingStreakShowAsDaysSinceStarted = false;
+    }
+
+    public static void ClearPendingStreak(Activity activity)
+    {
+        activity.PendingStreakAttempt = false;
+        activity.PendingStreakTargetDays = 0;
+        activity.PendingStreakTotalDaysCap = 0;
+        activity.PendingStreakCapReachedNote = "";
+        activity.PendingStreakCategory = "";
+        activity.PendingStreakOriginalCategory = "";
+        activity.PendingStreakAutoIncrement = false;
+        activity.PendingStreakShowAsDaysSinceStarted = false;
+    }
+
+    private static bool IsEmptyParkableAttempt(SQLite.SQLiteConnection conn, Activity activity)
+    {
+        if (!activity.IsActive || !activity.IsPossible ||
+            !(activity.IsStreakTracked && activity.IsStreakContainer || activity.PendingStreakAttempt) ||
+            activity.TimesCompleted != 0 ||
+            activity.DisplayDayStreak != 0 || activity.LastDisplayDayUsed != null)
+            return false;
+        var attempts = conn.Table<StreakAttempt>().Where(row => row.Username == activity.Username &&
+            row.Game == activity.Game && row.ActivityId == activity.Id).ToList();
+        if (attempts.Count != 1) return false;
+        var attempt = attempts[0];
+        if (attempt.AttemptNumber != 1 || attempt.DaysAchieved != 0 || attempt.EndedAt != null ||
+            attempt.LastUsedDate?.Date != attempt.StartedAt?.Date) return false;
+        var logs = conn.Table<StreakLog>().Where(row => row.StreakAttemptId == attempt.Id).ToList();
+        if (logs.Count != 1 || logs[0].ChangeType != "created") return false;
+        if (conn.Table<StreakTargetCompletion>().Any(row => row.StreakAttemptId == attempt.Id)) return false;
+        if (conn.Table<ExpLog>().Any(row => row.Username == activity.Username &&
+            row.Game == activity.Game && row.ActivityId == activity.Id)) return false;
+        return true;
+    }
+
+    public async Task<List<Activity>> RepairableStreaksAsync(string username, string gameId)
+    {
+        if (database.IsReadOnly) return [];
+        var conn = await database.GetConnectionAsync();
+        var candidates = await conn.Table<Activity>().Where(row => row.Username == username &&
+            row.Game == gameId && row.IsPossible && row.IsStreakTracked).ToListAsync();
+        var eligible = new List<Activity>();
+        await conn.RunInTransactionAsync(db =>
+        {
+            foreach (var activity in candidates)
+                if (IsEmptyParkableAttempt(db, activity)) eligible.Add(activity);
+        });
+        return eligible;
+    }
+
+    public async Task<bool> ParkEmptyStreakAsync(int activityId)
+    {
+        if (database.IsReadOnly) return false;
+        var conn = await database.GetConnectionAsync();
+        bool repaired = false;
+        await conn.RunInTransactionAsync(db =>
+        {
+            var activity = db.Table<Activity>().FirstOrDefault(row => row.Id == activityId);
+            if (activity == null || !IsEmptyParkableAttempt(db, activity)) return;
+            var attempt = db.Table<StreakAttempt>().First(row => row.ActivityId == activityId &&
+                row.Username == activity.Username && row.Game == activity.Game);
+            ParkStreak(activity);
+            db.Update(activity);
+            db.Execute("DELETE FROM streak_logs WHERE StreakAttemptId = ?", attempt.Id);
+            db.Delete(attempt);
+            repaired = true;
+        });
+        return repaired;
+    }
+
+    public async Task SuspendStreakAsync(Activity activity)
+    {
+        if (database.IsReadOnly || !activity.IsPossible || !activity.PendingStreakAttempt) return;
+        if (await ParkEmptyStreakAsync(activity.Id)) return;
+        var conn = await database.GetConnectionAsync();
+        var attempts = await conn.Table<StreakAttempt>().Where(row => row.Username == activity.Username &&
+            row.Game == activity.Game && row.ActivityId == activity.Id && row.IsActive).ToListAsync();
+        foreach (var attempt in attempts)
+        {
+            attempt.IsActive = false;
+            attempt.EndedAt = DateTime.UtcNow;
+            await conn.UpdateAsync(attempt);
+        }
+    }
+
     public async Task<List<Activity>> WaitingAsync(string username, string gameId)
     {
         if (database.IsReadOnly) return [];
@@ -69,7 +197,7 @@ public sealed class CappedPossibleService(
     {
         if (!activity.IsStreakTracked || !activity.IsStreakContainer) return;
         var attempts = await streaks.GetStreakAttemptsAsync(activity.Username, activity.Game, activity.Id);
-        if (attempts.Count == 0)
+        if (!attempts.Any(attempt => attempt.IsActive))
             await streaks.StartNewStreakAsync(activity.Username, activity.Game, activity.Id, activity.Name);
     }
 
@@ -79,6 +207,7 @@ public sealed class CappedPossibleService(
         if (!activity.IsPossible || activity.CappedPossibleLevel <= 0) return;
         activity.IsPossible = false;
         ClearReason(activity);
+        RestoreStreak(activity);
         await (await database.GetConnectionAsync()).UpdateAsync(activity);
         await StartStreakIfNeededAsync(activity);
     }

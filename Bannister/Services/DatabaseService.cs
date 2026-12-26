@@ -823,6 +823,14 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleIsEscalation INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossiblePromptPending INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN CappedPossibleReleaseNotified INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakAttempt INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakTargetDays INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakTotalDaysCap INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakCapReachedNote TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakCategory TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakOriginalCategory TEXT NOT NULL DEFAULT ''"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakAutoIncrement INTEGER NOT NULL DEFAULT 0"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN PendingStreakShowAsDaysSinceStarted INTEGER NOT NULL DEFAULT 0"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE games ADD COLUMN MoveNewActivitiesToPossibleWhileCapped INTEGER NULL"); } catch { }
             // NULL is the intentional default: no contribution limit for existing activities.
             await _db!.ExecuteAsync("UPDATE game_activities SET StopsContributingAtLevel = NULL WHERE StopsContributingAtLevel IS NULL");
