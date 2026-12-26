@@ -37,6 +37,7 @@ public partial class ActivityGamePage
             if (Height > 0) controls.HeightRequest = Math.Max(260, Height * 0.7);
         };
         stack.Children.Add(controls);
+        stack.Children.Add(BuildEscalationTimerPanelMobile());
 
         // Charts (before activities on mobile so they're visible)
         var chartsPanel = BuildChartsPanel();
@@ -201,6 +202,11 @@ public partial class ActivityGamePage
         stack.Children.Add(btnManage);
 
         AddLevelCapsButton(stack);
+        var btnEscalations = (new Button { Text = "Escalations", CornerRadius = 8, FontSize = 13 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        btnEscalations.Clicked += OnEscalationsClicked;
+        stack.Children.Add(btnEscalations);
         AddLevelMeaningButton(stack);
         stack.Children.Add(BuildInterviewGameButton());
         AddExpCalibrationButton(stack);

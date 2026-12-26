@@ -664,6 +664,7 @@ public partial class ActivityGamePage
             HeightRequest = 24
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         _escalationResetButton.Clicked += OnEscalationResetClicked;
+        _escalationResetButton.IsEnabled = !_db.IsReadOnly;
         Grid.SetColumn(_escalationResetButton, 1);
         headerGrid.Children.Add(_escalationResetButton);
 
@@ -744,6 +745,13 @@ public partial class ActivityGamePage
             HorizontalTextAlignment = TextAlignment.Center
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3, classifyPageText: true);
         stack.Children.Add(infoLabel);
+
+        var historyButton = (new Button { Text = "Escalations", FontSize = 12,
+            Padding = new Thickness(4, 2) })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        historyButton.Clicked += OnEscalationsClicked;
+        stack.Children.Add(historyButton);
 
         _escalationTimerFrame.Content = stack;
         return _escalationTimerFrame;
@@ -833,6 +841,7 @@ public partial class ActivityGamePage
             Padding = 0
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         _escalationResetButton.Clicked += OnEscalationResetClicked;
+        _escalationResetButton.IsEnabled = !_db.IsReadOnly;
         Grid.SetColumn(_escalationResetButton, 2);
         Grid.SetRow(_escalationResetButton, 0);
         grid.Children.Add(_escalationResetButton);
@@ -996,9 +1005,8 @@ public partial class ActivityGamePage
             }
             else
             {
-                // User claims they escalated - just reset timer
-                await _games.ResetMeaningfulEscalationAsync(_auth.CurrentUsername, _game.GameId);
-                await UpdateEscalationTimerAsync();
+                // Record the escalation before advancing the timer.
+                await LogEscalationAsync();
             }
         }
     }
@@ -1032,32 +1040,31 @@ public partial class ActivityGamePage
     /// <summary>
     /// Handle manual reset button click
     /// </summary>
-    private async void OnEscalationResetClicked(object? sender, EventArgs e)
+    private async Task<bool> LogEscalationAsync()
     {
-        System.Diagnostics.Debug.WriteLine(">>> Reset button clicked");
-        if (_game == null) return;
-
-        bool confirmed = await DisplayAlert(
-            "Reset Escalation Timer?",
-            "Have you meaningfully escalated your goals?\n\n" +
-            $"This will reset the timer back to {_game.EscalationDurationDays} days.",
-            "Yes, I have!",
-            "Cancel"
-        );
-
-        if (confirmed)
+        if (_game == null || _db.IsReadOnly) return false;
+        var history = Application.Current?.Handler?.MauiContext?.Services.GetService<EscalationHistoryService>();
+        if (history == null) return false;
+        bool saved = await EscalationLogForm.ShowAsync(this, _auth, _games, _activities,
+            _privacyMode, history, _db, _game.GameId, "game-timer");
+        if (saved)
         {
-            await _games.ResetMeaningfulEscalationAsync(_auth.CurrentUsername, _game.GameId);
+            _game = await _games.GetGameAsync(_auth.CurrentUsername, _game.GameId) ?? _game;
             await UpdateEscalationTimerAsync();
-
-            await DisplayAlert(
-                "Timer Reset",
-                $"Great work on your meaningful escalation! ✅\n\nTimer reset to {_game.EscalationDurationDays} days.",
-                "OK"
-            );
         }
+        return saved;
     }
 
+    private async void OnEscalationResetClicked(object? sender, EventArgs e) =>
+        await LogEscalationAsync();
+
+    private async void OnEscalationsClicked(object? sender, EventArgs e)
+    {
+        var history = Application.Current?.Handler?.MauiContext?.Services.GetService<EscalationHistoryService>();
+        if (history != null)
+            await Navigation.PushAsync(new EscalationsPage(_auth, _games, _activities,
+                _privacyMode, history, _db, _game?.GameId));
+    }
     /// <summary>
     /// Handle toggle button click (enable/disable timer)
     /// </summary>

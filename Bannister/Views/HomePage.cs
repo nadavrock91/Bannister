@@ -482,6 +482,10 @@ public class HomePage : Bannister.Views.ModeThemedPage
         _btnGames.Clicked += OnGamesClicked;
         navButtons.Add(("Games", _btnGames));
 
+        var btnEscalations = CreateButton("Escalations", ThemeKey.CardBackground, ThemeKey.HighlightIndigoText);
+        btnEscalations.Clicked += OnEscalationsClicked;
+        navButtons.Add(("Escalations", btnEscalations));
+
         _btnNewHabits = CreateButton("🌱 Habits", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
         _btnNewHabits.Clicked += OnNewHabitsClicked;
         navButtons.Add(("Habits", _btnNewHabits));
@@ -1016,6 +1020,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
             "Emotional Management" => OnEmotionalManagementClicked,
             "File Sorter" => OnFileSorterClicked,
             "Games" => OnGamesClicked,
+            "Escalations" => OnEscalationsClicked,
             "Habits" => OnNewHabitsClicked,
             "Ideas" => OnIdeasClicked,
             "Image Edit" => OnImageEditClicked,
@@ -2831,6 +2836,14 @@ public class HomePage : Bannister.Views.ModeThemedPage
         {
             _expiredActivitiesPromptChecked = false;
         }
+    }
+
+    private async void OnEscalationsClicked(object? sender, EventArgs e)
+    {
+        var history = Application.Current?.Handler?.MauiContext?.Services.GetService<EscalationHistoryService>();
+        if (history != null)
+            await Navigation.PushAsync(new EscalationsPage(_auth, _games, _activities,
+                _privacyMode, history, _db));
     }
 
     private async void OnGamesClicked(object? sender, EventArgs e)

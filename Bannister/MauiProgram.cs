@@ -92,6 +92,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<OperationApplierService>();
         builder.Services.AddSingleton<PendingActivityIdeaService>();
         builder.Services.AddSingleton<GameService>();
+        builder.Services.AddSingleton<EscalationHistoryService>();
         builder.Services.AddSingleton<ActivityService>();
         builder.Services.AddSingleton<CappedPossibleService>();
         builder.Services.AddSingleton<ActivitySuggestionService>();

@@ -220,6 +220,19 @@ public class GamesListPage : Bannister.Views.ModeThemedPage
                 new LevelCapsPage(_auth, _games, _activities, _exp, _db, _privacyMode, _escalationCaps));
         mainStack.Children.Add(btnLevelCaps);
 
+        var btnEscalations = (new Button { Text = "Escalations", CornerRadius = 8,
+            HeightRequest = 44, Margin = new Thickness(0, 4, 0, 0) })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        btnEscalations.Clicked += async (_, _) =>
+        {
+            var history = Application.Current?.Handler?.MauiContext?.Services.GetService<EscalationHistoryService>();
+            if (history != null)
+                await Navigation.PushAsync(new EscalationsPage(_auth, _games, _activities,
+                    _privacyMode, history, _db));
+        };
+        mainStack.Children.Add(btnEscalations);
+
         // ===== GROUPINGS SECTION =====
         mainStack.Children.Add((new BoxView
         {
