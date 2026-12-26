@@ -43,16 +43,16 @@
             <!-- Fixed EXP Section -->
             <VerticalStackLayout x:Name="fixedExpSection" Spacing="8">
                 <Label Text="Meaningful until level (1–100)" FontAttributes="Bold" />
-                <Label Text="Up to which level does this activity still meaningfully move you forward? Higher = more EXP." TextColor="{DynamicResource ModePageText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
-                <Entry x:Name="txtMeaningfulLevel" Keyboard="Numeric" Text="20" WidthRequest="100" TextChanged="OnExpFieldChanged" />
+                <Label Text="How long this activity develops you. This is not an automatic EXP cutoff." TextColor="{DynamicResource ModePageText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
+                <Editor x:Name="txtMeaningfulLevel" Keyboard="Numeric" Text="20" WidthRequest="100" AutoSize="TextChanges" TextChanged="OnExpFieldChanged" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText" />
                 <Label x:Name="lblExpPreview" Text="→ Each completion gives +40 EXP" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
                 <HorizontalStackLayout Spacing="12">
                     <Switch x:Name="switchCustomExp" Toggled="OnCustomExpToggled" />
                     <Label x:Name="lblCustomExpState" Text="Off" TextColor="{DynamicResource ModePageText2}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
-                    <Label Text="Custom EXP amount" TextColor="{DynamicResource ModePageText1}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
+                    <Label Text="EXP per completion: Set explicitly (off = Derived from level, level × 2)" TextColor="{DynamicResource ModePageText1}" VerticalOptions="Center" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
                 </HorizontalStackLayout>
                 <VerticalStackLayout x:Name="customExpSection" IsVisible="False">
-                    <Entry x:Name="txtFixedExp" Keyboard="Numeric" Placeholder="Fixed EXP" TextChanged="OnExpFieldChanged" />
+                    <Editor x:Name="txtFixedExp" Keyboard="Numeric" Placeholder="EXP per completion" AutoSize="TextChanges" TextChanged="OnExpFieldChanged" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" PlaceholderColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText,PlaceholderColor=InputText" />
                 </VerticalStackLayout>
             </VerticalStackLayout>
 
@@ -77,7 +77,7 @@
             <!-- Streak Tracking -->
             <VerticalStackLayout Spacing="8">
                 <Label Text="Stops giving EXP at level (optional, 1–100)" TextColor="{DynamicResource ModePageText1}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText1" />
-                <Entry x:Name="txtStopContributing" Keyboard="Numeric" Placeholder="Empty = no limit" TextChanged="OnExpFieldChanged" />
+                <Editor x:Name="txtStopContributing" Keyboard="Numeric" Placeholder="Empty = no limit" AutoSize="TextChanges" TextChanged="OnExpFieldChanged" BackgroundColor="{DynamicResource ModeInputBackground}" TextColor="{DynamicResource ModeInputText}" PlaceholderColor="{DynamicResource ModeInputText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=InputBackground,TextColor=InputText,PlaceholderColor=InputText" />
                 <Button x:Name="btnSameAsMeaningful" Text="Same as meaningful level" Clicked="OnSameAsMeaningful" BackgroundColor="{DynamicResource ModeSecondaryButtonBackground}" TextColor="{DynamicResource ModeButtonPrimaryText}" theme:ThemeColorExtensions.NamedColorProperties="BackgroundColor=SecondaryButtonBackground,TextColor=ButtonPrimaryText" />
                 <Label Text="From this game level on, completions still count but give 0 EXP." TextColor="{DynamicResource ModePageText2}" theme:ThemeColorExtensions.NamedColorProperties="TextColor=PageText2" />
                 <FlexLayout Wrap="Wrap">

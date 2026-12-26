@@ -78,7 +78,8 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
         chkCalibrationLocked.IsEnabled = calibrationDb != null && !calibrationDb.IsReadOnly;
         txtMeaningfulLevel.Text = Math.Clamp(_activity.MeaningfulUntilLevel, 1, 100).ToString();
         txtFixedExp.Text = _activity.RewardType == "Fixed" ? _activity.ExpGain.ToString() : "";
-        switchCustomExp.IsToggled = _activity.RewardType == "Fixed" && _activity.IsCustomExpOverride;
+        switchCustomExp.IsToggled = _activity.RewardType == "Fixed" &&
+            (_activity.IsCustomExpOverride || !ExpAwarder.UsesMeaningfulLevelFormula(_activity));
         lblCustomExpState.Text = switchCustomExp.IsToggled ? "On" : "Off";
         customExpSection.IsVisible = switchCustomExp.IsToggled;
         txtStopContributing.Text = _activity.StopsContributingAtLevel?.ToString() ?? "";
@@ -472,9 +473,10 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             }, _previewGameLevel);
             string stoppedNow = stop is int stopLevel && _previewGameLevel >= stopLevel
                 ? $" (currently 0: stopped at Lv {stopLevel})" : "";
-            lblExpPreview.Text = switchCustomExp.IsToggled
-                ? $"Custom amount in use · each completion gives {amount:+#;-#;0} EXP{stoppedNow}"
-                : $"→ Each completion gives {amount:+#;-#;0} EXP{stoppedNow}";
+            lblExpPreview.Text = $"Meaningful until Lv {meaningful} · {fixedExp} EXP per completion " +
+                $"({(switchCustomExp.IsToggled ? "Set explicitly" : "Derived from level")}) · " +
+                $"stops at {(stop?.ToString() ?? "none")} (optional suggestion: Lv {meaningful}). " +
+                $"Current award after multiplier: {amount:+#;-#;0} EXP{stoppedNow}";
         }
         else lblExpPreview.Text = "Enter a meaningful level 1–100 and, if Custom is on, a whole-number EXP amount.";
         if (double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) &&
@@ -848,6 +850,12 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             stopLevel = parsedStop;
         }
         _activity.StopsContributingAtLevel = stopLevel;
+        bool wasPenalty = _activity.ExpGain < 0 ||
+            (_activity.RewardType == "PercentOfLevel" && _activity.PercentOfLevel < 0) ||
+            string.Equals(_activity.Category, "Negative", StringComparison.OrdinalIgnoreCase);
+        bool legacyUnmarkedFixed = _activity.RewardType == "Fixed" &&
+            !_activity.IsCustomExpOverride && !ExpAwarder.UsesMeaningfulLevelFormula(_activity);
+        int originalExpGain = _activity.ExpGain;
 
         if (isPercentType)
         {
@@ -869,6 +877,11 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
             _activity.PercentOfLevel = percent;
             _activity.PercentCutoffLevel = cutoff;
             _activity.ExpGain = 0; // Dynamic calculation
+            if (wasPenalty && percent >= 0)
+            {
+                await DisplayAlert("Penalty reward", "A penalty must keep a negative percent.", "OK");
+                return;
+            }
         }
         else
         {
@@ -880,7 +893,6 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                 return;
             }
             _activity.MeaningfulUntilLevel = meaningful;
-            _activity.IsCustomExpOverride = switchCustomExp.IsToggled;
             if (switchCustomExp.IsToggled)
             {
                 if (!int.TryParse((txtFixedExp.Text ?? "").ReplaceLineEndings("\n"), out int fixedExp))
@@ -889,8 +901,18 @@ public partial class EditActivityPage : Bannister.Views.ModeThemedPage
                     return;
                 }
                 _activity.ExpGain = fixedExp;
+                _activity.IsCustomExpOverride = !(legacyUnmarkedFixed && fixedExp == originalExpGain);
             }
-            else _activity.ExpGain = ExpAwarder.FixedExpForMeaningfulLevel(meaningful);
+            else
+            {
+                _activity.ExpGain = ExpAwarder.FixedExpForMeaningfulLevel(meaningful);
+                _activity.IsCustomExpOverride = false;
+            }
+            if (wasPenalty && _activity.ExpGain >= 0)
+            {
+                await DisplayAlert("Penalty reward", "A penalty must keep a negative explicit EXP amount.", "OK");
+                return;
+            }
         }
 
         string? expError = ExpAwarder.ValidateExpSettings(_activity.RewardType,

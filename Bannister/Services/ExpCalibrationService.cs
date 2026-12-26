@@ -9,7 +9,7 @@ namespace Bannister.Services;
 public sealed class ExpCalibrationService(
     DatabaseService db, ExpService exp, ActivityService activities,
     EscalationCapService escalationCaps, LevelMeaningService meanings, ExpAwarder awarder,
-    PrivacyModeService privacy)
+    PrivacyModeService privacy, ExpAuditService auditService)
 {
     public static string ActivityDisplayName(Activity activity)
     {
@@ -48,7 +48,8 @@ public sealed class ExpCalibrationService(
         }
     }
 
-    public async Task<string> BuildPromptAsync(Game game, bool meaningfulLevelOnly = false)
+    public async Task<string> BuildPromptAsync(Game game, bool meaningfulLevelOnly = false,
+        bool relevanceAndReward = false)
     {
         var tiers = await meanings.GetTiersAsync(game.Username, game.GameId);
         if (tiers.Count != 10)
@@ -81,10 +82,35 @@ public sealed class ExpCalibrationService(
         var periods = (await ReadCapPeriodsAsync(conn, game.Username, game.GameId, db.IsReadOnly))
             .Where(period => period.IsEscalation ? !hiddenCapIds.Contains(period.CapId) :
                 !hiddenActivityIds.Contains(period.CapId)).ToList();
+        if (relevanceAndReward)
+        {
+            var audit = await auditService.BuildAsync(game);
+            var prompt = new StringBuilder();
+            prompt.AppendLine("Evaluate separately how long each Fixed activity develops me (relevance) and its EXP per completion (reward weight). Relevance is a hint for an optional hard stop; it does not automatically taper or stop EXP. Consider aggregate shares, repetition and overlap. Bannister computes projected EXP; do not do arithmetic yourself. No other settings change. Penalty rewards must remain negative and explicit.");
+            prompt.AppendLine($"Game: {game.DisplayName} (key {game.GameId}). Blind assessment: {(audit.BlindAssessment is null ? "none" : $"Lv {audit.BlindAssessment.MinLevel}-{audit.BlindAssessment.MaxLevel}, likely {audit.BlindAssessment.LikelyLevel}, {audit.BlindAssessment.Confidence}")}.");
+            prompt.AppendLine("Level meaning ladder:");
+            foreach (var tier in tiers)
+                prompt.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | {tier.InRealLife} | {tier.Example}");
+            prompt.AppendLine("Context Game data points:");
+            foreach (var point in points)
+                prompt.AppendLine($"- Priority {point.Priority}: {point.Text}");
+            prompt.AppendLine("EXP audit. Recorded award rows and the current completion counter are different measures. Shares are of game EXP:");
+            foreach (var row in audit.Rows.Where(row => activityRows.Any(activity => activity.Id == row.Activity.Id) && row.Activity.RewardType == "Fixed"))
+            {
+                var activity = row.Activity;
+                string modeLabel = activity.IsCustomExpOverride || !ExpAwarder.UsesMeaningfulLevelFormula(activity) ? "EXPLICIT" : "DERIVED";
+                prompt.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | relevance Lv {activity.MeaningfulUntilLevel} | {modeLabel} | {activity.ExpGain} EXP per completion | {row.AwardRows} recorded award rows | {row.CompletionCounter} current completion counter | {row.CurrentExp} EXP | {row.CurrentShare:F1}% share | {row.RetainedRows} rows kept at recorded amount | {(IsPenalty(activity, logs) ? "PENALTY: negative explicit reward only" : "")}");
+            }
+            prompt.AppendLine("Return only these pipe rows; no Markdown, embedded pipes or line breaks inside fields:");
+            prompt.AppendLine($"GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
+            prompt.AppendLine("REWARD|activity ID|activity name exactly as listed|meaningful level 1-100|DERIVED or EXPLICIT|AUTO for DERIVED, or signed whole-number EXP for EXPLICIT|one-line reason");
+            prompt.AppendLine("DERIVED sets EXP per completion to meaningful level × 2. EXPLICIT uses the proposed EXP amount independently. The hard stop stays unchanged. For a penalty use EXPLICIT and a negative amount. Include only activities you want to change.");
+            return prompt.ToString();
+        }
         if (meaningfulLevelOnly)
         {
             var levelPrompt = new StringBuilder();
-            levelPrompt.AppendLine("Recommend only a MeaningfulUntilLevel (1-100) for non-penalty activities in this game. The app derives Fixed EXP gain as level × 2. Penalty activities are excluded and must not receive LEVEL rows. Do not recommend changes to any other activity setting. Do not invent activities. Recorded award rows are not the same as completions; the current completion counter is separate and may include awards with multiple rows.");
+            levelPrompt.AppendLine("Recommend only a MeaningfulUntilLevel (1-100) for non-penalty activities in this game. Derived Fixed rewards become level × 2 EXP per completion; Explicit and legacy stored amounts stay unchanged. Penalty activities are excluded and must not receive LEVEL rows. Do not recommend changes to any other activity setting. Do not invent activities. Recorded award rows are not the same as completions; the current completion counter is separate and may include awards with multiple rows.");
             levelPrompt.AppendLine($"Game: {game.DisplayName} (key {game.GameId}); current Lv {level}; total EXP {total}.");
             levelPrompt.AppendLine("Level meaning ladder:");
             foreach (var tier in tiers)

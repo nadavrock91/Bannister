@@ -21,6 +21,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private readonly Picker _scope;
     private const string ScopePreference = "exp_calibration_scope";
     private bool MeaningfulOnly => _scope.IsVisible && _scope.SelectedIndex == 1;
+    private bool RelevanceReward => _scope.IsVisible && _scope.SelectedIndex == 2;
     private List<ExpCalibrationIteration> _history = [];
     private Dictionary<int, Activity> _displayActivities = [];
     private DataGridView? _grid;
@@ -39,7 +40,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         _scope = new Picker { Title = "Calibration scope", IsVisible = DeviceInfo.Platform == DevicePlatform.WinUI && !_db.IsReadOnly };
         _scope.Items.Add("Full calibration");
         _scope.Items.Add("Meaningful until level only");
-        _scope.SelectedIndex = Preferences.Default.Get(ScopePreference, 0) == 1 ? 1 : 0;
+        _scope.Items.Add("Relevance and reward");
+        _scope.SelectedIndex = Math.Clamp(Preferences.Default.Get(ScopePreference, 0), 0, 2);
         _scope.SelectedIndexChanged += (_, _) => Preferences.Default.Set(ScopePreference, _scope.SelectedIndex);
         _scope.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
@@ -173,7 +175,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             }
             if (!await LlmExportVisibilityPrompt.ConfirmAsync(this, _game, _meanings,
                 Resolve<ActivityService>(), Resolve<PrivacyModeService>(), _ => true)) return;
-            var prompt = await _calibration.BuildPromptAsync(_game, MeaningfulOnly);
+            var prompt = await _calibration.BuildPromptAsync(_game, MeaningfulOnly, RelevanceReward);
             if (await ClipboardFeedback.CopyAsync(this, prompt, "Calibration prompt copied to clipboard."))
                 _status.Text = "Prompt copied. Paste it into your LLM, then click Paste recommendations.";
         }
@@ -204,6 +206,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         IReadOnlyList<string> levelWarnings = [];
         int ignoredLocked = 0;
         bool meaningfulOnly = initialRows == null && MeaningfulOnly;
+        bool relevanceReward = initialRows == null && RelevanceReward;
         try
         {
             await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<ExpCalibrationChange>
@@ -213,6 +216,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 PasteTitle = "Paste EXP calibration",
                 PasteInstructions = meaningfulOnly
                     ? $"Paste the GAME and LEVEL rows for {_game.DisplayName}."
+                    : relevanceReward ? $"Paste the GAME and REWARD rows for {_game.DisplayName}."
                     : $"Paste the GAME, ASSESS and EXP rows for {_game.DisplayName}.",
                 ValidateBeforeReviewAsync = answer => LlmImportHeader.ValidateAsync(answer, "GAME",
                     _game.GameId, _game.DisplayName, "Game mismatch", "Unverified game",
@@ -222,10 +226,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 Parse = answer => ParseForScope(answer),
                 ShowReview = true, ReviewTitle = "Review EXP recommendations",
                 ReviewIntroText = () => meaningfulOnly
-                    ? "Only the meaningful level and its derived EXP gain change. Explicit Custom overrides require a switch. " +
+                    ? "Only relevance changes; Derived rewards also change to level × 2. Explicit and legacy amounts keep their EXP unless you choose to switch mode. " +
                         $"{penaltyIds.Count} penalty activities excluded; their rewards stay unchanged. " +
                         $"{activityRows.Values.Count(activity => activity.RewardType == "Fixed" && activity.IsCustomExpOverride)} explicitly marked Custom in this game." +
                         (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : "") +
+                        (levelWarnings.Count > 0 ? "\nSkipped rows:\n" + string.Join("\n", levelWarnings) : "")
+                    : relevanceReward ? "Relevance and EXP per completion change separately. Stop level, multiplier and percent stay unchanged." +
                         (levelWarnings.Count > 0 ? "\nSkipped rows:\n" + string.Join("\n", levelWarnings) : "")
                     : assessment + (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : ""),
                 ReviewBulkActions = meaningfulOnly
@@ -257,6 +263,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                         {
                             foreach (var row in rows) row.ClearStalePercent = false;
                         })]
+                    : relevanceReward ? []
                     : [new LlmTableReviewBulkAction<ExpCalibrationChange>("Set all Fixed percents to 0", (rows, checkedRows) =>
                         {
                             for (int index = 0; index < rows.Count; index++)
@@ -266,10 +273,14 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                                 checkedRows[index] = Validate(rows[index], activityRows) == null;
                             }
                         })],
-                ReviewPrimaryText = row => meaningfulOnly
+                ReviewPrimaryText = row => relevanceReward
+                    ? $"{SafeName(row.ActivityId, row.ActivityName)}: relevance Lv {activityRows[row.ActivityId].MeaningfulUntilLevel} to {RewardLevel(row)}; EXP {activityRows[row.ActivityId].ExpGain} to {RewardAmount(row)} per completion ({(row.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase) ? "Set explicitly" : "Derived from level")})"
+                    : meaningfulOnly
                     ? LevelReviewText(row, activityRows[row.ActivityId]).Replace(row.ActivityName, SafeName(row.ActivityId, row.ActivityName))
                     : $"{SafeName(row.ActivityId, row.ActivityName)}: {Format(activityRows[row.ActivityId])} → {Format(row)}",
-                ReviewSecondaryText = row => meaningfulOnly
+                ReviewSecondaryText = row => relevanceReward
+                    ? $"{row.Reason}; {awardCounts.GetValueOrDefault(row.ActivityId)} recorded award rows; {activityRows[row.ActivityId].TimesCompleted} current completion counter"
+                    : meaningfulOnly
                     ? LevelReviewStatus(row, activityRows[row.ActivityId]) +
                         (activityRows[row.ActivityId].RewardType == "Fixed" && activityRows[row.ActivityId].PercentOfLevel != 0
                             ? $" · Stored percent {activityRows[row.ActivityId].PercentOfLevel.ToString(CultureInfo.InvariantCulture)} is ignored" +
@@ -277,9 +288,10 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                                   row.SwitchCustomToLevelFirst) ? " and will be cleared" : " and left unchanged") : "") +
                         $" · {awardCounts.GetValueOrDefault(row.ActivityId)} recorded award rows · {activityRows[row.ActivityId].TimesCompleted} current completion counter"
                     : $"Target Lv {row.TargetLevel} · {row.Reason} · {awardCounts.GetValueOrDefault(row.ActivityId)} recorded award rows · {activityRows[row.ActivityId].TimesCompleted} current completion counter",
-                ReviewValidation = row => meaningfulOnly ? ValidateLevel(row, activityRows, penaltyIds) : Validate(row, activityRows),
+                ReviewValidation = row => meaningfulOnly ? ValidateLevel(row, activityRows, penaltyIds) : relevanceReward ? ValidateReward(row, activityRows, penaltyIds) : Validate(row, activityRows),
                 ReviewEditorWithValidationRefresh = meaningfulOnly
                     ? (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], EditLevel(row, activityRows[row.ActivityId], refresh))
+                    : relevanceReward ? (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], EditReward(row, refresh))
                     : (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], Edit(row, refresh)),
                 ApplyButtonText = "Preview selected",
                 ApplyAsync = async selected =>
@@ -288,7 +300,6 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                     {
                         var applicable = meaningfulOnly
                             ? selected.Where(row => !penaltyIds.Contains(row.ActivityId) && activityRows[row.ActivityId].RewardType == "Fixed" &&
-                                (!activityRows[row.ActivityId].IsCustomExpOverride || row.SwitchCustomToLevelFirst) &&
                                 (row.SwitchCustomToLevelFirst || row.ClearStalePercent ||
                                     row.FixedRewardDirective != activityRows[row.ActivityId].MeaningfulUntilLevel.ToString(CultureInfo.InvariantCulture))).ToList()
                             : selected.ToList();
@@ -299,7 +310,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                         }
                         foreach (var row in applicable)
                         {
-                            string? error = meaningfulOnly ? ValidateLevel(row, activityRows, penaltyIds) : Validate(row, activityRows);
+                            string? error = meaningfulOnly ? ValidateLevel(row, activityRows, penaltyIds) : relevanceReward ? ValidateReward(row, activityRows, penaltyIds) : Validate(row, activityRows);
                             if (error != null)
                             {
                                 await NoticeAsync("Invalid recommendation", $"{SafeName(row.ActivityId, row.ActivityName)}: {error}");
@@ -307,7 +318,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                             }
                         }
                         var preview = await _calibration.PreviewAsync(_game, applicable,
-                            meaningfulOnly ? "Meaningful until level only" : assessment);
+                            meaningfulOnly ? "Meaningful until level only" : relevanceReward ? "Relevance and reward" : assessment);
                         if (!await ShowPreviewAsync(preview)) return;
                         var iteration = await _awarder.ApplyCalibrationAsync(preview);
                         MarkImmediateRefresh(iteration.AfterLevel);
@@ -323,8 +334,14 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             LlmTableParseResult<ExpCalibrationChange> ParseForScope(string answer)
             {
                 string filtered = FilterLockedRecommendations(answer, activityRows,
-                    meaningfulOnly ? "LEVEL" : "EXP", out ignoredLocked);
+                    meaningfulOnly ? "LEVEL" : relevanceReward ? "REWARD" : "EXP", out ignoredLocked);
                 string note = $"Ignored {ignoredLocked} recommendation(s) for locked activities.";
+                if (relevanceReward)
+                {
+                    var reward = ParseRewards(filtered, activityRows, penaltyIds);
+                    levelWarnings = reward.Warnings ?? [];
+                    return ignoredLocked > 0 ? reward with { Warnings = [note, .. levelWarnings] } : reward;
+                }
                 if (!meaningfulOnly)
                 {
                     var full = Parse(filtered, activityRows, out assessment);
@@ -462,6 +479,105 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         return new(rows, [], warnings);
     }
 
+    private static LlmTableParseResult<ExpCalibrationChange> ParseRewards(string text,
+        Dictionary<int, Activity> activities, IReadOnlySet<int> penaltyIds)
+    {
+        var rows = new List<ExpCalibrationChange>();
+        var warnings = new List<string>();
+        var seen = new HashSet<int>();
+        string[] lines = text.ReplaceLineEndings("\n").Split('\n');
+        for (int index = 0; index < lines.Length; index++)
+        {
+            string line = lines[index].Trim();
+            if (!line.StartsWith("REWARD|", StringComparison.OrdinalIgnoreCase)) continue;
+            string[] fields = line.Split('|');
+            if (fields.Length != 7 || !int.TryParse(fields[1].Trim(), out int id) ||
+                !activities.TryGetValue(id, out var activity) || activity.IsCalibrationLocked ||
+                activity.RewardType != "Fixed" ||
+                !(string.Equals(fields[2].Trim(), ExpCalibrationService.ActivityDisplayName(activity), StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(fields[2].Trim(), activity.Name, StringComparison.OrdinalIgnoreCase)) ||
+                !int.TryParse(fields[3].Trim(), out int level) || level is < 1 or > 100 ||
+                string.IsNullOrWhiteSpace(fields[6]))
+            {
+                warnings.Add($"Line {index + 1}: invalid REWARD row, locked activity, or unmatched Fixed activity; skipped.");
+                continue;
+            }
+            string mode = fields[4].Trim();
+            string amount = fields[5].Trim();
+            if (!(mode.Equals("DERIVED", StringComparison.OrdinalIgnoreCase) && amount.Equals("AUTO", StringComparison.OrdinalIgnoreCase)) &&
+                !(mode.Equals("EXPLICIT", StringComparison.OrdinalIgnoreCase) && int.TryParse(amount, out _)))
+            {
+                warnings.Add($"Line {index + 1}: mode must be DERIVED|AUTO or EXPLICIT|whole-number EXP; skipped.");
+                continue;
+            }
+            if (penaltyIds.Contains(id) && (!mode.Equals("EXPLICIT", StringComparison.OrdinalIgnoreCase) ||
+                !int.TryParse(amount, out int negative) || negative >= 0))
+            {
+                warnings.Add($"Line {index + 1}: penalty #{id} needs a negative explicit reward; skipped.");
+                continue;
+            }
+            if (!seen.Add(id))
+            {
+                warnings.Add($"Line {index + 1}: duplicate activity #{id}; skipped.");
+                continue;
+            }
+            rows.Add(new ExpCalibrationChange
+            {
+                ActivityId = id, ActivityName = ExpCalibrationService.ActivityDisplayName(activity),
+                RewardType = "Fixed", RelevanceAndRewardOnly = true,
+                FixedRewardDirective = mode.Equals("DERIVED", StringComparison.OrdinalIgnoreCase)
+                    ? level.ToString(CultureInfo.InvariantCulture) : $"CUSTOM:{level}:{amount}",
+                PercentOfLevel = activity.PercentOfLevel, PercentCutoffLevel = activity.PercentCutoffLevel,
+                Multiplier = activity.Multiplier, StopLevelDirective = "KEEP", TargetLevel = 1,
+                Reason = fields[6].Trim()
+            });
+        }
+        return new(rows, [], warnings);
+    }
+
+    private static int RewardLevel(ExpCalibrationChange row) =>
+        ExpAwarder.ResolveFixedCalibrationReward(row, 1, out int level, out _) == null ? level : 0;
+
+    private static int RewardAmount(ExpCalibrationChange row) =>
+        ExpAwarder.ResolveFixedCalibrationReward(row, 1, out _, out int amount) == null ? amount : 0;
+
+    private static string? ValidateReward(ExpCalibrationChange row,
+        IReadOnlyDictionary<int, Activity> activities, IReadOnlySet<int> penaltyIds)
+    {
+        if (!activities.TryGetValue(row.ActivityId, out var activity) || activity.RewardType != "Fixed")
+            return "Fixed activity is no longer available.";
+        string? error = ExpAwarder.ResolveFixedCalibrationReward(row, activity.MeaningfulUntilLevel,
+            out _, out int amount);
+        if (error != null) return error;
+        if (penaltyIds.Contains(row.ActivityId) &&
+            (amount >= 0 || !row.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase)))
+            return "Penalty reward must remain negative and explicit.";
+        error = ExpAwarder.ValidateExpSettings("Fixed", amount, 0,
+            activity.PercentCutoffLevel, activity.Multiplier, activity.StopsContributingAtLevel);
+        if (error != null) return error;
+        return string.IsNullOrWhiteSpace(row.Reason) ? "A reason is required." : null;
+    }
+
+    private static View EditReward(ExpCalibrationChange row, Action refreshValidation)
+    {
+        var stack = new VerticalStackLayout { Spacing = 5 };
+        stack.Children.Add(Text("Meaningful level and reward: level 1-100 for derived, or CUSTOM:<level>:<EXP> for explicit", ThemeKey.CardText2, 12));
+        var value = (new Editor { Text = row.FixedRewardDirective, AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 48 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        value.TextChanged += (_, _) => { row.FixedRewardDirective = (value.Text ?? "").Trim(); refreshValidation(); };
+        stack.Children.Add(value);
+        stack.Children.Add(Text("Reason", ThemeKey.CardText2, 12));
+        var reason = (new Editor { Text = row.Reason, AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 48 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+        reason.TextChanged += (_, _) => { row.Reason = (reason.Text ?? "").Trim(); refreshValidation(); };
+        stack.Children.Add(reason);
+        return stack;
+    }
+
     private static string LevelReviewText(ExpCalibrationChange row, Activity activity)
     {
         if (activity.RewardType != "Fixed")
@@ -469,15 +585,19 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         if (!int.TryParse(row.FixedRewardDirective, NumberStyles.Integer, CultureInfo.InvariantCulture, out int level) ||
             level is < 1 or > 100)
             return $"{row.ActivityName}: invalid level";
-        return $"{row.ActivityName}: Lv {activity.MeaningfulUntilLevel} → Lv {level} · resulting {ExpAwarder.FixedExpForMeaningfulLevel(level)} EXP";
+        bool derived = !activity.IsCustomExpOverride && ExpAwarder.UsesMeaningfulLevelFormula(activity);
+        return $"{row.ActivityName}: relevance Lv {activity.MeaningfulUntilLevel} → Lv {level} · " +
+            (derived || row.SwitchCustomToLevelFirst
+                ? $"Derived EXP {activity.ExpGain} → {ExpAwarder.FixedExpForMeaningfulLevel(level)}"
+                : $"EXP stays {activity.ExpGain} (explicit/legacy)");
     }
 
     private static string LevelReviewStatus(ExpCalibrationChange row, Activity activity) =>
         activity.RewardType != "Fixed" ? "Non-fixed reward, not changed" :
         activity.IsCustomExpOverride && !row.SwitchCustomToLevelFirst
-            ? "Custom override, not changed" :
+            ? "Explicit EXP unchanged; relevance changes" :
         activity.IsCustomExpOverride ? "Custom override: switch to level-first enabled" :
-        !ExpAwarder.UsesMeaningfulLevelFormula(activity) ? $"Legacy EXP value {activity.ExpGain}, not marked Custom; level-first will replace it" : "Level-first";
+        !ExpAwarder.UsesMeaningfulLevelFormula(activity) ? $"Legacy EXP value {activity.ExpGain} retained; relevance changes" : "Derived from level";
 
     private static string? ValidateLevel(ExpCalibrationChange row, IReadOnlyDictionary<int, Activity> activities,
         IReadOnlySet<int> penaltyIds)
@@ -653,9 +773,15 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         foreach (var change in preview.Changes.Where(item => item.MeaningfulLevelOnly))
         {
             var level = int.Parse(change.FixedRewardDirective, CultureInfo.InvariantCulture);
-            body.Children.Add(Card($"{SafeName(change.ActivityId, change.ActivityName)}: Meaningful until Lv {level} · resulting {ExpAwarder.FixedExpForMeaningfulLevel(level)} EXP" +
-                (change.SwitchCustomToLevelFirst ? " · Custom override switched to level-first" : ""), 13));
+            var activity = _displayActivities[change.ActivityId];
+            bool derived = !activity.IsCustomExpOverride && ExpAwarder.UsesMeaningfulLevelFormula(activity);
+            body.Children.Add(Card($"{SafeName(change.ActivityId, change.ActivityName)}: Meaningful until Lv {level} · " +
+                (derived || change.SwitchCustomToLevelFirst
+                    ? $"derived {ExpAwarder.FixedExpForMeaningfulLevel(level)} EXP per completion"
+                    : $"{activity.ExpGain} EXP per completion unchanged"), 13));
         }
+        foreach (var change in preview.Changes.Where(item => item.RelevanceAndRewardOnly))
+            body.Children.Add(Card($"{SafeName(change.ActivityId, change.ActivityName)}: meaningful until Lv {RewardLevel(change)} · {RewardAmount(change)} EXP per completion ({(change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase) ? "Set explicitly" : "Derived from level")})", 13));
         body.Children.Add(Card($"Total EXP: {preview.BeforeTotalExp:N0} → {preview.AfterTotalExp:N0}", 16));
         body.Children.Add(Card($"Stored level: Lv {preview.BeforeLevel} → Lv {preview.AfterLevel} (tier: {preview.BeforeTier} → {preview.AfterTier})", 15));
         body.Children.Add(Card($"Effective level: Lv {preview.BeforeEffectiveLevel} → Lv {preview.AfterEffectiveLevel} · held EXP: {preview.BeforeHeldExp:N0} → {preview.AfterHeldExp:N0}", 14));

@@ -259,16 +259,37 @@ public sealed partial class ExpAwarder
         string? error = ResolveFixedCalibrationReward(change,
             activity.MeaningfulUntilLevel, out int meaningfulLevel, out int flatExp);
         if (error != null) throw new InvalidOperationException(error);
+        if ((activity.ExpGain < 0 || string.Equals(activity.Category, "Negative", StringComparison.OrdinalIgnoreCase)) &&
+            !change.MeaningfulLevelOnly && change.RewardType == "Fixed" && flatExp >= 0)
+            throw new InvalidOperationException($"Activity #{activity.Id} is a penalty; its reward must remain negative.");
         if (change.MeaningfulLevelOnly)
         {
             if (activity.RewardType != "Fixed")
                 throw new InvalidOperationException($"Activity #{activity.Id} is not a Fixed reward activity.");
             if (activity.ExpGain < 0 || string.Equals(activity.Category, "Negative", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Activity #{activity.Id} is a penalty and cannot use level-only calibration.");
+            bool wasDerived = !activity.IsCustomExpOverride && UsesMeaningfulLevelFormula(activity);
+            activity.MeaningfulUntilLevel = meaningfulLevel;
+            if (wasDerived || change.SwitchCustomToLevelFirst)
+            {
+                activity.ExpGain = flatExp;
+                activity.IsCustomExpOverride = false;
+            }
+            if (change.ClearStalePercent) activity.PercentOfLevel = 0;
+            return;
+        }
+        if (change.RelevanceAndRewardOnly)
+        {
+            if (activity.RewardType != "Fixed")
+                throw new InvalidOperationException($"Activity #{activity.Id} does not use Fixed EXP.");
+            if (activity.ExpGain < 0 || string.Equals(activity.Category, "Negative", StringComparison.OrdinalIgnoreCase))
+            {
+                if (flatExp >= 0 || !change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Activity #{activity.Id} is a penalty; its explicit reward must remain negative.");
+            }
             activity.MeaningfulUntilLevel = meaningfulLevel;
             activity.ExpGain = flatExp;
-            activity.IsCustomExpOverride = false;
-            if (change.ClearStalePercent) activity.PercentOfLevel = 0;
+            activity.IsCustomExpOverride = change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase);
             return;
         }
         activity.RewardType = change.RewardType;
@@ -292,7 +313,8 @@ public sealed partial class ExpAwarder
         var details = new ExpCalibrationHistoryDetails
         {
             Scope = scope ?? (changes.Count > 0 && changes.All(item => item.MeaningfulLevelOnly)
-                ? "Meaningful until level only" : "Full calibration"),
+                ? "Meaningful until level only" : changes.Count > 0 &&
+                    changes.All(item => item.RelevanceAndRewardOnly) ? "Relevance and reward" : "Full calibration"),
             BeforeHeldExp = beforeHeld, AfterHeldExp = afterHeld,
             BeforeEffectiveLevel = beforeHeld is int firstHeld
                 ? ExpEngine.GetProgress((before.State?.TotalExp ?? 0) - firstHeld).level : null,
@@ -320,10 +342,10 @@ public sealed partial class ExpAwarder
             }
             Add("Reward type", old.RewardType, current.RewardType);
             Add("Meaningful until level", old.MeaningfulUntilLevel, current.MeaningfulUntilLevel);
-            Add("EXP gain", old.ExpGain, current.ExpGain);
+            Add("EXP per completion", old.ExpGain, current.ExpGain);
             if (customFlagRecorded)
-                Add("Custom override", old.IsCustomExpOverride ? "On" : "Off",
-                    current.IsCustomExpOverride ? "On" : "Off");
+                Add("Reward mode", old.IsCustomExpOverride ? "Set explicitly" : "Derived from level",
+                    current.IsCustomExpOverride ? "Set explicitly" : "Derived from level");
             Add("Percent of level", old.PercentOfLevel, current.PercentOfLevel);
             Add("Stop scaling at level", old.PercentCutoffLevel, current.PercentCutoffLevel);
             Add("Stops giving EXP at level", old.StopsContributingAtLevel, current.StopsContributingAtLevel);
@@ -358,7 +380,8 @@ public sealed partial class ExpAwarder
         {
             var changes = JsonSerializer.Deserialize<List<ExpCalibrationChange>>(changesJson);
             return changes is { Count: > 0 } && changes.All(item => item.MeaningfulLevelOnly)
-                ? "Meaningful until level only" : "Full calibration";
+                ? "Meaningful until level only" : changes is { Count: > 0 } &&
+                    changes.All(item => item.RelevanceAndRewardOnly) ? "Relevance and reward" : "Full calibration";
         }
         catch (JsonException) { return "Full calibration"; }
     }
@@ -440,21 +463,46 @@ public sealed partial class ExpAwarder
             if (change.MeaningfulLevelOnly && (byId[change.ActivityId].IsPenalty ||
                 snapshot.Logs.Any(log => log.ActivityId == change.ActivityId && log.DeltaExp < 0)))
                 throw new InvalidOperationException($"Activity #{change.ActivityId} has penalty history and cannot use level-only calibration.");
+            if (change.RelevanceAndRewardOnly && (byId[change.ActivityId].IsPenalty ||
+                snapshot.Logs.Any(log => log.ActivityId == change.ActivityId && log.DeltaExp < 0)) &&
+                (!change.FixedRewardDirective.StartsWith("CUSTOM:", StringComparison.OrdinalIgnoreCase) ||
+                 ResolveFixedCalibrationReward(change, byId[change.ActivityId].MeaningfulUntilLevel, out _, out int penaltyExp) != null || penaltyExp >= 0))
+                throw new InvalidOperationException($"Activity #{change.ActivityId} is a penalty and must keep a negative explicit reward.");
             string? error = change.ExcludeFromHistory ? null : change.PreserveRewardFields
                 ? change.ResolveStopLevel(byId[change.ActivityId].StopsContributingAtLevel, out _)
-                : change.MeaningfulLevelOnly
+                : change.MeaningfulLevelOnly || change.RelevanceAndRewardOnly
                 ? byId[change.ActivityId].RewardType == "Fixed"
                     ? ResolveFixedCalibrationReward(change,
                         byId[change.ActivityId].MeaningfulUntilLevel, out _, out _)
                     : "Level-only calibration requires a Fixed reward."
                 : ValidateCalibrationSettings(change,
                     byId[change.ActivityId].StopsContributingAtLevel);
-            if (!change.MeaningfulLevelOnly && error == null && change.TargetLevel is < 1 or > 100)
+            if (!change.MeaningfulLevelOnly && !change.RelevanceAndRewardOnly && error == null && change.TargetLevel is < 1 or > 100)
                 error = $"Target level {change.TargetLevel} must be 1–100.";
+            if (change.RelevanceAndRewardOnly && error == null)
+            {
+                ResolveFixedCalibrationReward(change, byId[change.ActivityId].MeaningfulUntilLevel,
+                    out _, out int proposedAmount);
+                error = ValidateExpSettings("Fixed", proposedAmount, 0,
+                    byId[change.ActivityId].PercentCutoffLevel,
+                    byId[change.ActivityId].Multiplier,
+                    byId[change.ActivityId].StopsContributingAtLevel);
+            }
             if (!change.MeaningfulLevelOnly && error == null && string.IsNullOrWhiteSpace(change.Reason))
                 error = "A reason is required.";
             if (error != null)
                 throw new InvalidOperationException($"Invalid EXP settings for activity #{change.ActivityId}: {error}");
+            if (byId[change.ActivityId].IsPenalty || snapshot.Logs.Any(log => log.ActivityId == change.ActivityId && log.DeltaExp < 0))
+            {
+                if (!change.ExcludeFromHistory && !change.PreserveRewardFields && !change.MeaningfulLevelOnly)
+                {
+                    ResolveFixedCalibrationReward(change, byId[change.ActivityId].MeaningfulUntilLevel,
+                        out _, out int proposedExp);
+                    if (change.RewardType == "Fixed" && proposedExp >= 0 ||
+                        change.RewardType == "PercentOfLevel" && change.PercentOfLevel >= 0)
+                        throw new InvalidOperationException($"Activity #{change.ActivityId} is a penalty and must keep a negative reward.");
+                }
+            }
         }
         long initial = (long)(snapshot.State?.TotalExp ?? 0) - snapshot.Logs.Sum(item => (long)item.DeltaExp);
         long running = initial;
@@ -490,6 +538,11 @@ public sealed partial class ExpAwarder
                 string? rewardError = proposal.PreserveRewardFields ? null : ResolveFixedCalibrationReward(proposal,
                     byId[original.ActivityId].MeaningfulUntilLevel, out _, out proposedFlatExp);
                 if (rewardError != null) throw new InvalidOperationException(rewardError);
+                if (proposal.MeaningfulLevelOnly && !proposal.SwitchCustomToLevelFirst &&
+                    (byId[original.ActivityId].IsCustomExpOverride ||
+                     byId[original.ActivityId].ExpGain !=
+                        FixedExpForMeaningfulLevel(byId[original.ActivityId].MeaningfulUntilLevel)))
+                    proposedFlatExp = byId[original.ActivityId].ExpGain;
                 var newActivity = new Activity
                 {
                     RewardType = proposal.PreserveRewardFields ? byId[original.ActivityId].RewardType : proposal.RewardType,

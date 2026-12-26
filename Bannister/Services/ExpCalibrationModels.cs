@@ -15,6 +15,7 @@ public sealed class ExpCalibrationChange
     public int TargetLevel { get; set; }
     public string Reason { get; set; } = "";
     public bool MeaningfulLevelOnly { get; set; }
+    public bool RelevanceAndRewardOnly { get; set; }
     public bool SwitchCustomToLevelFirst { get; set; }
     public bool ClearStalePercent { get; set; }
     public bool ExcludeFromHistory { get; set; }

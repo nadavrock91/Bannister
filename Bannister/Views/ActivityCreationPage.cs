@@ -50,7 +50,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
     private bool _closingModal;
     private Editor entryCategory;
     private CollectionView categorySuggestions;
-    private Entry txtMeaningful;
+    private Editor txtMeaningful;
     private Switch switchCustomExp;
     private VerticalStackLayout customExpSection;
     private Label lblExpPreview;
@@ -61,8 +61,8 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout percentExpSection;
     private Entry txtPercentOfLevel;
     private Entry txtPercentCutoff;
-    private Entry txtFixedExp;
-    private Entry txtStopContributing;
+    private Editor txtFixedExp;
+    private Editor txtStopContributing;
     private Button sameAsMeaningfulButton;
     private CheckBox chkStartDate;
     private DatePicker dateStart;
@@ -627,9 +627,12 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
 
         fixedExpSection.Children.Add((new Label { Text = "Meaningful until level (1–100)", FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
-        fixedExpSection.Children.Add((new Label { Text = "Up to which level does this activity still meaningfully move you forward? Higher = more EXP." })
+        fixedExpSection.Children.Add((new Label { Text = "How long this activity develops you. This does not automatically stop EXP." })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
-        txtMeaningful = new Entry { Text = "20", Keyboard = Keyboard.Numeric, WidthRequest = 100 };
+        txtMeaningful = (new Editor { Text = "20", Keyboard = Keyboard.Numeric, WidthRequest = 100,
+            AutoSize = EditorAutoSizeOption.TextChanges })
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         txtMeaningful.TextChanged += (_, _) => UpdateExpPreview();
         fixedExpSection.Children.Add(txtMeaningful);
         lblExpPreview = (new Label { Text = "→ Each completion gives +40 EXP" })
@@ -639,11 +642,14 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         switchCustomExp = new Switch();
         switchCustomExp.Toggled += (_, _) => { customExpSection.IsVisible = switchCustomExp.IsToggled; UpdateExpPreview(); };
         customRow.Children.Add(switchCustomExp);
-        customRow.Children.Add((new Label { Text = "Custom EXP amount", VerticalOptions = LayoutOptions.Center })
+        customRow.Children.Add((new Label { Text = "EXP per completion: Set explicitly (off = Derived from level, level × 2)", VerticalOptions = LayoutOptions.Center })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         fixedExpSection.Children.Add(customRow);
         customExpSection = new VerticalStackLayout { IsVisible = false };
-        txtFixedExp = new Entry { Text = "40", Keyboard = Keyboard.Numeric };
+        txtFixedExp = (new Editor { Text = "40", Keyboard = Keyboard.Numeric,
+            AutoSize = EditorAutoSizeOption.TextChanges })
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
         txtFixedExp.TextChanged += (_, _) => UpdateExpPreview();
         customExpSection.Children.Add(txtFixedExp);
         fixedExpSection.Children.Add(customExpSection);
@@ -719,7 +725,11 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
 
         mainStack.Children.Add((new Label { Text = "Stops giving EXP at level (optional, 1–100)", FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
-        txtStopContributing = new Entry { Placeholder = "Empty = no limit", Keyboard = Keyboard.Numeric };
+        txtStopContributing = (new Editor { Placeholder = "Empty = no limit", Keyboard = Keyboard.Numeric,
+            AutoSize = EditorAutoSizeOption.TextChanges })
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
         txtStopContributing.TextChanged += (_, _) => UpdateExpPreview();
         mainStack.Children.Add(txtStopContributing);
         sameAsMeaningfulButton = (new Button { Text = "Same as meaningful level" })
@@ -1309,9 +1319,10 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             }, _previewGameLevel);
             string stoppedNow = stop is int stopLevel && _previewGameLevel >= stopLevel
                 ? $" (currently 0: stopped at Lv {stopLevel})" : "";
-            lblExpPreview.Text = switchCustomExp.IsToggled
-                ? $"Custom amount in use · each completion gives {amount:+#;-#;0} EXP{stoppedNow}"
-                : $"→ Each completion gives {amount:+#;-#;0} EXP{stoppedNow}";
+            lblExpPreview.Text = $"Meaningful until Lv {meaningful} · {fixedExp} EXP per completion " +
+                $"({(switchCustomExp.IsToggled ? "Set explicitly" : "Derived from level")}) · " +
+                $"stops at {(stop?.ToString() ?? "none")} (optional suggestion: Lv {meaningful}). " +
+                $"Current award: {amount:+#;-#;0} EXP{stoppedNow}";
         }
         else lblExpPreview.Text = "Enter a meaningful level 1–100 and, if Custom is on, a whole-number EXP amount.";
         if (double.TryParse((txtPercentOfLevel.Text ?? "").ReplaceLineEndings("\n"), out double percent) &&
@@ -1596,6 +1607,12 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                     }
                 }
                 else expGain = ExpAwarder.FixedExpForMeaningfulLevel(meaningfulLevel);
+            }
+            if ((category.Equals("Negative", StringComparison.OrdinalIgnoreCase) || _isNegative) &&
+                (isPercentType ? percentOfLevel >= 0 : expGain >= 0))
+            {
+                await DisplayAlert("Penalty reward", "A penalty needs a negative explicit EXP amount or negative percent.", "OK");
+                return;
             }
 
             string? expError = ExpAwarder.ValidateExpSettings(

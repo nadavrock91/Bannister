@@ -164,6 +164,12 @@ public sealed class ExpAuditPage : ModeThemedPage
         {
             var content = new VerticalStackLayout { Spacing = 5 };
             content.Children.Add(ActivityNameView.Create(this, row.Activity));
+            if (row.Activity.RewardType == "Fixed")
+                content.Children.Add(Card($"Meaningful until Lv {row.Activity.MeaningfulUntilLevel} · " +
+                    $"{row.Activity.ExpGain} EXP per completion · " +
+                    (row.Activity.IsCustomExpOverride || !ExpAwarder.UsesMeaningfulLevelFormula(row.Activity)
+                        ? "Set explicitly / legacy amount" : "Derived from level") +
+                    $" · stops at {(row.Activity.StopsContributingAtLevel?.ToString() ?? "none")}"));
             content.Children.Add(Card($"{row.AwardRows:N0} recorded award rows · {row.CompletionCounter:N0} current completion counter"));
             content.Children.Add(Card($"Current {row.CurrentExp:N0} EXP · {row.CurrentShare:F1}%" +
                 (audit.HasProposal ? $" → proposed {row.ProposedExp:N0} EXP · {row.ProposedShare:F1}% · change {row.Change:+#,0;-#,0;0}" : "")));
