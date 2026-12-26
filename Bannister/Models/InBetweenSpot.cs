@@ -30,4 +30,17 @@ public sealed class InBetweenAssignment
     public string Text { get; set; } = "";
     public int Days { get; set; } = 127;
     public int Requires { get; set; }
+    // Null retains the original behaviour: this assignment applies to every occurrence.
+    public int? OccurrenceNumber { get; set; }
+}
+
+[Table("in_between_completions")]
+public sealed class InBetweenCompletion
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    public string Username { get; set; } = "";
+    public int SpotId { get; set; }
+    public int AssignmentId { get; set; }
+    public int OccurrenceNumber { get; set; }
+    public string Day { get; set; } = "";
 }
