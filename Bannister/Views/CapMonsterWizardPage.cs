@@ -100,14 +100,14 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         File.Move(temporary, _statePath, true);
     }
 
-    private Label Text(string value, int size = 14, bool bold = false) =>
+    private Label Text(string value, int size = 14, bool bold = false, bool onCard = false) =>
         (new Label { Text = value, FontSize = size, FontAttributes = bold ?
             FontAttributes.Bold : FontAttributes.None, LineBreakMode = LineBreakMode.WordWrap })
-        .ThemeColor(Label.TextColorProperty, bold ? ThemeKey.CardText1 : ThemeKey.CardText2);
+        .ThemeColor(Label.TextColorProperty, onCard ? ThemeKey.CardText1 : ThemeKey.PageText1);
 
-    private Button Action(string title, Func<Task> action)
+    private Button Action(string title, Func<Task> action, bool allowReadOnly = false)
     {
-        var button = (new Button { Text = title, IsEnabled = !_readOnly })
+        var button = (new Button { Text = title, IsEnabled = !_readOnly || allowReadOnly })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         button.Clicked += async (_, _) =>
@@ -125,7 +125,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             IsReadOnly = _readOnly })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
         editor.TextChanged += (_, _) => { changed(editor.Text ?? ""); Save(); };
         return editor;
     }
@@ -216,7 +216,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         if (sheets == 5)
         {
             EnsureSheetOrder();
-            body.Children.Add(Text("Check the sheet order before cropping. Levels come from this order and each panel's position, even when no numbers are drawn in the images.", 13));
+            body.Children.Add(Text("Check the sheet order before cropping. Levels come from this order and each panel's position, even when no numbers are drawn in the images."));
             for (int slot = 0; slot < 5; slot++)
             {
                 int imported = _state.SheetOrder[slot];
@@ -225,9 +225,9 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
                     .ThemeColor(Border.StrokeProperty, ThemeKey.Separator)
                     .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
                 var content = new VerticalStackLayout { Spacing = 7 };
-                content.Children.Add(Text($"Levels {slot * 20 + 1}–{(slot + 1) * 20}", 16, true));
+                content.Children.Add(Text($"Levels {slot * 20 + 1}–{(slot + 1) * 20}", 16, true, onCard: true));
                 content.Children.Add(Text(_state.SheetOriginalNames.ElementAtOrDefault(imported - 1)
-                    ?? $"Imported sheet {imported}", 12));
+                    ?? $"Imported sheet {imported}", 14, onCard: true));
                 var size = SheetThumbnailSize(path);
                 content.Children.Add(new Image { Source = ImageSource.FromFile(path),
                     WidthRequest = size.Width, HeightRequest = size.Height,
@@ -246,11 +246,10 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         {
             body.Children.Add(Text($"Cropped result: {panels}/100 panels", 16, true));
             body.Children.Add(BuildPanelGrid());
-            body.Children.Add(Text(PanelsFolder));
+            body.Children.Add(FolderPathView(PanelsFolder));
 #if ANDROID
-            body.Children.Add(Text("On Android, Open folder shares the panels as a ZIP so another app can access them.", 12));
+            body.Children.Add(Text("On Android, Open folder shares the panels as a ZIP so another app can access them."));
 #endif
-            body.Children.Add(Action("Open folder", () => OpenFolderAsync(PanelsFolder)));
         }
     }
 
@@ -299,11 +298,33 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
                 new Image { Source = exists ? ImageSource.FromFile(path) :
                     CapMonsterService.BlackFallback(), HeightRequest = 56,
                     Aspect = Aspect.AspectFit },
-                Text(level.ToString("000"), 10)
+                Text(level.ToString("000"), 10, onCard: true)
             }};
             grid.Add(tile, (level - 1) % columns, (level - 1) / columns);
         }
         return grid;
+    }
+
+    private View FolderPathView(string path)
+    {
+        var stack = new VerticalStackLayout { Spacing = 8 };
+        stack.Children.Add(Text("Panels folder", 15, true));
+        stack.Children.Add((new Editor
+        {
+            Text = path,
+            IsReadOnly = true,
+            FontSize = 14,
+            AutoSize = EditorAutoSizeOption.TextChanges,
+            MinimumHeightRequest = 68
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+          .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText));
+        var actions = new HorizontalStackLayout { Spacing = 8 };
+        actions.Children.Add(Action("Open folder", () => OpenFolderAsync(path), allowReadOnly: true));
+        actions.Children.Add(Action("Copy path", async () =>
+            await ClipboardFeedback.CopyAsync(this, path, "Folder path copied."),
+            allowReadOnly: true));
+        stack.Children.Add(actions);
+        return stack;
     }
 
     private string ImportedSheetPath(int imported) => Path.Combine(SheetsFolder,
@@ -338,10 +359,9 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         body.Children.Add(Text("Copy this for an image agent, then upload the 100 cropped panels. The agent should return full-scale images without panel numbers or magenta lines."));
         body.Children.Add(Action("Copy prompt", async () =>
             await ClipboardFeedback.CopyAsync(this, FullScalePrompt, "Full-scale prompt copied.")));
-        body.Children.Add(Action("Open folder", () => OpenFolderAsync(PanelsFolder)));
-        body.Children.Add(Text(PanelsFolder));
+        body.Children.Add(FolderPathView(PanelsFolder));
 #if ANDROID
-        body.Children.Add(Text("On Android, Open folder shares the panels as a ZIP.", 12));
+        body.Children.Add(Text("On Android, Open folder shares the panels as a ZIP."));
 #endif
         body.Children.Add(Action("I have downloaded the final images", () =>
         {
@@ -363,9 +383,12 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             Save();
             Render();
         }));
-        var levels = new Picker { Title = "Individual level",
+        var levels = (new Picker { Title = "Individual level",
             ItemsSource = Enumerable.Range(1, 100).Select(n => $"Level {n}").ToList(),
-            SelectedIndex = 0 };
+            SelectedIndex = 0 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
         body.Children.Add(levels);
         body.Children.Add(Action("Browse & copy this level", async () =>
         {
@@ -394,9 +417,12 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         body.Children.Add(grid);
         int version = ++_previewVersion;
         _ = FillPreviewAsync(grid, current, version);
-        var scope = new Picker { Title = "Use monster for", ItemsSource =
+        var scope = (new Picker { Title = "Use monster for", ItemsSource =
             string.IsNullOrWhiteSpace(_gameId) ? new List<string> { "Globally" } :
-                new List<string> { "This game", "Globally" }, SelectedIndex = 0 };
+                new List<string> { "This game", "Globally" }, SelectedIndex = 0 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Picker.TitleColorProperty, ThemeKey.InputText);
         body.Children.Add(scope);
         body.Children.Add(Action("Use this monster", async () =>
         {
@@ -421,7 +447,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             {
                 new Image { Source = image, WidthRequest = 34, HeightRequest = 34,
                     Aspect = Aspect.AspectFit },
-                Text(level.ToString(), 9)
+                Text(level.ToString(), 10, onCard: true)
             }};
             grid.Add(tile, (level - 1) % 10, (level - 1) / 10);
         }
