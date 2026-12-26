@@ -36,6 +36,9 @@ public partial class CompanionService
     public async Task<List<CompanionDataPoint>> GetAllPointsForVisibilityAuditAsync(string username)
     {
         await EnsureVisibilityAuditSchemaAsync();
+        if (_db.IsReadOnly)
+            return await _db.ReadExistingColumnsAsync<CompanionDataPoint>(
+                "WHERE [Username] = ?", username);
         return await (await ConnectionAsync()).Table<CompanionDataPoint>()
             .Where(point => point.Username == username).ToListAsync();
     }

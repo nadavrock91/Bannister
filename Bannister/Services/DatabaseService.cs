@@ -618,6 +618,7 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<Companion>();
             await _db!.CreateTableAsync<CompanionLevelImage>();
             await _db!.CreateTableAsync<CompanionDataPoint>();
+            await _db!.CreateTableAsync<FocusBulletPoint>();
             await _db!.CreateTableAsync<CompanionInterview>();
             await _db!.CreateTableAsync<CompanionVisibilityAudit>();
             await _db!.CreateTableAsync<CompanionVisibilityAuditChange>();
@@ -814,6 +815,7 @@ namespace Bannister.Services
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN VisibilityOverride INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacedByPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN ReplacesPointId INTEGER NULL"); } catch { }
+            try { await _db!.ExecuteAsync("ALTER TABLE companion_data_points ADD COLUMN FocusPointId INTEGER NULL"); } catch { }
             try { await _db!.ExecuteAsync("ALTER TABLE game_activities ADD COLUMN StopsContributingAtLevel INTEGER NULL"); } catch { }
             // NULL is the intentional default: no contribution limit for existing activities.
             await _db!.ExecuteAsync("UPDATE game_activities SET StopsContributingAtLevel = NULL WHERE StopsContributingAtLevel IS NULL");

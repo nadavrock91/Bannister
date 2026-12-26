@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bannister.Views;
 
@@ -16,6 +17,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
     private List<FocusBulletPoint> _points = new();
     private bool _showArchived;
     private bool _initialized;
+    private Label _linkedGameLabel = null!;
 
     public FocusContextPage(AuthService auth, TaskService tasks, WeeklyChallengeService challengeService, DatabaseService db)
     {
@@ -54,6 +56,11 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
         var mainStack = new VerticalStackLayout { Padding = 20, Spacing = 12 };
         mainStack.Children.Add((new Label { Text = "\U0001F3AF Focus Context", FontSize = 22, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.HighlightVioletText, ThemeKey.PageText1, classifyPageText: true));
         mainStack.Children.Add((new Label { Text = "Define what you are focusing on as ordered bullet points. Export with your focus tasks for LLM context.", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
+        _linkedGameLabel = new Label { Text = "Linked game: none" };
+        mainStack.Children.Add(_linkedGameLabel);
+        var linkButton = new Button { Text = "Linked game", IsEnabled = !_db.IsReadOnly };
+        linkButton.Clicked += async (_, _) => await ChooseLinkedGameAsync();
+        mainStack.Children.Add(linkButton);
 
         var btnRow = new HorizontalStackLayout { Spacing = 8 };
         var addBtn = (new Button { Text = "+ Add Point", CornerRadius = 8, HeightRequest = 40, FontSize = 13, Padding = new Thickness(14, 0), IsEnabled = !_db.IsReadOnly }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightVioletText).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
@@ -94,6 +101,12 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
     {
         try
         {
+            var services = Handler?.MauiContext?.Services;
+            var companions = services?.GetService<CompanionService>();
+            var linkedIds = companions == null ? new HashSet<int>() :
+                await FocusPlacementFlow.LinkedFocusIdsAsync(_auth.CurrentUsername, companions);
+            var linked = await LinkedGameAsync();
+            _linkedGameLabel.Text = $"Linked game: {linked?.DisplayName ?? "none"}";
             var conn = await _db.GetConnectionAsync();
             var active = await conn.Table<FocusBulletPoint>()
                 .Where(b => b.Username == _auth.CurrentUsername && b.Status == "active")
@@ -104,7 +117,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             if (active.Count == 0)
                 _bulletsList.Children.Add((new Label { Text = "No focus points yet. Add what you are currently focusing on.", FontSize = 13, FontAttributes = FontAttributes.Italic }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2, classifyPageText: true));
             for (int i = 0; i < active.Count; i++)
-                _bulletsList.Children.Add(BuildBulletCard(active[i], i, active.Count, false));
+                _bulletsList.Children.Add(BuildBulletCard(active[i], i, active.Count, false, linkedIds.Contains(active[i].Id)));
 
             _archivedList.Children.Clear();
             _archivedList.IsVisible = _showArchived;
@@ -117,7 +130,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             {
                 _archivedList.Children.Add((new Label { Text = $"Archived ({archived.Count})", FontSize = 14, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText1, classifyPageText: true));
                 foreach (var bullet in archived)
-                    _archivedList.Children.Add(BuildBulletCard(bullet, -1, -1, true));
+                    _archivedList.Children.Add(BuildBulletCard(bullet, -1, -1, true, linkedIds.Contains(bullet.Id)));
             }
         }
         catch (SQLite.SQLiteException ex) when (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase))
@@ -134,7 +147,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private Frame BuildBulletCard(FocusBulletPoint bullet, int index, int total, bool isArchived)
+    private Frame BuildBulletCard(FocusBulletPoint bullet, int index, int total, bool isArchived, bool linked)
     {
         var row = new Grid
         {
@@ -154,6 +167,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
         }
 
         var textLabel = (new Label { Text = bullet.Text, FontSize = 13, VerticalOptions = LayoutOptions.Center, LineBreakMode = LineBreakMode.WordWrap }).ThemeColor(Label.TextColorProperty, isArchived ? ThemeKey.CardText3 : ThemeKey.CardText1, ThemeKey.PageText2, classifyPageText: true);
+        if (linked) textLabel.Text += "  · also in Context Game";
         Grid.SetColumn(textLabel, 1);
         row.Children.Add(textLabel);
         var actions = new HorizontalStackLayout { Spacing = 4, VerticalOptions = LayoutOptions.Center };
@@ -176,7 +190,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             var edit = ActionButton("\u270F\uFE0F", ThemeKey.ButtonPrimaryBackground);
             edit.Clicked += async (_, _) =>
             {
-                var text = await DisplayPromptAsync("Edit", "Update this point:", "Save", "Cancel", initialValue: bullet.Text, maxLength: 500);
+                var text = await ShowMultilineEditorAsync("Edit point", "Update this point:", bullet.Text);
                 if (string.IsNullOrWhiteSpace(text)) return;
                 bullet.Text = text.Trim();
                 var conn = await _db.GetConnectionAsync();
@@ -238,11 +252,38 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
 
     private async Task AddBulletAsync()
     {
-        var text = await DisplayPromptAsync("New Focus Point", "What are you focusing on?", "Add", "Cancel", maxLength: 500);
+        var text = await ShowMultilineEditorAsync("New Focus Point", "What are you focusing on?");
         if (string.IsNullOrWhiteSpace(text)) return;
-        var conn = await _db.GetConnectionAsync();
-        var last = await conn.Table<FocusBulletPoint>().Where(b => b.Username == _auth.CurrentUsername && b.Status == "active").OrderByDescending(b => b.SortOrder).FirstOrDefaultAsync();
-        await conn.InsertAsync(new FocusBulletPoint { Username = _auth.CurrentUsername, Text = text.Trim(), SortOrder = (last?.SortOrder ?? 0) + 1 });
+        var current = await _service.GetPointsOrEmptyAsync(_auth.CurrentUsername);
+        var game = await LinkedGameAsync();
+        var selected = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
+            [new FocusReviewItem { Action = FocusReviewAction.Add, Text = text.Trim(),
+                AfterId = current.LastOrDefault()?.Id ?? 0 }], game?.DisplayName);
+        if (selected == null) return;
+        await FocusPlacementFlow.ApplyAsync(_auth.CurrentUsername, selected, _db,
+            Handler!.MauiContext!.Services.GetRequiredService<CompanionService>(), game);
+        await LoadBulletsAsync();
+    }
+
+    private async Task<Game?> LinkedGameAsync()
+    {
+        var games = Handler?.MauiContext?.Services.GetService<GameService>();
+        if (games == null) return null;
+        var id = FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername);
+        return (await games.GetGamesAsync(_auth.CurrentUsername))
+            .FirstOrDefault(game => game.GameId == id);
+    }
+
+    private async Task ChooseLinkedGameAsync()
+    {
+        var games = Handler?.MauiContext?.Services.GetService<GameService>();
+        if (games == null) return;
+        var choices = await games.GetGamesAsync(_auth.CurrentUsername);
+        var selected = await DisplayActionSheet("Linked game", "Cancel", null,
+            new[] { "None" }.Concat(choices.Select(game => game.DisplayName)).ToArray());
+        if (selected == null || selected == "Cancel") return;
+        var game = choices.FirstOrDefault(game => game.DisplayName == selected);
+        FocusPlacementFlow.SetLinkedGameId(_auth.CurrentUsername, game?.GameId ?? "");
         await LoadBulletsAsync();
     }
 
@@ -332,14 +373,8 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             "No");
         if (attachHistory)
         {
-            string? rangeText = await DisplayPromptAsync(
-                "History Range",
-                "How many days back?",
-                "OK",
-                "Cancel",
-                initialValue: "30",
-                maxLength: 4,
-                keyboard: Keyboard.Numeric);
+            string? rangeText = await ShowMultilineEditorAsync(
+                "History Range", "How many days back?", "30");
 
             int daysBack = 30;
             if (!string.IsNullOrWhiteSpace(rangeText) &&
@@ -580,79 +615,38 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
 
     private async Task ShowUpdateReviewAsync(UpdateSuggestions suggestions)
     {
-        int accepted = 0;
-        int skipped = 0;
-
-        // Review Add suggestions
-        foreach (var add in suggestions.AddPoints)
+        var current = await _service.GetPointsOrEmptyAsync(_auth.CurrentUsername);
+        int Anchor(int position) => position <= 1 ? 0 :
+            current.ElementAtOrDefault(Math.Min(position - 2, current.Count - 1))?.Id ?? 0;
+        int MoveAnchor(int pointId, int position)
         {
-            bool accept = await DisplayAlert(
-                "Add Point?",
-                $"Insert at position {add.Position}:\n\n\"{add.Text}\"",
-                "Accept", "Skip");
-            if (accept)
-            {
-                // Insert at suggested position by adjusting SortOrder
-                var maxSort = _points.Count > 0
-                    ? _points.Max(p => p.SortOrder)
-                    : 0;
-                var newPoint = await _service.AddPointAsync(
-                    _auth.CurrentUsername, add.Text, maxSort + 1);
-                // Move to correct position
-                await _service.MoveToPositionAsync(
-                    _auth.CurrentUsername, newPoint.Id, add.Position);
-                accepted++;
-            }
-            else skipped++;
+            var others = current.Where(point => point.Id != pointId).ToList();
+            return position <= 1 ? 0 :
+                others.ElementAtOrDefault(Math.Min(position - 2, others.Count - 1))?.Id ?? 0;
         }
-
-        // Review Move suggestions
-        foreach (var move in suggestions.MovePoints)
-        {
-            var point = _points.FirstOrDefault(p => p.Id == move.Id);
-            if (point == null) continue;
-            bool accept = await DisplayAlert(
-                "Move Point?",
-                $"Move from position {point.SortOrder} → {move.NewPosition}:\n\n" +
-                $"\"{point.Text}\"\n\nReason: {move.Reason}",
-                "Accept", "Skip");
-            if (accept)
-            {
-                await _service.MoveToPositionAsync(
-                    _auth.CurrentUsername, move.Id, move.NewPosition);
-                accepted++;
-            }
-            else skipped++;
-        }
-
-        // Review Archive suggestions
-        foreach (var archive in suggestions.ArchivePoints)
-        {
-            var point = _points.FirstOrDefault(p => p.Id == archive.Id);
-            if (point == null) continue;
-            bool accept = await DisplayAlert(
-                "Archive Point?",
-                $"Archive:\n\n\"{point.Text}\"\n\nReason: {archive.Reason}",
-                "Accept", "Skip");
-            if (accept)
-            {
-                await _service.ArchivePointAsync(archive.Id);
-                accepted++;
-            }
-            else skipped++;
-        }
-
-        // Refresh the list
+        var items = suggestions.AddPoints.Select(add => new FocusReviewItem
+            { Action = FocusReviewAction.Add, Text = add.Text, AfterId = Anchor(add.Position) })
+            .Concat(suggestions.MovePoints.Where(move => current.Any(point => point.Id == move.Id))
+                .Select(move => new FocusReviewItem { Action = FocusReviewAction.Move,
+                    PointId = move.Id, AfterId = MoveAnchor(move.Id, move.NewPosition),
+                    Description = $"{current.First(point => point.Id == move.Id).Text}\nReason: {move.Reason}" }))
+            .Concat(suggestions.ArchivePoints.Where(archive => current.Any(point => point.Id == archive.Id))
+                .Select(archive => new FocusReviewItem { Action = FocusReviewAction.Archive,
+                    PointId = archive.Id,
+                    Description = $"{current.First(point => point.Id == archive.Id).Text}\nReason: {archive.Reason}" }))
+            .ToList();
+        var game = await LinkedGameAsync();
+        var selected = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
+            items, game?.DisplayName);
+        if (selected == null) return;
+        await FocusPlacementFlow.ApplyAsync(_auth.CurrentUsername, selected, _db,
+            Handler!.MauiContext!.Services.GetRequiredService<CompanionService>(), game);
         await LoadBulletsAsync();
-
-        await DisplayAlert("Update Complete",
-            $"{accepted} change{(accepted == 1 ? "" : "s")} accepted, " +
-            $"{skipped} skipped.",
-            "OK");
+        await DisplayAlert("Update Complete", $"Applied {selected.Count} selected changes.", "OK");
     }
 
     private async Task<string> ShowMultilineEditorAsync(
-        string title, string message)
+        string title, string message, string initial = "")
     {
         var tcs = new TaskCompletionSource<string>();
         var editorPage = (new ContentPage
@@ -662,6 +656,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
         var editor = (new Editor
         {
             Placeholder = "Paste here...",
+            Text = initial,
             HeightRequest = 300,
             AutoSize = EditorAutoSizeOption.TextChanges,
             FontSize = 13,
@@ -678,6 +673,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             tcs.TrySetResult(editor.Text ?? "");
             await Navigation.PopAsync();
         };
+        editorPage.Disappearing += (_, _) => tcs.TrySetResult("");
         editorPage.Content = new VerticalStackLayout
         {
             Spacing = 12,

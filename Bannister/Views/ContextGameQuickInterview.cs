@@ -87,9 +87,9 @@ public static class ContextGameQuickInterview
         string focusText = DeviceLocalTextStore.Get(key + ".focus");
         if (interview == null)
         {
-            var questions = (new Entry
+            var questions = (new Editor
             {
-                Keyboard = Keyboard.Numeric, Text = persona.DefaultQuestionCount.ToString()
+                Keyboard = Keyboard.Numeric, Text = persona.DefaultQuestionCount.ToString(), HeightRequest = 55
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
               .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
             var focus = (new Editor { Placeholder = "e.g. my morning routine", Text = focusText,
@@ -326,6 +326,7 @@ public static class ContextGameQuickInterview
             .OfType<string>().Distinct();
         await NoticeAsync(page, "Extraction Applied",
             $"{summary}\nEXP awarded: {applied.Awards.Sum(award => award.ExpAwarded)}\n{string.Join("\n", messages)}".TrimEnd());
+        await FocusPlacementFlow.OfferAsync(page, interview.Username, applied.NewPointIds);
         return true;
     }
 

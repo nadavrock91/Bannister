@@ -15,7 +15,7 @@ public sealed record CompanionAddProposal(
 public sealed record CompanionPriorityProposal(int PointId, int Priority);
 public sealed record CompanionArchiveProposal(int PointId, string Reason);
 public sealed record CompanionUpdateProposal(int PointId, string Text);
-public sealed record CompanionApplyResult(int Added, int Reprioritized, int Archived, int Updated, int IdeaLoggingFailures, IReadOnlyList<ExpAwardResult> Awards);
+public sealed record CompanionApplyResult(int Added, int Reprioritized, int Archived, int Updated, int IdeaLoggingFailures, IReadOnlyList<ExpAwardResult> Awards, IReadOnlyList<int>? NewPointIds = null);
 public sealed record CompanionPromptResult(string Prompt, int OmittedPointCount);
 public sealed record CompanionRephraseChange(int PointId, string OldText, string NewText);
 public sealed record CompanionRephraseParseResult(
@@ -384,8 +384,10 @@ public partial class CompanionService
     public async Task<List<CompanionDataPoint>> GetPointsAsync(string username, int companionId, bool includeArchived = false)
     {
         var conn = await ConnectionAsync();
-        var items = await conn.Table<CompanionDataPoint>()
-            .Where(x => x.Username == username && x.CompanionId == companionId).ToListAsync();
+        var items = _db.IsReadOnly
+            ? await _db.ReadExistingColumnsAsync<CompanionDataPoint>("WHERE [Username] = ? AND [CompanionId] = ?", username, companionId)
+            : await conn.Table<CompanionDataPoint>()
+                .Where(x => x.Username == username && x.CompanionId == companionId).ToListAsync();
         return items.Where(x => includeArchived || x.Status == "active")
             .OrderByDescending(x => x.Priority).ThenByDescending(x => x.CreatedAt).ToList();
     }
@@ -448,9 +450,10 @@ public partial class CompanionService
     public async Task<List<string>> GetPointCategoriesAsync(string username)
     {
         var conn = await ConnectionAsync();
-        var points = await conn.Table<CompanionDataPoint>()
-            .Where(x => x.Username == username)
-            .ToListAsync();
+        var points = _db.IsReadOnly
+            ? await _db.ReadExistingColumnsAsync<CompanionDataPoint>("WHERE [Username] = ?", username)
+            : await conn.Table<CompanionDataPoint>()
+                .Where(x => x.Username == username).ToListAsync();
         return points.Select(x => x.Category)
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x!.Trim())
@@ -490,7 +493,7 @@ public partial class CompanionService
         return GameDisplayRules.AllowsVisibility(visibility, displayMode);
     }
 
-    public async Task<(int IdeaLoggingFailures, ExpAwardResult Award)> SaveManualPointAsync(
+    public async Task<(int IdeaLoggingFailures, ExpAwardResult Award, int PointId)> SaveManualPointAsync(
         string username,
         Companion companion,
         string scopeLabel,
@@ -498,7 +501,9 @@ public partial class CompanionService
         int priority,
         string? gameId,
         string? category,
-        int? visibilityOverride)
+        int? visibilityOverride,
+        string source = "manual",
+        int? focusPointId = null)
     {
         var point = new CompanionDataPoint
         {
@@ -506,10 +511,11 @@ public partial class CompanionService
             CompanionId = companion.Id,
             Text = text.Trim(),
             Priority = priority,
-            Source = "manual",
+            Source = source,
             GameId = gameId,
             Category = string.IsNullOrWhiteSpace(category) ? null : category.Trim(),
-            VisibilityOverride = visibilityOverride
+            VisibilityOverride = visibilityOverride,
+            FocusPointId = focusPointId
         };
         await SavePointAsync(point);
         int ideaLoggingFailures;
@@ -524,7 +530,7 @@ public partial class CompanionService
         }
 
         var award = await _outerGames.AwardAsync(username, Requirements, DataPointAdded);
-        return (ideaLoggingFailures, award);
+        return (ideaLoggingFailures, award, point.Id);
     }
 
     public async Task DeletePointAsync(CompanionDataPoint point) =>
@@ -1092,7 +1098,8 @@ public partial class CompanionService
                 awards.Add(await _outerGames.AwardAsync(username, Requirements, DataPointRefined));
         }
 
-        return new CompanionApplyResult(added, reprioritized, archived, updated, ideaLoggingFailures, awards);
+        return new CompanionApplyResult(added, reprioritized, archived, updated, ideaLoggingFailures, awards,
+            addedPoints.Concat(replacementPoints).Select(point => point.Id).ToList());
     }
 
     public async Task<CompanionRephraseApplyResult> ApplyRephraseAsync(
@@ -1212,6 +1219,8 @@ public partial class CompanionService
             return $"From interview: {sourceInterview.StartedAt.ToLocalTime():yyyy-MM-dd}";
         if (string.Equals(point.Source, "interview", StringComparison.OrdinalIgnoreCase))
             return $"From interview: {point.CreatedAt.ToLocalTime():yyyy-MM-dd}";
+        if (string.Equals(point.Source, "focus", StringComparison.OrdinalIgnoreCase))
+            return "From: Focus Context";
         return "From: manual";
     }
 

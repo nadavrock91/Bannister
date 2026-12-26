@@ -54,6 +54,7 @@ public class CompanionDataPoint
     public int? IdeaId { get; set; }
     public int? ReplacedByPointId { get; set; }
     public int? ReplacesPointId { get; set; }
+    public int? FocusPointId { get; set; }
     public string? GameId { get; set; }
     public string? Category { get; set; }
     /// <summary>0 = Private, 1 = Public, 2 = Both; null follows the game.</summary>

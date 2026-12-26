@@ -478,10 +478,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         });
         Grid.SetColumn(categoryFilterStack, 1);
 
-        var search = (new Entry { Text = _pointSearch, Placeholder = "Search data points" })
+        var search = (new Editor { Text = _pointSearch, Placeholder = "Search data points", HeightRequest = 55 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.PageText3);
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.PageText3);
         search.TextChanged += (_, _) =>
         {
             _pointSearchDelay?.Cancel();
@@ -568,8 +568,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             string? newCategory = null;
             if (selected.Kind == CompanionPointClassificationKind.NewCategory)
             {
-                string? entered = await DisplayPromptAsync(
-                    "New Category", "Category name", "Save", "Cancel", initialValue: "");
+                string? entered = await CompanionTextInputPage.ShowAsync(
+                    Navigation, "New Category", "", "Category name");
                 if (string.IsNullOrWhiteSpace(entered))
                 {
                     changingCategory = true;
@@ -652,6 +652,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         string visibility = VisibilityName(CompanionService.GetEffectiveVisibility(point, gamesById)) + (point.VisibilityOverride.HasValue ? " (manual)" : "");
         stack.Children.Add((new Label { Text = $"Game: {gameName} · Category: {category} · {visibility}", FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         stack.Children.Add((new Label { Text = $"Priority {point.Priority} · {point.Source} · {point.Status} · {point.UpdatedAt.ToLocalTime():dd MMM yyyy}", FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
+        if (point.FocusPointId.HasValue)
+            stack.Children.Add(new Label { Text = "also in Focus" });
         if (point.ReplacedByPointId.HasValue)
             stack.Children.Add((new Label { Text = $"Replaced by point {point.ReplacedByPointId.Value}", FontSize = 11 })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
@@ -689,6 +691,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             await _contextExpBar.RefreshAnimatedAsync();
         string ideaNote = saved.IdeaLoggingFailures > 0 ? "\nCould not log the data point to Ideas." : "";
         await DisplayAlert("Data Point Added", $"Data point saved.{ideaNote}{AwardMessage([saved.Award])}", "OK");
+        await FocusPlacementFlow.OfferAsync(this, _auth.CurrentUsername, [saved.PointId]);
         await RefreshAsync();
     }
 
@@ -734,7 +737,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 
     private async Task StartInterviewAsync(Companion companion, List<Game> games)
     {
-        var value = await DisplayPromptAsync("Start Interview", "Number of questions", "Copy Prompt", "Cancel", keyboard: Keyboard.Numeric, initialValue: companion.DefaultQuestionCount.ToString());
+        var value = await CompanionTextInputPage.ShowAsync(Navigation,
+            "Start Interview", companion.DefaultQuestionCount.ToString(), "Number of questions");
         if (value == null) return;
         if (!int.TryParse(value, out int questionCount) || questionCount is < 1 or > 50)
         {
@@ -951,6 +955,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             "Extraction Applied",
             $"Added {applied.Added}, reprioritized {applied.Reprioritized}, archived {applied.Archived}, replaced {applied.Updated}{loggingNote}{AwardMessage(applied.Awards)}",
             "OK");
+        await FocusPlacementFlow.OfferAsync(this, _auth.CurrentUsername, applied.NewPointIds);
         await RefreshAsync();
     }
 
@@ -1343,10 +1348,11 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
             Text = "1 = low, 5 = top priority",
             FontSize = 12
         }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText3);
-        var priority = (new Entry
+        var priority = (new Editor
         {
             Text = (point?.Priority ?? 3).ToString(),
-            Keyboard = Keyboard.Numeric
+            Keyboard = Keyboard.Numeric,
+            HeightRequest = 55
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
@@ -1377,8 +1383,8 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
                 lastClassification = selected;
                 return;
             }
-            string? entered = await DisplayPromptAsync(
-                "New Category", "Category name", "Save", "Cancel", initialValue: "");
+            string? entered = await CompanionTextInputPage.ShowAsync(
+                Navigation, "New Category", "", "Category name");
             changingClassification = true;
             if (string.IsNullOrWhiteSpace(entered))
             {
@@ -1485,10 +1491,10 @@ internal sealed class CompanionEditPage : ModeThemedPage
         Title = "Edit Context Game Persona";
         byte[]? pendingImage = item.AvatarImage;
         int pendingImageFit = item.AvatarImageFit;
-        var nickname = (new Entry { Placeholder = "Name", Text = item.Nickname })
+        var nickname = (new Editor { Placeholder = "Name", Text = item.Nickname, HeightRequest = 55 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3);
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
         var persona = (new Editor { Placeholder = "Persona description", Text = item.PersonaDescription, HeightRequest = 90 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
@@ -1513,10 +1519,10 @@ internal sealed class CompanionEditPage : ModeThemedPage
         anchorStrength.SelectedItem = anchor?.Strength ?? item.AnchorStrength;
         anchorStrength.ThemeColor(Picker.TextColorProperty, ThemeKey.InputText)
             .ThemeColor(Picker.TitleColorProperty, ThemeKey.PageText2);
-        var questionCount = (new Entry { Placeholder = "Number of questions", Text = item.DefaultQuestionCount.ToString(), Keyboard = Keyboard.Numeric })
+        var questionCount = (new Editor { Placeholder = "Number of questions", Text = item.DefaultQuestionCount.ToString(), Keyboard = Keyboard.Numeric, HeightRequest = 55 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(Entry.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(Entry.PlaceholderColorProperty, ThemeKey.CardText3);
+            .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.CardText3);
         var avatarHost = new ContentView
         {
             Content = CompanionAvatarPresentation.Create(item, 112, displayedImage, displayedImageFit),

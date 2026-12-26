@@ -77,8 +77,9 @@ public partial class ActivityGamePage
 
     private void ShowDataPointsPopup(string gameName, IEnumerable<CompanionDataPoint> points)
     {
+        var displayed = points.ToList();
         var list = new VerticalStackLayout { Spacing = 8 };
-        foreach (var point in points)
+        foreach (var point in displayed)
         {
             var text = (new Label { Text = point.Text, LineBreakMode = LineBreakMode.WordWrap })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
@@ -90,6 +91,7 @@ public partial class ActivityGamePage
                 FontSize = 12,
                 LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+            if (point.FocusPointId.HasValue) details.Text += " · also in Focus";
             list.Children.Add((new Frame
             {
                 Padding = 10,
@@ -114,16 +116,26 @@ public partial class ActivityGamePage
         var edit = (new Button { Text = "Edit in The Context Game", IsEnabled = !_db.IsReadOnly })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
+        var place = (new Button { Text = "Place in Focus Context",
+            IsVisible = !_db.IsReadOnly && displayed.Any(point => !point.FocusPointId.HasValue) })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
         var interview = (new Button { Text = "Interview about this game" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         var close = (new Button { Text = "Close" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
-        var footer = new VerticalStackLayout { Spacing = 6, Children = { interview, edit, close } };
+        var footer = new VerticalStackLayout { Spacing = 6, Children = { interview, place, edit, close } };
         var popup = ViewportPopup.Show(this, list, footer, header, maximumWidth: 640, maximumHeight: 680);
 
         close.Clicked += (_, _) => popup.Close();
+        place.Clicked += async (_, _) =>
+        {
+            popup.Close();
+            await FocusPlacementFlow.OfferAsync(this, _auth.CurrentUsername,
+                displayed.Where(point => !point.FocusPointId.HasValue).Select(point => point.Id).ToList());
+        };
         interview.Clicked += async (_, _) =>
         {
             popup.Close();
