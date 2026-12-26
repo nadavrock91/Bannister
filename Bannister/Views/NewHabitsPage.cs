@@ -1,6 +1,7 @@
 using Bannister.Models;
 using Bannister.Services;
 using Microsoft.Maui.Layouts;
+using System.Text.RegularExpressions;
 
 namespace Bannister.Views;
 
@@ -14,15 +15,37 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     private readonly ExpService _exp;
     private readonly DatabaseService _db;
     private Dictionary<int, Activity> _habitActivities = [];
+    private readonly Dictionary<int, string> _unlockingDisplayNames = [];
+
+    private static string ReadableActivityName(Activity activity, string? condition = null)
+    {
+        string name = activity.Name.Trim();
+        if (!Regex.IsMatch(name, @"^[a-z0-9]+(?:_[a-z0-9]+)+$")) return name;
+        if (!string.IsNullOrWhiteSpace(condition) && condition.Contains(' '))
+            return condition.Trim();
+        if (name.StartsWith("daily_deadlines_", StringComparison.OrdinalIgnoreCase))
+            name = name["daily_deadlines_".Length..];
+        string readable = name.Replace('_', ' ');
+        return readable.Length == 0 ? "Activity" :
+            char.ToUpperInvariant(readable[0]) + readable[1..];
+    }
+
+    private string DisplayName(Activity activity) =>
+        _unlockingDisplayNames.TryGetValue(activity.Id, out var name)
+            ? name : ReadableActivityName(activity);
 
     private string HabitDisplayName(NewHabit habit) =>
         _habitActivities.TryGetValue(habit.PositiveActivityId, out var activity)
-            ? ActivityNameView.Text(activity) : habit.HabitName;
+            ? activity.IsImageOnly ? ActivityNameView.Text(activity) : DisplayName(activity)
+            : "Unavailable activity";
 
     private View HabitNameView(NewHabit habit) =>
         _habitActivities.TryGetValue(habit.PositiveActivityId, out var activity)
-            ? ActivityNameView.Create(this, activity)
-            : (new Label { Text = habit.HabitName })
+            ? ActivityNameView.Create(this, activity, fontSize: 17, imageSize: 48,
+                rowHeight: 52, wrapName: true, compactImageOnly: true,
+                displayName: activity.IsImageOnly ? null : DisplayName(activity))
+            : (new Label { Text = "Unavailable activity", FontSize = 17,
+                FontAttributes = FontAttributes.Bold, LineBreakMode = LineBreakMode.WordWrap })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
 
     private string _frequency = "Daily";
@@ -915,14 +938,18 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         };
 
         // Habit name
-        grid.Add(HabitNameView(habit), 0, 0);
+        var activeName = HabitNameView(habit);
+        grid.Add(activeName, 0, 0);
+        Grid.SetColumnSpan(activeName, 2);
 
         // Game
-        grid.Add((new Label
+        var activeGame = (new Label
         {
             Text = $"📁 {habit.Game}",
-            FontSize = 12
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3), 0, 1);
+            FontSize = 11, LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3);
+        grid.Add(activeGame, 0, 1);
+        Grid.SetColumnSpan(activeGame, 2);
 
         // Progress circles
         var progressStack = new HorizontalStackLayout { Spacing = 4 };
@@ -1014,10 +1041,12 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
     {
         _unlockingContainer.Children.Clear();
         _unlockingContainer.IsVisible = false;
+        _unlockingDisplayNames.Clear();
         if (_frequency != "Daily") return;
 
         var games = await _games.GetGamesAsync(_auth.CurrentUsername);
-        var entries = new List<(Game game, Activity activity, int level, string progress)>();
+        var entries = new List<(Game game, Activity activity, int level, string progress,
+            string displayName)>();
         var settings = Application.Current?.Handler?.MauiContext?.Services.GetService<AppSettingsService>();
         var escalation = settings == null ? null : new EscalationCapService(_db, _activities, settings);
         foreach (var game in games)
@@ -1028,14 +1057,16 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 _auth.CurrentUsername, game.GameId, level))
                 if (blocking)
                     entries.Add((game, activity, activity.LevelCapAt,
-                        $"{activity.DisplayDayStreak}/{activity.LevelCapStreakRequired} days"));
+                        $"{activity.DisplayDayStreak}/{activity.LevelCapStreakRequired} days",
+                        ReadableActivityName(activity)));
             if (escalation == null || !game.UseEscalationCaps) continue;
             try
             {
                 foreach (var cap in await escalation.GetProgressAsync(
                     _auth.CurrentUsername, game.GameId, level, true))
                     if (cap.Evaluation.IsBlocking && cap.TargetActivity != null)
-                        entries.Add((game, cap.TargetActivity, cap.Cap.Level, cap.ProgressText));
+                        entries.Add((game, cap.TargetActivity, cap.Cap.Level, cap.ProgressText,
+                            ReadableActivityName(cap.TargetActivity, cap.Cap.Condition)));
             }
             catch (InvalidOperationException) when (_db.IsReadOnly)
             {
@@ -1049,13 +1080,16 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             Text = "🔓 Unlocking activities", FontSize = 18,
             FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 16, 0, 8)
         }).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText, ThemeKey.PageText1));
-        foreach (var (game, activity, level, progress) in entries.DistinctBy(item =>
+        foreach (var (game, activity, level, progress, displayName) in entries.DistinctBy(item =>
             (item.game.GameId, item.activity.Id, item.level)))
         {
+            if (!activity.IsImageOnly) _unlockingDisplayNames[activity.Id] = displayName;
             var card = (new Frame { Padding = 12, CornerRadius = 10, HasShadow = true })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.HighlightViolet);
             var content = new VerticalStackLayout { Spacing = 5 };
-            content.Children.Add(ActivityNameView.Create(this, activity));
+            content.Children.Add(ActivityNameView.Create(this, activity, fontSize: 17,
+                imageSize: 48, rowHeight: 52, wrapName: true, compactImageOnly: true,
+                displayName: activity.IsImageOnly ? null : displayName));
             content.Children.Add((new Label
             {
                 Text = $"{game.DisplayName} · unlocks Lv {level} · {progress}",
@@ -1072,7 +1106,8 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                     content.Children.Add(CreatePendingHabitCard(existing, 0, 1, availableSlots));
             }
             var buttons = new FlexLayout { Wrap = FlexWrap.Wrap, Direction = FlexDirection.Row,
-                AlignItems = FlexAlignItems.Center };
+                AlignItems = FlexAlignItems.Center, JustifyContent = FlexJustify.End,
+                HorizontalOptions = LayoutOptions.Fill };
             var open = (new Button { Text = "Open game", FontSize = 12 })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
                 .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
@@ -1139,10 +1174,10 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             ColumnDefinitions =
             {
                 new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = GridLength.Star },
-                new ColumnDefinition { Width = GridLength.Auto }
+                new ColumnDefinition { Width = GridLength.Star }
             },
-            ColumnSpacing = 12
+            RowDefinitions = { new(GridLength.Auto), new(GridLength.Auto) },
+            ColumnSpacing = 12, RowSpacing = 8
         };
 
         // Order number
@@ -1157,24 +1192,20 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         // Info stack
         var infoStack = new VerticalStackLayout { Spacing = 2 };
         infoStack.Children.Add(HabitNameView(habit));
-        infoStack.Children.Add((new Label
-        {
-            Text = $"📁 {habit.Game}",
-            FontSize = 11
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         int pendingDays = habit.PendingAddedDate.HasValue
             ? Math.Max(0, (int)(DateTime.UtcNow.Date -
                 habit.PendingAddedDate.Value.ToUniversalTime().Date).TotalDays)
             : 0;
         infoStack.Children.Add((new Label
         {
-            Text = $"{pendingDays} day{(pendingDays == 1 ? "" : "s")} pending",
-            FontSize = 11
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.HighlightVioletText, ThemeKey.PageText3));
+            Text = $"📁 {habit.Game} · {pendingDays} day{(pendingDays == 1 ? "" : "s")} pending",
+            FontSize = 11, LineBreakMode = LineBreakMode.WordWrap
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         grid.Add(infoStack, 1, 0);
 
         // Action buttons
-        var buttonStack = new HorizontalStackLayout { Spacing = 4 };
+        var buttonStack = new FlexLayout { Wrap = FlexWrap.Wrap,
+            JustifyContent = FlexJustify.End, HorizontalOptions = LayoutOptions.Fill };
 
         // Move up
         if (index > 0)
@@ -1274,7 +1305,10 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         btnDelete.Clicked += async (s, e) => await DeletePendingAsync(habit);
         buttonStack.Children.Add(btnDelete);
 
-        grid.Add(buttonStack, 2, 0);
+        foreach (var button in buttonStack.Children.OfType<Button>())
+            button.Margin = new Thickness(2);
+        grid.Add(buttonStack, 0, 1);
+        Grid.SetColumnSpan(buttonStack, 2);
 
         frame.Content = grid;
         return frame;
@@ -1297,7 +1331,8 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 new ColumnDefinition { Width = GridLength.Star },
                 new ColumnDefinition { Width = GridLength.Auto }
             },
-            ColumnSpacing = 8
+            RowDefinitions = { new(GridLength.Auto), new(GridLength.Auto) },
+            ColumnSpacing = 8, RowSpacing = 4
         };
 
         grid.Add(new Label
@@ -1315,13 +1350,14 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
             FontSize = 11
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         grid.Add(infoStack, 1, 0);
+        Grid.SetColumnSpan(infoStack, 2);
 
         grid.Add((new Label
         {
             Text = habit.CompletedAt?.ToString("MMM dd") ?? "",
             FontSize = 12,
             VerticalOptions = LayoutOptions.Center
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3), 2, 0);
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3), 2, 1);
 
         frame.Content = grid;
         return frame;

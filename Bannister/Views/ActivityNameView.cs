@@ -36,14 +36,17 @@ internal static class ActivityNameView
 
     public static View Create(ContentPage page, Activity activity, string prefix = "",
         double fontSize = 12, double imageSize = 50, double rowHeight = 56,
-        double maximumWidth = 320)
+        double maximumWidth = 320, bool wrapName = false, bool compactImageOnly = false,
+        string? displayName = null)
     {
         if (!activity.IsImageOnly)
         {
-            var publicName = new Label { Text = prefix + activity.Name, FontSize = fontSize,
+            var publicName = new Label { Text = prefix + (displayName ?? activity.Name), FontSize = fontSize,
                 FontAttributes = fontSize > 12 ? FontAttributes.Bold : FontAttributes.None,
-                LineBreakMode = fontSize > 12 ? LineBreakMode.TailTruncation : LineBreakMode.WordWrap };
-            if (fontSize > 12) publicName.MaxLines = 3;
+                LineBreakMode = wrapName ? LineBreakMode.WordWrap :
+                    fontSize > 12 ? LineBreakMode.TailTruncation : LineBreakMode.WordWrap,
+                HorizontalOptions = LayoutOptions.Fill };
+            if (fontSize > 12 && !wrapName) publicName.MaxLines = 3;
             return publicName.ThemeColor(Label.TextColorProperty,
                 ThemeKey.CardText1, ThemeKey.PageText1);
         }
@@ -74,6 +77,52 @@ internal static class ActivityNameView
                     ThemeKey.CardText2, ThemeKey.PageText2);
         privateVisual.WidthRequest = imageSize;
         privateVisual.HeightRequest = imageSize;
+        if (compactImageOnly)
+        {
+            var host = new Grid { HorizontalOptions = LayoutOptions.Fill };
+            var hidden = new HorizontalStackLayout
+            {
+                Spacing = 8, HorizontalOptions = LayoutOptions.Start,
+                VerticalOptions = LayoutOptions.Center
+            };
+            hidden.Children.Add(privateVisual);
+            var show = (new Button { Text = "👁", WidthRequest = 44, HeightRequest = 40,
+                Padding = 0, FontSize = 14, VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            hidden.Children.Add(show);
+            host.Children.Add(hidden);
+
+            var revealed = new Grid
+            {
+                IsVisible = false, HorizontalOptions = LayoutOptions.Fill,
+                ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) },
+                ColumnSpacing = 8
+            };
+            var revealedName = (new Label
+            {
+                Text = activity.Name, FontSize = fontSize, FontAttributes = FontAttributes.Bold,
+                LineBreakMode = LineBreakMode.WordWrap, VerticalOptions = LayoutOptions.Center
+            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            revealed.Add(revealedName, 0, 0);
+            var hideButton = (new Button { Text = "Hide", HeightRequest = 40,
+                VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            revealed.Add(hideButton, 1, 0);
+            host.Children.Add(revealed);
+            void SetCompactRevealed(bool value)
+            {
+                hidden.IsVisible = !value;
+                revealed.IsVisible = value;
+            }
+            show.Clicked += (_, _) => SetCompactRevealed(true);
+            hideButton.Clicked += (_, _) => SetCompactRevealed(false);
+            EventHandler onDisappear = (_, _) => SetCompactRevealed(false);
+            host.Loaded += (_, _) => page.Disappearing += onDisappear;
+            host.Unloaded += (_, _) => page.Disappearing -= onDisappear;
+            return host;
+        }
         row.Add(privateVisual, 0, 0);
 
         var name = (new Label
@@ -140,8 +189,8 @@ internal static class ActivityNameView
         try
         {
             using var stream = File.OpenRead(source.File);
-            using var codec = SkiaSharp.SKCodec.Create(stream);
-            return codec != null && codec.Info.Width > 0 && codec.Info.Height > 0;
+            using var bitmap = SkiaSharp.SKBitmap.Decode(stream);
+            return bitmap != null && bitmap.Width > 0 && bitmap.Height > 0;
         }
         catch (Exception ex)
         {
