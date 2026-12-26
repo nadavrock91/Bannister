@@ -29,6 +29,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         public string Style { get; set; } = "";
         public int ChosenDesign { get; set; }
         public string SheetBatchId { get; set; } = "";
+        public List<string> SheetStoredNames { get; set; } = [];
         public List<int> SheetOrder { get; set; } = [];
         public List<string> SheetOriginalNames { get; set; } = [];
         public string PanelBatchId { get; set; } = "";
@@ -305,8 +306,8 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         return grid;
     }
 
-    private string ImportedSheetPath(int imported) =>
-        Path.Combine(SheetsFolder, $"sheet_{imported:00}.png");
+    private string ImportedSheetPath(int imported) => Path.Combine(SheetsFolder,
+        _state.SheetStoredNames.ElementAtOrDefault(imported - 1) ?? $"sheet_{imported:00}.png");
 
     private void EnsureSheetOrder()
     {
@@ -512,8 +513,10 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             $"The ZIP contains {entries.Count} images; expected exactly five sheets.");
         if (entries.Any(entry => entry.Length > 100_000_000))
             throw new InvalidOperationException("A sheet exceeds 100 MB.");
-        var files = entries.Select(entry => new AgentBatchInputFile(entry.Name,
-            () => Task.FromResult<Stream>(entry.Open()))).ToList();
+        var files = entries.Select(entry => (
+            File: new AgentBatchInputFile(entry.Name,
+                () => Task.FromResult<Stream>(entry.Open())),
+            ExpectedLength: (long?)entry.Length)).ToList();
         await StoreSheetsAsync(files);
     }
 
@@ -529,14 +532,18 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             .Select(path => new AgentBatchInputFile(Path.GetFileName(path),
                 () => Task.FromResult<Stream>(File.OpenRead(path)), path)).ToList();
 #endif
-        await StoreSheetsAsync(files.Where(file => IsImage(file.FileName)).ToList());
+        await StoreSheetsAsync(files.Where(file => IsImage(file.FileName))
+            .Select(file => (File: file,
+                ExpectedLength: file.OriginalPath is { } path && File.Exists(path)
+                    ? (long?)new FileInfo(path).Length : null)).ToList());
     }
 
     private static bool IsImage(string name) =>
         new[] { ".png", ".jpg", ".jpeg", ".webp", ".bmp" }
             .Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase);
 
-    private async Task StoreSheetsAsync(IReadOnlyList<AgentBatchInputFile> sources)
+    private async Task StoreSheetsAsync(
+        IReadOnlyList<(AgentBatchInputFile File, long? ExpectedLength)> sources)
     {
         if (sources.Count != 5) throw new InvalidOperationException(
             $"Found {sources.Count} images; expected exactly five sheets.");
@@ -544,25 +551,70 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         string folder = Path.Combine(WorkRoot, "sheets", batch);
         Directory.CreateDirectory(folder);
         int sheet = 0;
-        var imported = sources.OrderBy(item => item.FileName, StringComparer.OrdinalIgnoreCase).ToList();
+        var imported = sources.OrderBy(item => item.File.FileName,
+            StringComparer.OrdinalIgnoreCase).ToList();
+        var storedNames = new List<string>();
+        int expectedWidth = 0, expectedHeight = 0;
         foreach (var source in imported)
         {
-            await using var input = await source.OpenReadAsync();
-            using var bitmap = SkiaSharp.SKBitmap.Decode(input)
-                ?? throw new InvalidOperationException($"Cannot decode sheet {source.FileName}.");
-            using var image = SkiaSharp.SKImage.FromBitmap(bitmap);
-            using var png = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
-            await File.WriteAllBytesAsync(Path.Combine(folder, $"sheet_{++sheet:00}.png"), png.ToArray());
+            sheet++;
+            string storedName = $"sheet_{sheet:00}{Path.GetExtension(source.File.FileName).ToLowerInvariant()}";
+            string destination = Path.Combine(folder, storedName);
+            var dimensions = await CopyAndValidateSheetAsync(source.File, destination,
+                sheet, source.ExpectedLength, expectedWidth, expectedHeight);
+            if (sheet == 1) (expectedWidth, expectedHeight) = dimensions;
+            storedNames.Add(storedName);
         }
         _state.SheetBatchId = batch;
+        _state.SheetStoredNames = storedNames;
         _state.SheetOrder = Enumerable.Range(1, 5).ToList();
-        _state.SheetOriginalNames = imported.Select(item => item.FileName).ToList();
+        _state.SheetOriginalNames = imported.Select(item => item.File.FileName).ToList();
         _state.PanelBatchId = Guid.NewGuid().ToString("N");
         _state.CroppedSheets.Clear();
         _state.FinalImagesReady = false;
         _state.FinalSetId = "";
         Save();
         Render();
+    }
+
+    private static async Task<(int Width, int Height)> CopyAndValidateSheetAsync(
+        AgentBatchInputFile source, string destination, int number,
+        long? expectedLength, int expectedWidth, int expectedHeight)
+    {
+        try
+        {
+            await using (var input = await source.OpenReadAsync())
+            {
+                if (input.CanSeek) expectedLength ??= input.Length;
+                await using var output = File.Create(destination);
+                await input.CopyToAsync(output);
+                await output.FlushAsync();
+            }
+            long copiedLength = new FileInfo(destination).Length;
+            if (copiedLength == 0 || expectedLength is { } length && copiedLength != length)
+                throw new InvalidDataException($"copied {copiedLength:N0} bytes; expected {expectedLength:N0}");
+            await using var sourceAgain = await source.OpenReadAsync();
+            await using var copyAgain = File.OpenRead(destination);
+            byte[] sourceHash = await SHA256.HashDataAsync(sourceAgain);
+            byte[] copyHash = await SHA256.HashDataAsync(copyAgain);
+            if (!sourceHash.AsSpan().SequenceEqual(copyHash))
+                throw new InvalidDataException("the copied bytes differ from the source");
+            using var bitmap = SkiaSharp.SKBitmap.Decode(await File.ReadAllBytesAsync(destination));
+            if (bitmap == null)
+                throw new InvalidDataException("the image cannot be decoded");
+            if (bitmap.Width < 400 || bitmap.Height < 600 ||
+                expectedWidth > 0 && bitmap.Width < expectedWidth * .75 ||
+                expectedHeight > 0 && bitmap.Height < expectedHeight * .75)
+                throw new InvalidDataException($"decoded as {bitmap.Width}×{bitmap.Height}px; expected a full 4×5 sheet" +
+                    (expectedWidth > 0 ? $" near {expectedWidth}×{expectedHeight}px" : ""));
+            Debug.WriteLine($"Monster sheet {number}: {copiedLength:N0} bytes, " +
+                $"{bitmap.Width}×{bitmap.Height}px, SHA-256 matched source.");
+            return (bitmap.Width, bitmap.Height);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException($"Sheet {number} looks incomplete: {ex.Message}", ex);
+        }
     }
 
     private async Task OpenCropperAsync()
