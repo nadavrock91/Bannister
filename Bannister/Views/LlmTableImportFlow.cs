@@ -29,6 +29,7 @@ public sealed class LlmTableImportRequest<T>
     public required string PasteInstructions { get; init; }
     public string PasteAcceptText { get; init; } = "Review";
     public string? InitialResponse { get; init; }
+    public IReadOnlyList<T>? InitialRows { get; init; }
     public string NoRowsMessage { get; init; } = "No valid table rows were found.";
     public Func<string, Task<bool>>? ValidateBeforeReviewAsync { get; init; }
     public required Func<string, LlmTableParseResult<T>> Parse { get; init; }
@@ -67,6 +68,15 @@ public static class LlmTableImportFlow
 
     public static async Task<bool> RunAsync<T>(ModeThemedPage page, LlmTableImportRequest<T> request)
     {
+        if (request.InitialRows is { } initialRows)
+        {
+            if (initialRows.Count == 0) return false;
+            var chosen = request.ShowReview
+                ? await ShowReviewAsync(page, request, initialRows) : initialRows;
+            if (chosen == null || chosen.Count == 0) return false;
+            await request.ApplyAsync(chosen);
+            return true;
+        }
         string context = "";
         if (!string.IsNullOrWhiteSpace(request.ContextTitle))
         {

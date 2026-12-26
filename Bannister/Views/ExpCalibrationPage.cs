@@ -47,13 +47,15 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         var blind = Button("Assess my level (blind)", ThemeKey.InfoButtonBackground);
         blind.Clicked += async (_, _) => await Navigation.PushAsync(new BlindLevelAssessmentPage(
             _game, Resolve<BlindLevelAssessmentService>(), _exp, _db, Resolve<ActivityService>()));
+        var audit = Button("EXP audit", ThemeKey.InfoButtonBackground);
+        audit.Clicked += async (_, _) => await OpenAuditAsync();
         _paste = Button("Paste recommendations", ThemeKey.SuccessButtonBackground);
         _lockedActivities = Button("0 activities locked · View / change", ThemeKey.SecondaryButtonBackground);
         _lockedActivities.Clicked += (_, _) => ShowLockedActivities();
         export.Clicked += async (_, _) => await ExportAsync();
         _paste.Clicked += async (_, _) => await ImportAsync();
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { blind, export, _paste } };
+            Children = { blind, audit, export, _paste } };
         var content = new VerticalStackLayout { Padding = 20, Spacing = 12,
             Children = { heading, _blindSummary, _status, _scope, _lockedActivities,
                 actions, Text("Calibration history", ThemeKey.PageText1, 18), _historyHost } };
@@ -178,7 +180,15 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         catch (Exception ex) { _status.Text = ex.Message; }
     }
 
-    private async Task ImportAsync()
+    private async Task OpenAuditAsync(ExpCalibrationPreview? preview = null) =>
+        await Navigation.PushAsync(new ExpAuditPage(_game, Resolve<ExpAuditService>(), _calibration,
+            _db, changes => ImportAsync(changes), async () =>
+            {
+                _scope.SelectedIndex = 0;
+                await ImportAsync();
+            }, preview));
+
+    private async Task ImportAsync(IReadOnlyList<ExpCalibrationChange>? initialRows = null)
     {
         if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
         var activityRows = (await Resolve<ActivityService>().GetActivitiesIncludingInactiveAsync(_game.Username))
@@ -190,15 +200,16 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         var penaltyIds = activityRows.Values.Where(item => ExpCalibrationService.IsPenalty(item, awardRows))
             .Select(item => item.Id).ToHashSet();
         var games = await Resolve<GameService>().GetGamesAsync(_game.Username);
-        string assessment = "";
+        string assessment = initialRows == null ? "" : "EXP audit what-if";
         IReadOnlyList<string> levelWarnings = [];
         int ignoredLocked = 0;
-        bool meaningfulOnly = MeaningfulOnly;
+        bool meaningfulOnly = initialRows == null && MeaningfulOnly;
         try
         {
             await LlmTableImportFlow.RunAsync(this, new LlmTableImportRequest<ExpCalibrationChange>
             {
                 BuildPrompt = _ => "", SkipPromptStep = true, CopiedMessage = "",
+                InitialRows = initialRows,
                 PasteTitle = "Paste EXP calibration",
                 PasteInstructions = meaningfulOnly
                     ? $"Paste the GAME and LEVEL rows for {_game.DisplayName}."
@@ -537,6 +548,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     {
         if (!activities.TryGetValue(row.ActivityId, out var activity))
             return "Activity is no longer available in this game.";
+        if (row.ExcludeFromHistory) return null;
+        if (row.PreserveRewardFields)
+        {
+            string? stopError = row.ResolveStopLevel(activity.StopsContributingAtLevel, out _);
+            return stopError ?? (string.IsNullOrWhiteSpace(row.Reason) ? "A reason is required." : null);
+        }
         string? error = ExpAwarder.ValidateCalibrationSettings(row,
             activity.StopsContributingAtLevel);
         if (error != null) return error;
@@ -549,6 +566,20 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private static View Edit(ExpCalibrationChange row, Action refreshValidation)
     {
         var stack = new VerticalStackLayout { Spacing = 4 };
+        if (row.ExcludeFromHistory)
+        {
+            stack.Children.Add(Text("Exclude recorded EXP for this activity; future reward settings stay unchanged.", ThemeKey.CardText2, 12));
+            Add("Reason", row.Reason, value => row.Reason = value);
+            return stack;
+        }
+        if (row.PreserveRewardFields)
+        {
+            stack.Children.Add(Text("Reward settings stay unchanged; only the stop level changes.", ThemeKey.CardText2, 12));
+            Add("Stop giving EXP at level (1–100, NONE, or KEEP)", row.StopLevelDirective,
+                value => row.StopLevelDirective = value);
+            Add("Reason", row.Reason, value => row.Reason = value);
+            return stack;
+        }
         Add("Reward type (Fixed or PercentOfLevel)", row.RewardType, value => row.RewardType = value);
         Add("Fixed: meaningful level 1–100 or CUSTOM:<level>:<EXP>; percent: NONE",
             row.FixedRewardDirective, value => row.FixedRewardDirective = value);
@@ -615,6 +646,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private async Task<bool> ShowPreviewAsync(ExpCalibrationPreview preview)
     {
         var body = new VerticalStackLayout { Spacing = 7 };
+        var audit = await Resolve<ExpAuditService>().BuildAsync(_game, preview);
+        preview.AuditSummaryJson = System.Text.Json.JsonSerializer.Serialize(audit.Summary);
         var assessments = await Resolve<BlindLevelAssessmentService>()
             .GetHistoryAsync(_game.Username, _game.GameId);
         foreach (var change in preview.Changes.Where(item => item.MeaningfulLevelOnly))
@@ -629,6 +662,11 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         body.Children.Add(Card(assessments.Count == 0
             ? "Blind assessment: No assessment yet. Projected level is shown without an independent comparison."
             : $"Blind assessment (advisory): Lv {assessments[0].MinLevel}–{assessments[0].MaxLevel}, likely {assessments[0].LikelyLevel}, {assessments[0].Confidence} confidence · projected effective Lv {preview.AfterEffectiveLevel}. Rewards are not adjusted to match it.", 14));
+        body.Children.Add(Card(audit.Summary.Gap, 14));
+        body.Children.Add(Card("Top EXP drivers (current totals and increases): " + string.Join(", ", audit.Summary.TopDrivers.Take(10)
+            .Select(item => $"#{item.ActivityId} {item.Change:+#,0;-#,0;0} EXP")), 12));
+        var openAudit = Button("EXP audit · current vs proposed", ThemeKey.InfoButtonBackground);
+        body.Children.Add(openAudit);
         body.Children.Add(Card($"Recorded blocked awards: {preview.RecordedBlockedAwardsExp:N0} EXP (historical, unchanged). Replay cap clamp: {preview.ProjectedReplayBlockedExp:N0} EXP estimated; not an additional recorded award total.", 13));
         body.Children.Add(Card($"Replay coverage for selected activities: {preview.ReplayCoverage.RecalculatedRows:N0} rows recalculated ({preview.ReplayCoverage.RecalculatedRecordedExp:N0} recorded EXP); {preview.ReplayCoverage.RetainedRows:N0} rows retained or only partly estimated ({preview.ReplayCoverage.RetainedRecordedExp:N0} recorded EXP). {preview.ChangedLogs.Count:N0} rows change amount.", 13));
         foreach (var reason in preview.ReplayCoverage.RetainedReasons.OrderByDescending(item => item.Value))
@@ -652,6 +690,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         ViewportPopupHandle? popup = null;
         cancel.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(false); };
         apply.Clicked += (_, _) => { popup?.Close(); result.TrySetResult(true); };
+        openAudit.Clicked += async (_, _) =>
+        {
+            popup?.Close();
+            result.TrySetResult(false);
+            await OpenAuditAsync(preview);
+        };
         popup = ViewportPopup.Show(this, body, footer, Card("Preview EXP calibration", 18), 700, 760);
         return await result.Task;
     }
@@ -704,6 +748,30 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private void ShowHistoryDetails(ExpCalibrationIteration iteration, ExpCalibrationHistoryDetails details)
     {
         var body = new VerticalStackLayout { Spacing = 9 };
+        string auditJson = string.IsNullOrWhiteSpace(iteration.AuditSummaryJson)
+            ? details.AuditSummaryJson : iteration.AuditSummaryJson;
+        if (!string.IsNullOrWhiteSpace(auditJson))
+        {
+            try
+            {
+                var audit = System.Text.Json.JsonSerializer.Deserialize<ExpAuditSummary>(auditJson);
+                if (audit != null)
+                {
+                    body.Children.Add(Card("EXP audit at this calibration: " + audit.Gap, 14));
+                    body.Children.Add(Card($"Stored Lv {audit.CurrentStoredLevel} → {audit.ProjectedStoredLevel} · effective Lv {audit.CurrentEffectiveLevel} → {audit.ProjectedEffectiveLevel} · {audit.RecalculatedRows} recalculated / {audit.RetainedRows} retained rows", 13));
+                    body.Children.Add(Card("Top drivers at this calibration", 14));
+                    foreach (var driver in audit.TopDrivers)
+                    {
+                        if (_displayActivities.TryGetValue(driver.ActivityId, out var activity))
+                            body.Children.Add(ActivityNameView.Create(this, activity));
+                        else body.Children.Add(Card($"Activity #{driver.ActivityId}", 12));
+                        body.Children.Add(Card($"{driver.CurrentExp:N0} EXP · change {driver.Change:+#,0;-#,0;0}", 12));
+                    }
+                }
+            }
+            catch (System.Text.Json.JsonException) { body.Children.Add(Card("Saved EXP audit summary is unreadable.", 12)); }
+        }
+        else body.Children.Add(Card("EXP audit summary was not recorded for this iteration.", 12));
         body.Children.Add(Card($"Stored level: Lv {iteration.BeforeLevel} → Lv {iteration.AfterLevel}", 14));
         body.Children.Add(Card(details.BeforeEffectiveLevel is int effectiveBefore && details.AfterEffectiveLevel is int effectiveAfter
             ? $"Effective level: Lv {effectiveBefore} → Lv {effectiveAfter}"
@@ -830,6 +898,16 @@ public sealed class ExpCalibrationPage : ModeThemedPage
             try
             {
                 var undone = await _awarder.UndoCalibrationAsync(_game.Username, _game.GameId, iteration.Id);
+                try
+                {
+                    var audit = await Resolve<ExpAuditService>().BuildAsync(_game);
+                    undone.AuditSummaryJson = System.Text.Json.JsonSerializer.Serialize(audit.Summary);
+                    await (await _db.GetConnectionAsync()).UpdateAsync(undone);
+                }
+                catch (Exception auditError)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Undo succeeded; EXP audit summary could not be saved: {auditError}");
+                }
                 MarkImmediateRefresh(undone.AfterLevel);
                 await NoticeAsync("Calibration restored", undone.Summary);
                 await LoadAsync();
@@ -873,7 +951,10 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private static string Format(Activity row) => row.RewardType == "PercentOfLevel"
         ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
         : $"Lv {row.MeaningfulUntilLevel} {(row.IsCustomExpOverride ? "custom" : ExpAwarder.UsesMeaningfulLevelFormula(row) ? "formula" : "legacy value")} = {row.ExpGain} EXP, x{row.Multiplier}";
-    private static string Format(ExpCalibrationChange row) => (row.RewardType == "PercentOfLevel"
+    private static string Format(ExpCalibrationChange row) => row.ExcludeFromHistory
+        ? "Exclude recorded EXP; future reward settings unchanged"
+        : row.PreserveRewardFields ? $"Reward unchanged; stop {row.StopLevelDirective}"
+        : (row.RewardType == "PercentOfLevel"
         ? $"{row.PercentOfLevel.ToString(CultureInfo.InvariantCulture)}% to Lv {row.PercentCutoffLevel}, x{row.Multiplier}"
         : FormatFixed(row)) + $", stop {row.StopLevelDirective}";
     private static string FormatFixed(ExpCalibrationChange row)

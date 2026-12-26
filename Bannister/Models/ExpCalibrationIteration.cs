@@ -15,6 +15,7 @@ public sealed class ExpCalibrationIteration
     public string AppliedChangesJson { get; set; } = "[]";
     public string BeforeSnapshotJson { get; set; } = "";
     public string DetailsJson { get; set; } = "";
+    public string AuditSummaryJson { get; set; } = "";
     public int BeforeTotalExp { get; set; }
     public int AfterTotalExp { get; set; }
     public int BeforeLevel { get; set; }

@@ -574,6 +574,7 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<BlindLevelAssessment>();
             try { await _db!.ExecuteAsync("ALTER TABLE exp_calibration_iterations ADD COLUMN DetailsJson TEXT NOT NULL DEFAULT ''"); } catch { }
             await _db!.ExecuteAsync("UPDATE exp_calibration_iterations SET DetailsJson = '' WHERE DetailsJson IS NULL");
+            try { await _db!.ExecuteAsync("ALTER TABLE exp_calibration_iterations ADD COLUMN AuditSummaryJson TEXT NOT NULL DEFAULT ''"); } catch { }
             await _db!.CreateTableAsync<Attempt>();
             await _db!.CreateTableAsync<StreakAttempt>();
             await _db!.CreateTableAsync<StreakTargetCompletion>();

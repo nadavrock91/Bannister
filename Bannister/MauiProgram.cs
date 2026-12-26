@@ -100,6 +100,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<CapMonsterService>();
         builder.Services.AddSingleton<LevelMeaningService>();
         builder.Services.AddSingleton<ExpCalibrationService>();
+        builder.Services.AddSingleton<ExpAuditService>();
         builder.Services.AddSingleton<BlindLevelAssessmentService>();
         builder.Services.AddSingleton<FocusContextService>();
         builder.Services.AddSingleton<ExpAwarder>();

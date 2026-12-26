@@ -17,6 +17,8 @@ public sealed class ExpCalibrationChange
     public bool MeaningfulLevelOnly { get; set; }
     public bool SwitchCustomToLevelFirst { get; set; }
     public bool ClearStalePercent { get; set; }
+    public bool ExcludeFromHistory { get; set; }
+    public bool PreserveRewardFields { get; set; }
 
     public string? ResolveStopLevel(int? existing, out int? stop)
     {
@@ -72,6 +74,7 @@ public sealed class ExpCalibrationHistoryDetails
     public long? RecordedBlockedAwardsExp { get; set; }
     public long? ProjectedReplayBlockedExp { get; set; }
     public ExpCalibrationReplayCoverage? ReplayCoverage { get; set; }
+    public string AuditSummaryJson { get; set; } = "";
     public List<string> Limitations { get; set; } = [];
     public int LogExpDifference => Logs.Sum(log => (log.AfterExp ?? 0) - (log.BeforeExp ?? 0));
 }
@@ -95,6 +98,8 @@ public sealed class ExpCalibrationPreview
     public int AfterHeldExp { get; set; }
     public long RecordedBlockedAwardsExp { get; set; }
     public long ProjectedReplayBlockedExp { get; init; }
+    public IReadOnlyDictionary<int, long> ProjectedBlockedByActivity { get; init; } =
+        new Dictionary<int, long>();
     public required ExpCalibrationReplayCoverage ReplayCoverage { get; init; }
     public string BeforeTier { get; init; } = "";
     public string AfterTier { get; init; } = "";
@@ -102,4 +107,5 @@ public sealed class ExpCalibrationPreview
     public string BaselineFingerprint { get; init; } = "";
     public bool CanApply { get; set; } = true;
     public List<string> Warnings { get; set; } = [];
+    public string AuditSummaryJson { get; set; } = "";
 }
