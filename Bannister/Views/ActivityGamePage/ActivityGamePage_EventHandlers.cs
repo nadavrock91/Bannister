@@ -404,9 +404,13 @@ public partial class ActivityGamePage
         foreach (var activity in candidates)
         {
             int threshold = activity.AutoSuggestThreshold <= 0 ? 30 : activity.AutoSuggestThreshold;
+            string gameName = _isGroupingMode
+                ? (await _games.GetGameAsync(_auth.CurrentUsername, activity.Game))?.DisplayName ?? activity.Game
+                : _game?.DisplayName ?? activity.Game;
             string? action = await AutoAwardSuggestionPromptPage.ShowAsync(
                 Navigation,
                 activity,
+                gameName,
                 activity.DisplayDayStreak,
                 threshold);
 
@@ -490,7 +494,7 @@ public partial class ActivityGamePage
     {
         return await AutoAwardPostponePromptPage.ShowAsync(
             Navigation,
-            ActivityNameView.Text(activity),
+            activity,
             Math.Max(activity.AutoSuggestThreshold, 30));
     }
 
@@ -1569,117 +1573,86 @@ internal class AutoAwardSuggestionPromptPage : ContentPage
 {
     private readonly TaskCompletionSource<string?> _completion = new();
     private readonly Activity _activity;
+    private readonly string _gameName;
     private readonly int _streak;
     private readonly int _threshold;
     private bool _isClosing;
 
-    private AutoAwardSuggestionPromptPage(Activity activity, int streak, int threshold)
+    private AutoAwardSuggestionPromptPage(Activity activity, string gameName, int streak, int threshold)
     {
         _activity = activity;
+        _gameName = gameName;
         _streak = streak;
         _threshold = threshold;
         this.ThemeColor(BackgroundColorProperty, ThemeKey.Overlay);
         BuildUI();
     }
 
-    public static async Task<string?> ShowAsync(INavigation navigation, Activity activity, int streak, int threshold)
+    public static async Task<string?> ShowAsync(INavigation navigation, Activity activity,
+        string gameName, int streak, int threshold)
     {
-        var page = new AutoAwardSuggestionPromptPage(activity, streak, threshold);
+        var page = new AutoAwardSuggestionPromptPage(activity, gameName, streak, threshold);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }
 
     private void BuildUI()
     {
-        var card = (new Frame
-        {
-            CornerRadius = 16,
-            Padding = 0,
-            HasShadow = true,
-            WidthRequest = 420,
-            MaximumWidthRequest = 520,
-            MaximumHeightRequest = 620,
-            HorizontalOptions = LayoutOptions.Center,
-            VerticalOptions = LayoutOptions.Center,
-            Margin = new Thickness(20)
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+        Content = new Grid();
+        var header = new VerticalStackLayout { Spacing = 10 };
+        header.Children.Add((new Label { Text = _gameName, FontSize = 14,
+            FontAttributes = FontAttributes.Bold, LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2,
+                classifyPageText: true));
+        header.Children.Add(BuildActivityVisual(_activity));
 
-        var stack = new Grid
+        var body = new VerticalStackLayout { Spacing = 12 };
+        body.Children.Add((new Label { Text = "Auto EXP reward?", FontSize = 18,
+            FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1,
+                classifyPageText: true));
+        body.Children.Add((new Label
         {
-            RowDefinitions =
-            {
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Star),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto)
-            }
-        };
-
-        var titleLabel = (new Label
-        {
-            Text = "Auto EXP Reward?",
-            FontSize = 22,
-            FontAttributes = FontAttributes.Bold,
-            Padding = new Thickness(22, 20, 22, 8)
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true);
-        Grid.SetRow(titleLabel, 0);
-        stack.Children.Add(titleLabel);
-
-        var topDivider = (new BoxView
-        {
-            HeightRequest = 1
-        }).ThemeColor(BoxView.ColorProperty, ThemeKey.Separator);
-        Grid.SetRow(topDivider, 1);
-        stack.Children.Add(topDivider);
-
-        var contentStack = new VerticalStackLayout
-        {
-            Spacing = 14,
-            Padding = new Thickness(22, 18)
-        };
-
-        contentStack.Children.Add(BuildActivityVisual(_activity));
-
-        contentStack.Children.Add((new Label
-        {
-            Text = $"This activity's Display Day Streak is {_streak}, which has reached the auto-suggestion threshold ({_threshold}). Turn on auto EXP reward?",
+            Text = $"You have applied this activity on {_streak} display days, reaching the suggestion threshold of {_threshold}. " +
+                "If you turn on auto-award, it will move to the Auto category and appear in auto-award confirmations on its scheduled days.",
             FontSize = 15,
             LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
+        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2,
+            classifyPageText: true));
 
-        var contentScroll = new ScrollView { Content = contentStack };
-        Grid.SetRow(contentScroll, 2);
-        stack.Children.Add(contentScroll);
-
-        var bottomDivider = (new BoxView
-        {
-            HeightRequest = 1
-        }).ThemeColor(BoxView.ColorProperty, ThemeKey.Separator);
-        Grid.SetRow(bottomDivider, 3);
-        stack.Children.Add(bottomDivider);
-
-        var buttonStack = new VerticalStackLayout
-        {
-            Spacing = 10,
-            Padding = new Thickness(22, 16, 22, 22)
-        };
-
-        buttonStack.Children.Add(BuildButton("Set to Auto", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText, "Set to Auto"));
-        buttonStack.Children.Add(BuildButton("Postpone", ThemeKey.WarningButtonBackground, ThemeKey.CardText1, "Postpone"));
-        buttonStack.Children.Add(BuildButton("Skip", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2, null));
-
-        Grid.SetRow(buttonStack, 4);
-        stack.Children.Add(buttonStack);
-
-        card.Content = stack;
-
-        var root = new Grid();
-        root.Children.Add(card);
-        Content = root;
+        var buttons = new VerticalStackLayout { Spacing = 8 };
+        buttons.Children.Add(BuildButton("Yes, Set to Auto", ThemeKey.SuccessButtonBackground,
+            ThemeKey.ButtonPrimaryText, "Set to Auto"));
+        buttons.Children.Add(BuildButton("Postpone", ThemeKey.WarningButtonBackground,
+            ThemeKey.ButtonPrimaryText, "Postpone"));
+        buttons.Children.Add(BuildButton("No, Skip", ThemeKey.NeutralButtonBackground,
+            ThemeKey.NeutralButtonText, null));
+        ViewportPopup.Show(this, body, buttons, header, maximumWidth: 620, maximumHeight: 650);
     }
 
-    private View BuildActivityVisual(Activity activity) => ActivityNameView.Create(this, activity);
+    private View BuildActivityVisual(Activity activity)
+    {
+        if (activity.IsImageOnly)
+            return ActivityNameView.Create(this, activity, fontSize: 26,
+                imageSize: 96, rowHeight: 112, maximumWidth: 560);
+
+        var visual = DailyDeadlineViewHelper.BuildActivityVisual(activity, preferImage: true);
+        View thumbnail = visual is Image ? visual :
+            (new Label { Text = "🖼", FontSize = 44,
+                VerticalOptions = LayoutOptions.Center })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+        thumbnail.WidthRequest = 96;
+        thumbnail.HeightRequest = 96;
+        var row = new Grid
+        {
+            ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) },
+            ColumnSpacing = 12,
+            MinimumHeightRequest = 108
+        };
+        row.Add(thumbnail, 0, 0);
+        row.Add(ActivityNameView.Create(this, activity, fontSize: 26), 1, 0);
+        return row;
+    }
 
     private Button BuildButton(string text, ThemeKey background, ThemeKey textColor, string? result)
     {
@@ -1741,22 +1714,22 @@ internal class AutoAwardSuggestionPromptPage : ContentPage
 internal class AutoAwardPostponePromptPage : ContentPage
 {
     private readonly TaskCompletionSource<int?> _completion = new();
-    private readonly string _activityName;
+    private readonly Activity _activity;
     private readonly int _initialThreshold;
-    private Entry? _manualEntry;
+    private Editor? _manualEntry;
     private bool _isClosing;
 
-    private AutoAwardPostponePromptPage(string activityName, int initialThreshold)
+    private AutoAwardPostponePromptPage(Activity activity, int initialThreshold)
     {
-        _activityName = activityName;
+        _activity = activity;
         _initialThreshold = initialThreshold;
         this.ThemeColor(BackgroundColorProperty, ThemeKey.Overlay);
         BuildUI();
     }
 
-    public static async Task<int?> ShowAsync(INavigation navigation, string activityName, int initialThreshold)
+    public static async Task<int?> ShowAsync(INavigation navigation, Activity activity, int initialThreshold)
     {
-        var page = new AutoAwardPostponePromptPage(activityName, initialThreshold);
+        var page = new AutoAwardPostponePromptPage(activity, initialThreshold);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }
@@ -1811,13 +1784,8 @@ internal class AutoAwardPostponePromptPage : ContentPage
             Padding = new Thickness(22, 18)
         };
 
-        contentStack.Children.Add((new Label
-        {
-            Text = _activityName,
-            FontSize = 17,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1, classifyPageText: true));
+        contentStack.Children.Add(ActivityNameView.Create(this, _activity, fontSize: 20,
+            imageSize: 76, rowHeight: 90, maximumWidth: 480));
 
         contentStack.Children.Add((new Label
         {
@@ -1866,12 +1834,14 @@ internal class AutoAwardPostponePromptPage : ContentPage
             }
         };
 
-        _manualEntry = (new Entry
+        _manualEntry = (new Editor
         {
             Text = _initialThreshold.ToString(),
             Keyboard = Keyboard.Numeric,
-            Placeholder = "Threshold"
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface);
+            Placeholder = "Threshold",
+            HeightRequest = 55
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+          .ThemeColor(Editor.TextColorProperty, ThemeKey.InputText);
         Grid.SetColumn(_manualEntry, 0);
         manualRow.Children.Add(_manualEntry);
 
