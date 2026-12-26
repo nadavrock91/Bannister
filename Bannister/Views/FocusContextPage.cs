@@ -465,8 +465,8 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             parsed.ArchivePoints.Count == 0)
         {
             await DisplayAlert("Parse Failed",
-                "Could not find any focusUpdate entries in the response. " +
-                "Make sure the LLM returned the exact format requested.",
+                "No valid focusUpdate entries were found.\n\n" +
+                string.Join("\n", parsed.Warnings),
                 "OK");
             return;
         }
@@ -496,9 +496,11 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             "(reprioritize)");
         sb.AppendLine("3. Existing points to archive (no longer relevant)");
         sb.AppendLine();
-        sb.AppendLine("Return ONLY C#-parseable output in exactly this format. " +
-            "Number each suggestion starting from 1. " +
-            "Omit any section that has no suggestions:");
+        sb.AppendLine("Return only focusUpdate assignments in this format. Number each section from 1; " +
+            "an omitted or malformed entry does not affect later entries. Comments, blank lines and code fences are allowed. " +
+            "Each assignment ends with a semicolon. Text and Reason must be surrounded by double quotes; " +
+            "apostrophes, commas and line breaks inside them are allowed. Escape internal double quotes as \\\" when possible. " +
+            "Properties within one entry may appear in any order. Reason is optional for moves and archives:");
         sb.AppendLine();
         sb.AppendLine("// New points to add:");
         sb.AppendLine("focusUpdate.AddPoint[1].Position = <position_number>;");
@@ -521,101 +523,27 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
     private record UpdateSuggestions(
         List<AddPointSuggestion> AddPoints,
         List<MovePointSuggestion> MovePoints,
-        List<ArchivePointSuggestion> ArchivePoints);
+        List<ArchivePointSuggestion> ArchivePoints,
+        List<string> Warnings);
 
     private static UpdateSuggestions ParseUpdateResponse(string response)
     {
-        var addPoints = new List<AddPointSuggestion>();
-        var movePoints = new List<MovePointSuggestion>();
-        var archivePoints = new List<ArchivePointSuggestion>();
-
-        // Parse AddPoints
-        int idx = 1;
-        while (true)
-        {
-            var posKey = $"focusUpdate.AddPoint[{idx}].Position";
-            var textKey = $"focusUpdate.AddPoint[{idx}].Text";
-            var posLine = FindValue(response, posKey);
-            var textLine = FindQuotedValue(response, textKey);
-            if (posLine == null && textLine == null) break;
-            if (int.TryParse(posLine?.Trim(), out int pos) &&
-                textLine != null)
-                addPoints.Add(new AddPointSuggestion(pos, textLine));
-            idx++;
-        }
-
-        // Parse MovePoints
-        idx = 1;
-        while (true)
-        {
-            var idKey = $"focusUpdate.MovePoint[{idx}].Id";
-            var posKey = $"focusUpdate.MovePoint[{idx}].NewPosition";
-            var reasonKey = $"focusUpdate.MovePoint[{idx}].Reason";
-            var idVal = FindValue(response, idKey);
-            var posVal = FindValue(response, posKey);
-            var reasonVal = FindQuotedValue(response, reasonKey);
-            if (idVal == null && posVal == null) break;
-            if (int.TryParse(idVal?.Trim(), out int id) &&
-                int.TryParse(posVal?.Trim(), out int newPos))
-                movePoints.Add(new MovePointSuggestion(
-                    id, newPos, reasonVal ?? ""));
-            idx++;
-        }
-
-        // Parse ArchivePoints
-        idx = 1;
-        while (true)
-        {
-            var idKey = $"focusUpdate.ArchivePoint[{idx}].Id";
-            var reasonKey = $"focusUpdate.ArchivePoint[{idx}].Reason";
-            var idVal = FindValue(response, idKey);
-            var reasonVal = FindQuotedValue(response, reasonKey);
-            if (idVal == null) break;
-            if (int.TryParse(idVal?.Trim(), out int id))
-                archivePoints.Add(new ArchivePointSuggestion(
-                    id, reasonVal ?? ""));
-            idx++;
-        }
-
-        return new UpdateSuggestions(addPoints, movePoints, archivePoints);
-    }
-
-    private static string? FindValue(string response, string key)
-    {
-        var idx = response.IndexOf(key,
-            StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var eqIdx = response.IndexOf('=', idx);
-        if (eqIdx < 0) return null;
-        var semi = response.IndexOf(';', eqIdx);
-        return semi >= 0
-            ? response[(eqIdx + 1)..semi].Trim()
-            : response[(eqIdx + 1)..].Trim();
-    }
-
-    private static string? FindQuotedValue(string response, string key)
-    {
-        var idx = response.IndexOf(key,
-            StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var eqIdx = response.IndexOf('=', idx);
-        if (eqIdx < 0) return null;
-        var rest = response[(eqIdx + 1)..].TrimStart();
-        if (!rest.StartsWith('"')) return null;
-        int end = 1;
-        while (end < rest.Length)
-        {
-            if (rest[end] == '"' && rest[end - 1] != '\\') break;
-            end++;
-        }
-        return end < rest.Length
-            ? rest[1..end].Replace("\\\"", "\"").Trim()
-            : null;
+        var parsed = FocusUpdateResponseParser.Parse(response);
+        return new UpdateSuggestions(
+            parsed.AddPoints.Select(point => new AddPointSuggestion(point.Position, point.Text)).ToList(),
+            parsed.MovePoints.Select(point => new MovePointSuggestion(point.Id, point.NewPosition, point.Reason)).ToList(),
+            parsed.ArchivePoints.Select(point => new ArchivePointSuggestion(point.Id, point.Reason)).ToList(),
+            parsed.Warnings);
     }
 
     private async Task ShowUpdateReviewAsync(UpdateSuggestions suggestions)
     {
         var current = await _service.GetPointsOrEmptyAsync(_auth.CurrentUsername);
+        var currentIds = current.Select(point => point.Id).ToHashSet();
+        foreach (var move in suggestions.MovePoints.Where(move => !currentIds.Contains(move.Id)))
+            suggestions.Warnings.Add($"Skipped MovePoint for ID {move.Id}: point is not active.");
+        foreach (var archive in suggestions.ArchivePoints.Where(archive => !currentIds.Contains(archive.Id)))
+            suggestions.Warnings.Add($"Skipped ArchivePoint for ID {archive.Id}: point is not active.");
         int Anchor(int position) => position <= 1 ? 0 :
             current.ElementAtOrDefault(Math.Min(position - 2, current.Count - 1))?.Id ?? 0;
         int MoveAnchor(int pointId, int position)
@@ -637,7 +565,7 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             .ToList();
         var game = await LinkedGameAsync();
         var selected = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
-            items, game?.DisplayName);
+            items, game?.DisplayName, suggestions.Warnings);
         if (selected == null) return;
         await FocusPlacementFlow.ApplyAsync(_auth.CurrentUsername, selected, _db,
             Handler!.MauiContext!.Services.GetRequiredService<CompanionService>(), game);

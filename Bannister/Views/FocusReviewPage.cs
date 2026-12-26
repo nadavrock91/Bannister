@@ -22,10 +22,18 @@ internal sealed class FocusReviewPage : ModeThemedPage
     private readonly TaskCompletionSource<List<FocusReviewItem>?> _completion = new();
 
     private FocusReviewPage(string username, IReadOnlyList<FocusBulletPoint> current,
-        List<FocusReviewItem> items, string? linkedGameName)
+        List<FocusReviewItem> items, string? linkedGameName,
+        IReadOnlyList<string>? warnings)
     {
         Title = "Review Focus changes";
         var stack = new VerticalStackLayout { Padding = 16, Spacing = 10 };
+        if (warnings is { Count: > 0 })
+        {
+            stack.Children.Add(new Label { Text = $"Skipped or corrected ({warnings.Count}):",
+                FontAttributes = FontAttributes.Bold });
+            foreach (var warning in warnings)
+                stack.Children.Add(new Label { Text = warning, LineBreakMode = LineBreakMode.WordWrap });
+        }
         var preview = new Label { LineBreakMode = LineBreakMode.WordWrap };
         var checkboxes = new List<CheckBox>();
         var logboxes = new List<CheckBox>();
@@ -133,9 +141,10 @@ internal sealed class FocusReviewPage : ModeThemedPage
 
     public static async Task<List<FocusReviewItem>?> ShowAsync(INavigation navigation,
         string username, IReadOnlyList<FocusBulletPoint> current,
-        List<FocusReviewItem> items, string? linkedGameName = null)
+        List<FocusReviewItem> items, string? linkedGameName = null,
+        IReadOnlyList<string>? warnings = null)
     {
-        var page = new FocusReviewPage(username, current, items, linkedGameName);
+        var page = new FocusReviewPage(username, current, items, linkedGameName, warnings);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }
