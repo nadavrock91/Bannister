@@ -170,6 +170,12 @@ internal static class EscalationLogForm
                 popup.Close();
                 completion.TrySetResult(true);
             }
+            catch (EscalationAlreadyCountedException)
+            {
+                await page.DisplayAlert("Escalation",
+                    $"Already counted as an escalation in {games[gamePicker.SelectedIndex].DisplayName} this month", "OK");
+                save.IsEnabled = true;
+            }
             catch (Exception ex)
             {
                 await page.DisplayAlert("Cannot log escalation", ex.Message, "OK");

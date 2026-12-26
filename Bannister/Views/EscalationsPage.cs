@@ -68,9 +68,6 @@ public sealed class EscalationsPage : ModeThemedPage
         try
         {
             _content.Children.Clear();
-            _content.Children.Add(PageText("Escalations", 26, true));
-            _content.Children.Add(PageText("Track meaningful increases in difficulty, volume, frequency and duration across your systems."));
-            _content.Children.Add(Button("+ Log escalation", () => LogAsync(_initialGameId), writable: true));
 
             var mode = _privacy.GetDisplayMode(_auth.CurrentUsername);
             var allGames = (await _gamesService.GetGamesAsync(_auth.CurrentUsername))
@@ -91,9 +88,13 @@ public sealed class EscalationsPage : ModeThemedPage
             var monthly = records.Where(record => record.OccurredOn.Year == thisMonth.Year &&
                 record.OccurredOn.Month == thisMonth.Month).ToList();
 
+            BuildMonthlyChart(records, months, gameById, activityById);
+            BuildHistory(records, visibleGames, months);
+            _content.Children.Add(PageText("Escalations", 26, true));
+            _content.Children.Add(PageText("Track meaningful increases in difficulty, volume, frequency and duration across your systems."));
+            _content.Children.Add(Button("+ Log escalation", () => LogAsync(_initialGameId), writable: true));
             BuildThisMonth(monthly, gameById, activityById);
             await BuildEncouragementAsync(records, activeGames, thisMonth);
-            BuildHistory(records, visibleGames, months);
         }
         catch (Exception ex)
         {
@@ -223,17 +224,18 @@ public sealed class EscalationsPage : ModeThemedPage
         }
     }
 
-    private void BuildHistory(List<MeaningfulEscalationRecord> records,
-        List<Game> games, List<DateTime> months)
+    private void BuildMonthlyChart(List<MeaningfulEscalationRecord> records,
+        List<DateTime> months, Dictionary<string, Game> games,
+        Dictionary<int, Activity> activities)
     {
-        _content.Children.Add(PageText("Monthly history", 21, true));
-        if (records.Count == 0) _content.Children.Add(PageText("No escalation history yet."));
+        _content.Children.Add(PageText("Escalations per month · tap a month", 19, true));
         int[] totals = months.Select(month => records.Count(record =>
             record.OccurredOn.Year == month.Year && record.OccurredOn.Month == month.Month)).ToArray();
         int maximum = Math.Max(1, totals.Max());
         var chart = new HorizontalStackLayout { Spacing = 8, Padding = 8 };
         for (int index = 0; index < months.Count; index++)
         {
+            DateTime selectedMonth = months[index];
             int count = totals[index];
             var column = new VerticalStackLayout { WidthRequest = 55, Spacing = 3,
                 VerticalOptions = LayoutOptions.End };
@@ -243,12 +245,53 @@ public sealed class EscalationsPage : ModeThemedPage
                 VerticalOptions = LayoutOptions.End })
                 .ThemeColor(BoxView.ColorProperty, count == 0 ?
                     ThemeKey.Separator : ThemeKey.InfoButtonBackground));
-            column.Children.Add(CardText(months[index].ToString("MMM yy"), 11));
+            column.Children.Add(CardText(selectedMonth.ToString("MMM yy"), 11));
+            var tap = new TapGestureRecognizer();
+            tap.Tapped += (_, _) => ShowMonth(selectedMonth, records, games, activities);
+            column.GestureRecognizers.Add(tap);
             chart.Children.Add(column);
         }
         _content.Children.Add(Card(new ScrollView { Orientation = ScrollOrientation.Horizontal,
             Content = chart }));
-        var quiet = months.Where((_, index) => totals[index] == 0).ToList();
+    }
+
+    private void ShowMonth(DateTime month, List<MeaningfulEscalationRecord> records,
+        Dictionary<string, Game> games, Dictionary<int, Activity> activities)
+    {
+        var body = new VerticalStackLayout { Spacing = 9 };
+        var selected = records.Where(record => record.OccurredOn.Year == month.Year &&
+            record.OccurredOn.Month == month.Month).ToList();
+        body.Children.Add(CardText($"{selected.Count} escalations", 16, true));
+        if (selected.Count == 0) body.Children.Add(CardText("No escalations this month."));
+        foreach (var record in selected.OrderByDescending(item => item.OccurredOn))
+        {
+            var row = new VerticalStackLayout { Spacing = 3 };
+            if (games.TryGetValue(record.GameId, out var game))
+                row.Children.Add(CardText(GameName(game), 16, true));
+            if (record.ActivityId is { } id && activities.TryGetValue(id, out var activity))
+                row.Children.Add(ActivityNameView.Create(this, activity, fontSize: 15,
+                    imageSize: 48, rowHeight: 58, wrapName: true));
+            else row.Children.Add(CardText("General"));
+            row.Children.Add(CardText($"{record.Type}: {SafeText(record.FromValue, record.GameId)} → " +
+                SafeText(record.ToValue, record.GameId)));
+            if (!string.IsNullOrWhiteSpace(record.Note))
+                row.Children.Add(CardText(SafeText(record.Note, record.GameId)));
+            row.Children.Add(CardText(record.OccurredOn.ToString("MMM d, yyyy"), 13));
+            body.Children.Add(Card(row));
+        }
+        var close = Button("Close", () => Task.CompletedTask);
+        var popup = ViewportPopup.Show(this, body, close,
+            CardText(month.ToString("MMMM yyyy"), 20, true), 650, 700);
+        close.Clicked += (_, _) => popup.Close();
+    }
+
+    private void BuildHistory(List<MeaningfulEscalationRecord> records,
+        List<Game> games, List<DateTime> months)
+    {
+        _content.Children.Add(PageText("Monthly history", 21, true));
+        if (records.Count == 0) _content.Children.Add(PageText("No escalation history yet."));
+        var quiet = months.Where(month => !records.Any(record =>
+            record.OccurredOn.Year == month.Year && record.OccurredOn.Month == month.Month)).ToList();
         _content.Children.Add(PageText(quiet.Count == 0 ? "Every month had an escalation." :
             "Months with no escalation: " + string.Join(", ", quiet.Select(month => month.ToString("MMM yyyy")))));
 

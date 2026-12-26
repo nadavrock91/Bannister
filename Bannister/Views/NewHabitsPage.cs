@@ -855,16 +855,14 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
         foreach (var habit in habitsReadyToGraduate)
         {
             // Confirmation dialog for each graduation
-            bool confirm = await DisplayAlert(
-                "🎓 Ready to Graduate!",
-                $"'{HabitDisplayName(habit)}' has completed {habit.DaysToGraduate} {GetUnitText()}!\n\n" +
-                $"Graduate this habit?",
-                "Graduate",
+            bool confirm = await ConfirmGraduationAsync(habit,
+                $"Completed {habit.DaysToGraduate} {GetUnitText()}. Graduate this habit?",
                 "Not Yet");
 
             if (confirm)
             {
                 await _newHabits.GraduateHabitAsync(habit);
+                await PromptGraduationEscalationAsync(habit);
                 
                 await DisplayAlert("🎉 Congratulations!",
                     $"'{HabitDisplayName(habit)}' has graduated!\n\n" +
@@ -903,6 +901,57 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
                 // User declined - reset the counter so it doesn't keep prompting
                 await _newHabits.ResetGraduationCounterAsync(_auth.CurrentUsername, _frequency);
             }
+        }
+    }
+
+    private async Task<bool> ConfirmGraduationAsync(NewHabit habit, string explanation,
+        string declineText)
+    {
+        var body = new VerticalStackLayout { Spacing = 12 };
+        body.Children.Add(HabitNameView(habit));
+        body.Children.Add((new Label { Text = explanation, FontSize = 15,
+            LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+        var footer = new HorizontalStackLayout { Spacing = 8,
+            HorizontalOptions = LayoutOptions.End };
+        var no = (new Button { Text = declineText })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var yes = (new Button { Text = "Graduate" })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        footer.Children.Add(no);
+        footer.Children.Add(yes);
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var popup = ViewportPopup.Show(this, body, footer, maximumWidth: 620, maximumHeight: 620);
+        no.Clicked += (_, _) => { popup.Close(); result.TrySetResult(false); };
+        yes.Clicked += (_, _) => { popup.Close(); result.TrySetResult(true); };
+        return await result.Task;
+    }
+
+    private async Task PromptGraduationEscalationAsync(NewHabit habit)
+    {
+        if (_db.IsReadOnly) return;
+        var history = Application.Current?.Handler?.MauiContext?.Services.GetService<EscalationHistoryService>();
+        if (history == null) return;
+        var activity = await _activities.GetActivityAsync(habit.PositiveActivityId);
+        if (activity == null) return;
+        var game = await _games.GetGameAsync(_auth.CurrentUsername, habit.Game);
+        string gameName = game?.DisplayName ?? "this game";
+        var privacy = Application.Current?.Handler?.MauiContext?.Services.GetService<PrivacyModeService>();
+        if (game != null && privacy != null &&
+            !GameDisplayRules.AllowsVisibility(game.GameVisibility,
+                privacy.GetDisplayMode(_auth.CurrentUsername)))
+            gameName = "🔒 Private game";
+        try
+        {
+            await EscalationPromptFlow.AskAfterGraduationAsync(this, history,
+                _auth.CurrentUsername, activity, gameName, habit.DaysToGraduate, habit.Frequency);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine("[ESCALATION] graduation prompt: " + ex);
+            await DisplayAlert("Escalation was not recorded", ex.Message, "OK");
         }
     }
 
@@ -1515,18 +1564,15 @@ public class NewHabitsPage : Bannister.Views.ModeThemedPage
 
     private async Task GraduatePendingAsync(NewHabit habit)
     {
-        bool confirm = await DisplayAlert(
-            "Graduate from Pending?",
-            $"Graduate '{HabitDisplayName(habit)}' directly?\n\n" +
-            "Use this when you've already established this habit outside Bannister " +
-            "and just want to record the graduation.\n\n" +
-            "This will count toward your graduation total and allowance increase progress.",
-            "Graduate",
+        bool confirm = await ConfirmGraduationAsync(habit,
+            "Graduate directly from Pending? Use this when the habit is already established " +
+            "outside Bannister. This counts toward graduation and allowance progress.",
             "Cancel");
 
         if (!confirm) return;
 
         await _newHabits.GraduateHabitAsync(habit);
+        await PromptGraduationEscalationAsync(habit);
 
         await DisplayAlert(
             "\U0001F389 Graduated!",

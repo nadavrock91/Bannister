@@ -19,6 +19,11 @@ public sealed class MeaningfulEscalationRecord
     public string Source { get; set; } = "manual";
 }
 
+public sealed class EscalationAlreadyCountedException : InvalidOperationException
+{
+    public EscalationAlreadyCountedException() : base("This activity has already counted as an escalation this month.") { }
+}
+
 public sealed class EscalationHistoryService(
     DatabaseService database, GameService games, ActivityService activities,
     AppSettingsService settings)
@@ -76,12 +81,36 @@ public sealed class EscalationHistoryService(
         var connection = await database.GetConnectionAsync();
         await connection.RunInTransactionAsync(transaction =>
         {
+            if (record.ActivityId is { } activityId)
+            {
+                var monthStart = new DateTime(record.OccurredOn.Year, record.OccurredOn.Month, 1);
+                var nextMonth = monthStart.AddMonths(1);
+                int existing = transaction.ExecuteScalar<int>(
+                    "SELECT COUNT(*) FROM meaningful_escalations WHERE Username = ? AND GameId = ? " +
+                    "AND ActivityId = ? AND OccurredOn >= ? AND OccurredOn < ?",
+                    record.Username, record.GameId, activityId, monthStart, nextMonth);
+                if (existing > 0) throw new EscalationAlreadyCountedException();
+            }
             transaction.Insert(record);
             if (!game.LastMeaningfulEscalation.HasValue ||
                 timerDate.Ticks > game.LastMeaningfulEscalation.Value.Ticks)
                 transaction.Execute("UPDATE [games] SET [LastMeaningfulEscalation] = ? WHERE [Id] = ?",
                     timerDate, game.Id);
         });
+    }
+
+    public async Task<bool> HasActivityThisMonthAsync(string username, string gameId,
+        int activityId, DateTime date)
+    {
+        var connection = await database.GetConnectionAsync();
+        if (database.IsReadOnly && (await connection.GetTableInfoAsync("meaningful_escalations")).Count == 0)
+            return false;
+        if (!database.IsReadOnly) await database.EnsureTableAsync<MeaningfulEscalationRecord>();
+        var monthStart = new DateTime(date.Year, date.Month, 1);
+        return await connection.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM meaningful_escalations WHERE Username = ? AND GameId = ? " +
+            "AND ActivityId = ? AND OccurredOn >= ? AND OccurredOn < ?",
+            username, gameId, activityId, monthStart, monthStart.AddMonths(1)) > 0;
     }
 
     public async Task<int> GetMonthlyTargetAsync(string username)

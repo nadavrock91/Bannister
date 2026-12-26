@@ -486,12 +486,33 @@ public partial class ActivityGamePage
             string gameName = _isGroupingMode
                 ? (await _games.GetGameAsync(_auth.CurrentUsername, activity.Game))?.DisplayName ?? activity.Game
                 : _game?.DisplayName ?? activity.Game;
-            string? action = await AutoAwardSuggestionPromptPage.ShowAsync(
+            var history = Application.Current?.Handler?.MauiContext?.Services.GetService<EscalationHistoryService>();
+            bool alreadyCounted = false;
+            if (history != null)
+            {
+                try
+                {
+                    alreadyCounted = await history.HasActivityThisMonthAsync(
+                        _auth.CurrentUsername, activity.Game, activity.Id, DateTime.Today);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("[ESCALATION] monthly check: " + ex);
+                }
+            }
+            var answer = await AutoAwardSuggestionPromptPage.ShowAsync(
                 Navigation,
                 activity,
                 gameName,
                 activity.DisplayDayStreak,
-                threshold);
+                threshold,
+                alreadyCounted);
+            string? action = answer?.Action;
+
+            if (answer?.Escalate == true && history != null)
+                await EscalationPromptFlow.RecordAsync(this, history, _auth.CurrentUsername,
+                    activity, gameName, "auto-award", answer.Type, answer.From, answer.To,
+                    $"Before {threshold} applied days", $"Reached {activity.DisplayDayStreak} applied days");
 
             if (action == "Set to Auto")
             {
@@ -1648,29 +1669,36 @@ internal class SqlResultPage : Bannister.Views.ModeThemedPage
     }
 }
 
+internal sealed record AutoAwardSuggestionOutcome(string? Action, bool Escalate,
+    string Type, string From, string To);
+
 internal class AutoAwardSuggestionPromptPage : ContentPage
 {
-    private readonly TaskCompletionSource<string?> _completion = new();
+    private readonly TaskCompletionSource<AutoAwardSuggestionOutcome?> _completion = new();
     private readonly Activity _activity;
     private readonly string _gameName;
     private readonly int _streak;
     private readonly int _threshold;
     private bool _isClosing;
+    private EscalationChoiceView _escalationChoice = null!;
+    private readonly bool _alreadyCounted;
 
-    private AutoAwardSuggestionPromptPage(Activity activity, string gameName, int streak, int threshold)
+    private AutoAwardSuggestionPromptPage(Activity activity, string gameName, int streak, int threshold,
+        bool alreadyCounted)
     {
         _activity = activity;
         _gameName = gameName;
         _streak = streak;
         _threshold = threshold;
+        _alreadyCounted = alreadyCounted;
         this.ThemeColor(BackgroundColorProperty, ThemeKey.Overlay);
         BuildUI();
     }
 
-    public static async Task<string?> ShowAsync(INavigation navigation, Activity activity,
-        string gameName, int streak, int threshold)
+    public static async Task<AutoAwardSuggestionOutcome?> ShowAsync(INavigation navigation, Activity activity,
+        string gameName, int streak, int threshold, bool alreadyCounted)
     {
-        var page = new AutoAwardSuggestionPromptPage(activity, gameName, streak, threshold);
+        var page = new AutoAwardSuggestionPromptPage(activity, gameName, streak, threshold, alreadyCounted);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }
@@ -1698,6 +1726,9 @@ internal class AutoAwardSuggestionPromptPage : ContentPage
             LineBreakMode = LineBreakMode.WordWrap
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2,
             classifyPageText: true));
+
+        _escalationChoice = new EscalationChoiceView(_gameName, _alreadyCounted);
+        body.Children.Add(_escalationChoice.Content);
 
         var buttons = new VerticalStackLayout { Spacing = 8 };
         buttons.Children.Add(BuildButton("Yes, Set to Auto", ThemeKey.SuccessButtonBackground,
@@ -1770,7 +1801,9 @@ internal class AutoAwardSuggestionPromptPage : ContentPage
             System.Diagnostics.Debug.WriteLine("Failed to close auto-award suggestion prompt: " + ex);
         }
 
-        bool completed = _completion.TrySetResult(result);
+        bool completed = _completion.TrySetResult(new AutoAwardSuggestionOutcome(result,
+            _escalationChoice.IsYes, _escalationChoice.Type,
+            _escalationChoice.From, _escalationChoice.To));
         System.Diagnostics.Debug.WriteLine($"auto-award close TrySetResult: {completed}");
     }
 
