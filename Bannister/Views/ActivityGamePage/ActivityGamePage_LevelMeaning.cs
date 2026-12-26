@@ -37,6 +37,19 @@ public partial class ActivityGamePage
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         _levelMeaningButton.Clicked += async (_, _) => await OpenLevelMeaningAsync(false);
         stack.Children.Add(_levelMeaningButton);
+        var assess = (new Button { Text = "Assess my level (blind)", CornerRadius = 8, FontSize = 13 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        assess.Clicked += async (_, _) =>
+        {
+            if (_isGroupingMode || _game == null) return;
+            var services = Application.Current?.Handler?.MauiContext?.Services
+                ?? throw new InvalidOperationException("App services are unavailable.");
+            await Navigation.PushAsync(new BlindLevelAssessmentPage(_game,
+                services.GetRequiredService<BlindLevelAssessmentService>(), _exp, _db,
+                services.GetRequiredService<ActivityService>()));
+        };
+        stack.Children.Add(assess);
     }
 
     private void AddExpCalibrationButton(VerticalStackLayout stack)

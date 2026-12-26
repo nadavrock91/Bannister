@@ -17,6 +17,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private readonly VerticalStackLayout _historyHost = new() { Spacing = 7 };
     private readonly Button _paste;
     private readonly Button _lockedActivities;
+    private readonly Label _blindSummary;
     private readonly Picker _scope;
     private const string ScopePreference = "exp_calibration_scope";
     private bool MeaningfulOnly => _scope.IsVisible && _scope.SelectedIndex == 1;
@@ -34,6 +35,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         _status = Text("Loading…", ThemeKey.PageText2, 13);
         var heading = Text("EXP calibration", ThemeKey.PageText1, 24);
         heading.FontAttributes = FontAttributes.Bold;
+        _blindSummary = Text("Blind assessment: loading…", ThemeKey.PageText1, 14);
         _scope = new Picker { Title = "Calibration scope", IsVisible = DeviceInfo.Platform == DevicePlatform.WinUI && !_db.IsReadOnly };
         _scope.Items.Add("Full calibration");
         _scope.Items.Add("Meaningful until level only");
@@ -42,15 +44,18 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         _scope.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
         var export = Button("Copy calibration prompt", ThemeKey.InfoButtonBackground);
+        var blind = Button("Assess my level (blind)", ThemeKey.InfoButtonBackground);
+        blind.Clicked += async (_, _) => await Navigation.PushAsync(new BlindLevelAssessmentPage(
+            _game, Resolve<BlindLevelAssessmentService>(), _exp, _db, Resolve<ActivityService>()));
         _paste = Button("Paste recommendations", ThemeKey.SuccessButtonBackground);
         _lockedActivities = Button("0 activities locked · View / change", ThemeKey.SecondaryButtonBackground);
         _lockedActivities.Clicked += (_, _) => ShowLockedActivities();
         export.Clicked += async (_, _) => await ExportAsync();
         _paste.Clicked += async (_, _) => await ImportAsync();
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { export, _paste } };
+            Children = { blind, export, _paste } };
         var content = new VerticalStackLayout { Padding = 20, Spacing = 12,
-            Children = { heading, _status, _scope, _lockedActivities,
+            Children = { heading, _blindSummary, _status, _scope, _lockedActivities,
                 actions, Text("Calibration history", ThemeKey.PageText1, 18), _historyHost } };
         Content = new ScrollView { Orientation = ScrollOrientation.Both, Content = content };
     }
@@ -74,6 +79,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 .ToDictionary(activity => activity.Id);
             UpdateLockedCount();
             _history = await _calibration.GetHistoryAsync(_game.Username, _game.GameId);
+            var assessments = await Resolve<BlindLevelAssessmentService>()
+                .GetHistoryAsync(_game.Username, _game.GameId);
+            int currentLevel = (await _exp.GetProgressAsync(_game.Username, _game.GameId)).level;
+            _blindSummary.Text = assessments.Count == 0
+                ? $"Blind assessment: No assessment yet · current Lv {currentLevel}"
+                : $"Blind assessment: Lv {assessments[0].MinLevel}–{assessments[0].MaxLevel}, likely {assessments[0].LikelyLevel}, {assessments[0].Confidence} confidence · current Lv {currentLevel}";
             bool hasLadder = tiers.Count == 10;
             _paste.IsEnabled = hasLadder && !_db.IsReadOnly;
             _status.Text = hasLadder
@@ -604,6 +615,8 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private async Task<bool> ShowPreviewAsync(ExpCalibrationPreview preview)
     {
         var body = new VerticalStackLayout { Spacing = 7 };
+        var assessments = await Resolve<BlindLevelAssessmentService>()
+            .GetHistoryAsync(_game.Username, _game.GameId);
         foreach (var change in preview.Changes.Where(item => item.MeaningfulLevelOnly))
         {
             var level = int.Parse(change.FixedRewardDirective, CultureInfo.InvariantCulture);
@@ -613,6 +626,9 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         body.Children.Add(Card($"Total EXP: {preview.BeforeTotalExp:N0} → {preview.AfterTotalExp:N0}", 16));
         body.Children.Add(Card($"Stored level: Lv {preview.BeforeLevel} → Lv {preview.AfterLevel} (tier: {preview.BeforeTier} → {preview.AfterTier})", 15));
         body.Children.Add(Card($"Effective level: Lv {preview.BeforeEffectiveLevel} → Lv {preview.AfterEffectiveLevel} · held EXP: {preview.BeforeHeldExp:N0} → {preview.AfterHeldExp:N0}", 14));
+        body.Children.Add(Card(assessments.Count == 0
+            ? "Blind assessment: No assessment yet. Projected level is shown without an independent comparison."
+            : $"Blind assessment (advisory): Lv {assessments[0].MinLevel}–{assessments[0].MaxLevel}, likely {assessments[0].LikelyLevel}, {assessments[0].Confidence} confidence · projected effective Lv {preview.AfterEffectiveLevel}. Rewards are not adjusted to match it.", 14));
         body.Children.Add(Card($"Recorded blocked awards: {preview.RecordedBlockedAwardsExp:N0} EXP (historical, unchanged). Replay cap clamp: {preview.ProjectedReplayBlockedExp:N0} EXP estimated; not an additional recorded award total.", 13));
         body.Children.Add(Card($"Replay coverage for selected activities: {preview.ReplayCoverage.RecalculatedRows:N0} rows recalculated ({preview.ReplayCoverage.RecalculatedRecordedExp:N0} recorded EXP); {preview.ReplayCoverage.RetainedRows:N0} rows retained or only partly estimated ({preview.ReplayCoverage.RetainedRecordedExp:N0} recorded EXP). {preview.ChangedLogs.Count:N0} rows change amount.", 13));
         foreach (var reason in preview.ReplayCoverage.RetainedReasons.OrderByDescending(item => item.Value))

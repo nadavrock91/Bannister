@@ -31,6 +31,15 @@ public sealed class LevelMeaningPage : ModeThemedPage
         heading.FontAttributes = FontAttributes.Bold;
         var generate = Button("Generate / Regenerate with LLM", ThemeKey.InfoButtonBackground);
         var calibrate = Button("Calibrate EXP", ThemeKey.InfoButtonBackground);
+        var assess = Button("Assess my level (blind)", ThemeKey.InfoButtonBackground);
+        assess.Clicked += async (_, _) =>
+        {
+            var services = Application.Current?.Handler?.MauiContext?.Services
+                ?? throw new InvalidOperationException("App services are unavailable.");
+            await Navigation.PushAsync(new BlindLevelAssessmentPage(_game,
+                services.GetRequiredService<BlindLevelAssessmentService>(), _exp, _db,
+                services.GetRequiredService<ActivityService>()));
+        };
         _paste = Button("Paste ladder", ThemeKey.SecondaryButtonBackground);
         _interview = Button("Interview about this game", ThemeKey.InfoButtonBackground);
         _paste.IsEnabled = !_db.IsReadOnly;
@@ -59,7 +68,7 @@ public sealed class LevelMeaningPage : ModeThemedPage
                 await GenerateAsync();
         };
         var controls = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { generate, _paste, _interview, calibrate } };
+            Children = { generate, _paste, _interview, assess, calibrate } };
         var content = new VerticalStackLayout { Padding = 20, Spacing = 12,
             Children = { heading, _summary, controls, _nextStep, _cards } };
         Content = new ScrollView { Content = content };
