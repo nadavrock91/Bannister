@@ -119,7 +119,8 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         foreach (var spot in empty)
             chips.Children.Add(Action(Safe(spot.Name), () => _store.IsReadOnly
                 ? ShowSpotDayAsync(spot, FirstDay(spot.Days)) : EditAssignmentAsync(spot, null)));
-        summary.Children.Add(empty.Count == 0 ? Text("All spots have an assignment.") : chips);
+        summary.Children.Add(visible.Count == 0 ? Text("No spots yet") :
+            empty.Count == 0 ? Text("All spots have an assignment.") : chips);
         _host.Children.Add(Card(summary));
         _host.Children.Add(PageText("Your week", 21));
         _host.Children.Add(WeekView(visible));
@@ -160,29 +161,62 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
                 .ThemeColor(Border.StrokeProperty, day == today ? ThemeKey.Accent : ThemeKey.Separator);
             week.Add(outline, day, 0);
         }
-        var scroll = new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = week,
+        var viewport = new Grid { HorizontalOptions = LayoutOptions.Fill };
+        var scroll = new ScrollView { Orientation = ScrollOrientation.Horizontal,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Always };
-        bool positioned = false;
+        const double minimumDayWidth = 150;
+        const double scrollingDayWidth = 260;
+        double gaps = week.ColumnSpacing * 6;
+        bool? wideMode = null;
+        bool pendingToday = false;
+        bool fitting = false;
+        int modeVersion = 0;
         void PositionToday()
         {
-            if (positioned || scroll.Width <= 0 || week.Width < week.WidthRequest - 1) return;
-            positioned = true;
-            double step = week.ColumnDefinitions[0].Width.Value + 10;
+            if (wideMode != false || !pendingToday || scroll.Width <= 0 || week.Width < week.WidthRequest - 1) return;
+            pendingToday = false;
+            int version = modeVersion;
             scroll.Dispatcher.Dispatch(async () =>
-                await scroll.ScrollToAsync(scroll.Width < week.WidthRequest ? today * step : 0, 0, false));
+            {
+                // A resize may have switched to the grid since this was queued.
+                if (wideMode == false && version == modeVersion)
+                    await scroll.ScrollToAsync(today * (scrollingDayWidth + week.ColumnSpacing), 0, false);
+            });
         }
         void Fit()
         {
-            if (scroll.Width <= 0) return;
-            double width = Math.Max(260, (scroll.Width - 60) / 7);
-            foreach (var column in week.ColumnDefinitions) column.Width = new GridLength(width);
-            week.WidthRequest = width * 7 + 60;
+            if (fitting || viewport.Width <= 0) return;
+            bool wide = viewport.Width >= minimumDayWidth * 7 + gaps;
+            if (wideMode != wide)
+            {
+                fitting = true;
+                try
+                {
+                    wideMode = wide;
+                    modeVersion++;
+                    pendingToday = !wide;
+                    // Detach before reparenting: wide mode has no ScrollView at all.
+                    scroll.Content = null;
+                    viewport.Children.Clear();
+                    foreach (var column in week.ColumnDefinitions)
+                        column.Width = wide ? GridLength.Star : new GridLength(scrollingDayWidth);
+                    week.WidthRequest = wide ? -1 : scrollingDayWidth * 7 + gaps;
+                    if (wide) viewport.Children.Add(week);
+                    else
+                    {
+                        scroll.Content = week;
+                        viewport.Children.Add(scroll);
+                    }
+                }
+                finally { fitting = false; }
+            }
             PositionToday();
         }
-        scroll.SizeChanged += (_, _) => Fit();
-        scroll.Loaded += (_, _) => Fit();
+        viewport.SizeChanged += (_, _) => Fit();
+        viewport.Loaded += (_, _) => Fit();
+        scroll.SizeChanged += (_, _) => PositionToday();
         week.SizeChanged += (_, _) => PositionToday();
-        return scroll;
+        return viewport;
     }
 
     private View SpotHeading(InBetweenSpot spot, bool compact = false)
