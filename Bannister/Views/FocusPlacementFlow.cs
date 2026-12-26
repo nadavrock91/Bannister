@@ -8,6 +8,7 @@ namespace Bannister.Views;
 
 internal static class FocusPlacementFlow
 {
+    internal sealed record FocusApplyResult(int FocusChangesApplied, int DataPointsAdded, int IdeaLoggingFailures);
     private static string GameKey(string username) => $"focus.linkedgame.{username}";
     public static string LinkedGameId(string username) => Preferences.Default.Get(GameKey(username), "");
     public static void SetLinkedGameId(string username, string gameId) => Preferences.Default.Set(GameKey(username), gameId);
@@ -21,12 +22,13 @@ internal static class FocusPlacementFlow
         return ids;
     }
 
-    public static async Task ApplyAsync(string username, IReadOnlyList<FocusReviewItem> selected,
+    public static async Task<FocusApplyResult> ApplyAsync(string username, IReadOnlyList<FocusReviewItem> selected,
         DatabaseService database, CompanionService companions, Game? linkedGame)
     {
         if (database.IsReadOnly) throw new ReadOnlyDatabaseException("Focus changes require the primary device.");
         var connection = await database.GetConnectionAsync();
         var newLinks = new List<(int FocusId, int? ContextId, string Text, bool AlsoLog)>();
+        int focusChangesApplied = 0;
         await connection.RunInTransactionAsync(db =>
         {
             var points = db.Table<FocusBulletPoint>()
@@ -42,12 +44,14 @@ internal static class FocusPlacementFlow
                     archived.ArchivedAt = DateTime.UtcNow;
                     db.Update(archived);
                     order.Remove(archived.Id);
+                    focusChangesApplied++;
                 }
                 else if (item.Action == FocusReviewAction.Move && byId.ContainsKey(item.PointId))
                 {
                     order.Remove(item.PointId);
                     int position = item.AfterId == 0 ? 0 : order.IndexOf(item.AfterId) + 1;
                     order.Insert(Math.Clamp(position, 0, order.Count), item.PointId);
+                    focusChangesApplied++;
                 }
                 else if (item.Action == FocusReviewAction.Add && !string.IsNullOrWhiteSpace(item.Text))
                 {
@@ -57,11 +61,13 @@ internal static class FocusPlacementFlow
                     int position = item.AfterId == 0 ? 0 : order.IndexOf(item.AfterId) + 1;
                     order.Insert(Math.Clamp(position, 0, order.Count), point.Id);
                     newLinks.Add((point.Id, item.ContextPointId, point.Text, item.AlsoLog));
+                    focusChangesApplied++;
                 }
                 else if (item.Action == FocusReviewAction.Merge && byId.TryGetValue(item.AfterId, out var target))
                 {
                     target.Text = item.Text.Trim();
                     db.Update(target);
+                    focusChangesApplied++;
                     if (item.ContextPointId.HasValue)
                         newLinks.Add((target.Id, item.ContextPointId, target.Text, false));
                 }
@@ -75,6 +81,8 @@ internal static class FocusPlacementFlow
         });
 
         Companion? persona = null;
+        int dataPointsAdded = 0;
+        int ideaLoggingFailures = 0;
         foreach (var link in newLinks)
         {
             if (link.ContextId.HasValue)
@@ -87,10 +95,14 @@ internal static class FocusPlacementFlow
             else if (link.AlsoLog && linkedGame != null)
             {
                 persona ??= (await companions.EnsureSinglePersonaAsync(username)).Persona;
-                await companions.SaveManualPointAsync(username, persona, "All of Bannister", link.Text, 3,
+                var saved = await companions.SaveManualPointAsync(username, persona, "All of Bannister", link.Text, 3,
                     linkedGame.GameId, null, linkedGame.GameVisibility, "focus", link.FocusId);
+                dataPointsAdded++;
+                ideaLoggingFailures += saved.IdeaLoggingFailures;
             }
         }
+        return new FocusApplyResult(focusChangesApplied,
+            dataPointsAdded, ideaLoggingFailures);
     }
 
     public static async Task OfferAsync(ModeThemedPage page, string username,
@@ -158,8 +170,8 @@ internal static class FocusPlacementFlow
             else throw new FormatException($"Invalid placement row: {line}");
         }
         if (seen.Count != source.Count) throw new FormatException("Return one placement row for every new point.");
-        var selected = await FocusReviewPage.ShowAsync(page.Navigation, username, current, items);
-        if (selected != null) await ApplyAsync(username, selected, database, companions, null);
+        var decision = await FocusReviewPage.ShowAsync(page.Navigation, username, current, items);
+        if (decision != null) await ApplyAsync(username, decision.Selected, database, companions, null);
         }
         catch (FormatException ex)
         {

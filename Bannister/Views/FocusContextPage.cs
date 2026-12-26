@@ -56,9 +56,12 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
         var mainStack = new VerticalStackLayout { Padding = 20, Spacing = 12 };
         mainStack.Children.Add((new Label { Text = "\U0001F3AF Focus Context", FontSize = 22, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.HighlightVioletText, ThemeKey.PageText1, classifyPageText: true));
         mainStack.Children.Add((new Label { Text = "Define what you are focusing on as ordered bullet points. Export with your focus tasks for LLM context.", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2, classifyPageText: true));
-        _linkedGameLabel = new Label { Text = "Linked game: none" };
+        _linkedGameLabel = (new Label { Text = "Linked game: none", FontSize = 16,
+            FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
         mainStack.Children.Add(_linkedGameLabel);
-        var linkButton = new Button { Text = "Linked game", IsEnabled = !_db.IsReadOnly };
+        var linkButton = (new Button { Text = "Change linked game", IsEnabled = !_db.IsReadOnly })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         linkButton.Clicked += async (_, _) => await ChooseLinkedGameAsync();
         mainStack.Children.Add(linkButton);
 
@@ -106,7 +109,10 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             var linkedIds = companions == null ? new HashSet<int>() :
                 await FocusPlacementFlow.LinkedFocusIdsAsync(_auth.CurrentUsername, companions);
             var linked = await LinkedGameAsync();
-            _linkedGameLabel.Text = $"Linked game: {linked?.DisplayName ?? "none"}";
+            var linkedId = FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername);
+            _linkedGameLabel.Text = linked != null ? $"Linked game: {linked.DisplayName}" :
+                string.IsNullOrWhiteSpace(linkedId) ? "Linked game: none" :
+                "Linked game: unavailable · choose again";
             var conn = await _db.GetConnectionAsync();
             var active = await conn.Table<FocusBulletPoint>()
                 .Where(b => b.Username == _auth.CurrentUsername && b.Status == "active")
@@ -255,36 +261,54 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
         var text = await ShowMultilineEditorAsync("New Focus Point", "What are you focusing on?");
         if (string.IsNullOrWhiteSpace(text)) return;
         var current = await _service.GetPointsOrEmptyAsync(_auth.CurrentUsername);
-        var game = await LinkedGameAsync();
-        var selected = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
+        var decision = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
             [new FocusReviewItem { Action = FocusReviewAction.Add, Text = text.Trim(),
-                AfterId = current.LastOrDefault()?.Id ?? 0 }], game?.DisplayName);
-        if (selected == null) return;
-        await FocusPlacementFlow.ApplyAsync(_auth.CurrentUsername, selected, _db,
-            Handler!.MauiContext!.Services.GetRequiredService<CompanionService>(), game);
-        await LoadBulletsAsync();
+                AfterId = current.LastOrDefault()?.Id ?? 0 }],
+            await AvailableGamesAsync(), FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername));
+        if (decision != null) await ApplyReviewDecisionAsync(decision);
+    }
+
+    private async Task<List<Game>> AvailableGamesAsync()
+    {
+        var games = Handler?.MauiContext?.Services.GetService<GameService>();
+        if (games == null) return [];
+        return (await games.GetGamesAsync(_auth.CurrentUsername))
+            .Concat(await games.GetInactiveGamesAsync(_auth.CurrentUsername))
+            .DistinctBy(game => game.GameId, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private async Task<Game?> LinkedGameAsync()
     {
-        var games = Handler?.MauiContext?.Services.GetService<GameService>();
-        if (games == null) return null;
         var id = FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername);
-        return (await games.GetGamesAsync(_auth.CurrentUsername))
+        return (await AvailableGamesAsync())
             .FirstOrDefault(game => game.GameId == id);
     }
 
     private async Task ChooseLinkedGameAsync()
     {
-        var games = Handler?.MauiContext?.Services.GetService<GameService>();
-        if (games == null) return;
-        var choices = await games.GetGamesAsync(_auth.CurrentUsername);
+        var choices = await AvailableGamesAsync();
         var selected = await DisplayActionSheet("Linked game", "Cancel", null,
             new[] { "None" }.Concat(choices.Select(game => game.DisplayName)).ToArray());
         if (selected == null || selected == "Cancel") return;
         var game = choices.FirstOrDefault(game => game.DisplayName == selected);
         FocusPlacementFlow.SetLinkedGameId(_auth.CurrentUsername, game?.GameId ?? "");
         await LoadBulletsAsync();
+    }
+
+    private async Task ApplyReviewDecisionAsync(FocusReviewDecision decision)
+    {
+        var result = await FocusPlacementFlow.ApplyAsync(_auth.CurrentUsername, decision.Selected, _db,
+            Handler!.MauiContext!.Services.GetRequiredService<CompanionService>(), decision.LogGame);
+        if (decision.RememberLinkedGame)
+            FocusPlacementFlow.SetLinkedGameId(_auth.CurrentUsername, decision.LogGame?.GameId ?? "");
+        await LoadBulletsAsync();
+        string destination = decision.LogGame == null ? "" : $" to {decision.LogGame.DisplayName}";
+        string ideas = result.IdeaLoggingFailures == 0 ? "" :
+            $"\nIdeas logging failed for {result.IdeaLoggingFailures} data point(s).";
+        await DisplayAlert("Focus updated",
+            $"{result.FocusChangesApplied} focus changes applied · " +
+            $"{result.DataPointsAdded} data points added{destination}{ideas}", "OK");
     }
 
     private async Task MoveBulletAsync(FocusBulletPoint bullet, int direction)
@@ -563,14 +587,10 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
                     PointId = archive.Id,
                     Description = $"{current.First(point => point.Id == archive.Id).Text}\nReason: {archive.Reason}" }))
             .ToList();
-        var game = await LinkedGameAsync();
-        var selected = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
-            items, game?.DisplayName, suggestions.Warnings);
-        if (selected == null) return;
-        await FocusPlacementFlow.ApplyAsync(_auth.CurrentUsername, selected, _db,
-            Handler!.MauiContext!.Services.GetRequiredService<CompanionService>(), game);
-        await LoadBulletsAsync();
-        await DisplayAlert("Update Complete", $"Applied {selected.Count} selected changes.", "OK");
+        var decision = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
+            items, await AvailableGamesAsync(), FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername),
+            suggestions.Warnings);
+        if (decision != null) await ApplyReviewDecisionAsync(decision);
     }
 
     private async Task<string> ShowMultilineEditorAsync(

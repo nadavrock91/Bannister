@@ -17,16 +17,48 @@ internal sealed class FocusReviewItem
     public bool AlsoLog { get; set; } = true;
 }
 
+internal sealed record FocusReviewDecision(
+    List<FocusReviewItem> Selected, Game? LogGame, bool RememberLinkedGame);
+
+internal sealed record FocusLogGameOption(string Label, Game? Game);
+
 internal sealed class FocusReviewPage : ModeThemedPage
 {
-    private readonly TaskCompletionSource<List<FocusReviewItem>?> _completion = new();
+    private readonly TaskCompletionSource<FocusReviewDecision?> _completion = new();
 
     private FocusReviewPage(string username, IReadOnlyList<FocusBulletPoint> current,
-        List<FocusReviewItem> items, string? linkedGameName,
+        List<FocusReviewItem> items, IReadOnlyList<Game>? games, string linkedGameId,
         IReadOnlyList<string>? warnings)
     {
         Title = "Review Focus changes";
         var stack = new VerticalStackLayout { Padding = 16, Spacing = 10 };
+        var loggable = items.Where(item => item.Action == FocusReviewAction.Add && item.ContextPointId == null).ToList();
+        var gameOptions = new List<FocusLogGameOption> { new("Don't log", null) };
+        if (games != null)
+            gameOptions.AddRange(games.OrderBy(game => game.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .Select(game => new FocusLogGameOption(game.DisplayName, game)));
+        var gamePicker = new Picker
+        {
+            Title = "Choose a game or Don't log",
+            ItemsSource = gameOptions,
+            ItemDisplayBinding = new Binding(nameof(FocusLogGameOption.Label)),
+            SelectedIndex = -1
+        };
+        if (!string.IsNullOrWhiteSpace(linkedGameId))
+            gamePicker.SelectedItem = gameOptions.FirstOrDefault(option => option.Game?.GameId == linkedGameId);
+        var remember = new CheckBox { IsChecked = false };
+        var tickLogs = new Button { Text = "Tick all" };
+        var untickLogs = new Button { Text = "Untick all" };
+        var logRows = new List<(HorizontalStackLayout Row, CheckBox Check, Label Label)>();
+        if (loggable.Count > 0)
+        {
+            stack.Children.Add(new Label { Text = "Also log new points as Context Game data points",
+                FontSize = 17, FontAttributes = FontAttributes.Bold });
+            stack.Children.Add(gamePicker);
+            stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children =
+                { remember, new Label { Text = "Remember as linked game", VerticalOptions = LayoutOptions.Center } } });
+            stack.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { tickLogs, untickLogs } });
+        }
         if (warnings is { Count: > 0 })
         {
             stack.Children.Add(new Label { Text = $"Skipped or corrected ({warnings.Count}):",
@@ -38,7 +70,24 @@ internal sealed class FocusReviewPage : ModeThemedPage
         var checkboxes = new List<CheckBox>();
         var logboxes = new List<CheckBox>();
         var rowIndices = new Dictionary<FocusReviewItem, int>();
+        var apply = new Button { Text = "Apply selected" };
         string Key(int index, string suffix) => $"focus.review.{username}.{index}.{suffix}";
+
+        void RefreshLogControls()
+        {
+            var game = (gamePicker.SelectedItem as FocusLogGameOption)?.Game;
+            foreach (var (row, _, label) in logRows)
+            {
+                row.IsVisible = game != null;
+                label.Text = game == null ? "" : $"Log to {game.DisplayName}";
+            }
+            tickLogs.IsVisible = game != null;
+            untickLogs.IsVisible = game != null;
+            apply.IsEnabled = loggable.Count == 0 || gamePicker.SelectedItem != null;
+        }
+        gamePicker.SelectedIndexChanged += (_, _) => RefreshLogControls();
+        tickLogs.Clicked += (_, _) => { foreach (var box in logboxes) box.IsChecked = true; };
+        untickLogs.Clicked += (_, _) => { foreach (var box in logboxes) box.IsChecked = false; };
 
         void RefreshPreview()
         {
@@ -77,13 +126,6 @@ internal sealed class FocusReviewPage : ModeThemedPage
         var none = new Button { Text = "Uncheck all" };
         none.Clicked += (_, _) => { foreach (var box in checkboxes) box.IsChecked = false; };
         stack.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { all, none } });
-        if (linkedGameName != null)
-        {
-            var logAll = new Button { Text = "Tick all also log" };
-            logAll.Clicked += (_, _) => { foreach (var box in logboxes) box.IsChecked = true; };
-            stack.Children.Add(logAll);
-        }
-
         int rowIndex = 0;
         foreach (var group in items.GroupBy(item => item.Action))
         {
@@ -108,20 +150,22 @@ internal sealed class FocusReviewPage : ModeThemedPage
                 stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children =
                     { check, new Label { Text = description, LineBreakMode = LineBreakMode.WordWrap,
                         VerticalOptions = LayoutOptions.Center } } });
-                if (linkedGameName != null && item.Action == FocusReviewAction.Add && item.ContextPointId == null)
+                if (item.Action == FocusReviewAction.Add && item.ContextPointId == null)
                 {
                     var log = new CheckBox { IsChecked = Preferences.Default.Get(Key(index, "log"), true) };
                     item.AlsoLog = log.IsChecked;
                     log.CheckedChanged += (_, _) => item.AlsoLog = log.IsChecked;
                     logboxes.Add(log);
-                    stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children =
-                        { log, new Label { Text = $"Also log as data point in {linkedGameName}" } } });
+                    var label = new Label { VerticalOptions = LayoutOptions.Center };
+                    var row = new HorizontalStackLayout { Spacing = 6, Children = { log, label } };
+                    logRows.Add((row, log, label));
+                    stack.Children.Add(row);
                 }
             }
         }
         stack.Children.Add(preview);
         RefreshPreview();
-        var apply = new Button { Text = "Apply selected" };
+        RefreshLogControls();
         apply.Clicked += async (_, _) =>
         {
             foreach (var item in items)
@@ -131,7 +175,10 @@ internal sealed class FocusReviewPage : ModeThemedPage
                 Preferences.Default.Set(Key(index, "log"), item.AlsoLog);
             }
             await Navigation.PopModalAsync();
-            _completion.TrySetResult(items.Where(item => item.Selected).ToList());
+            _completion.TrySetResult(new FocusReviewDecision(
+                items.Where(item => item.Selected).ToList(),
+                (gamePicker.SelectedItem as FocusLogGameOption)?.Game,
+                loggable.Count > 0 && remember.IsChecked));
         };
         var cancel = new Button { Text = "Cancel" };
         cancel.Clicked += async (_, _) => { await Navigation.PopModalAsync(); _completion.TrySetResult(null); };
@@ -139,12 +186,12 @@ internal sealed class FocusReviewPage : ModeThemedPage
         Content = new ScrollView { Content = stack };
     }
 
-    public static async Task<List<FocusReviewItem>?> ShowAsync(INavigation navigation,
+    public static async Task<FocusReviewDecision?> ShowAsync(INavigation navigation,
         string username, IReadOnlyList<FocusBulletPoint> current,
-        List<FocusReviewItem> items, string? linkedGameName = null,
+        List<FocusReviewItem> items, IReadOnlyList<Game>? games = null, string linkedGameId = "",
         IReadOnlyList<string>? warnings = null)
     {
-        var page = new FocusReviewPage(username, current, items, linkedGameName, warnings);
+        var page = new FocusReviewPage(username, current, items, games, linkedGameId, warnings);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }
