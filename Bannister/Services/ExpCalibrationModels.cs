@@ -46,6 +46,8 @@ public sealed record ExpCalibrationLogChange(int LogId, int ActivityId, string A
 public sealed record ExpCalibrationUnchanged(int LogId, string ActivityName, DateTime LoggedAt,
     string Reason);
 public sealed record ExpCalibrationActivityTotal(string ActivityName, int BeforeExp, int AfterExp);
+public sealed record ExpCalibrationReplayCoverage(int RecalculatedRows, long RecalculatedRecordedExp,
+    int RetainedRows, long RetainedRecordedExp, IReadOnlyDictionary<string, int> RetainedReasons);
 
 public sealed record ExpCalibrationFieldDetail(string Field, string Before, string After);
 public sealed record ExpCalibrationActivityDetail(int ActivityId, string ActivityName,
@@ -67,6 +69,9 @@ public sealed class ExpCalibrationHistoryDetails
     public int? AfterHeldExp { get; set; }
     public int? BeforeEffectiveLevel { get; set; }
     public int? AfterEffectiveLevel { get; set; }
+    public long? RecordedBlockedAwardsExp { get; set; }
+    public long? ProjectedReplayBlockedExp { get; set; }
+    public ExpCalibrationReplayCoverage? ReplayCoverage { get; set; }
     public List<string> Limitations { get; set; } = [];
     public int LogExpDifference => Logs.Sum(log => (log.AfterExp ?? 0) - (log.BeforeExp ?? 0));
 }
@@ -84,6 +89,13 @@ public sealed class ExpCalibrationPreview
     public int AfterTotalExp { get; init; }
     public int BeforeLevel { get; init; }
     public int AfterLevel { get; init; }
+    public int BeforeEffectiveLevel { get; set; }
+    public int AfterEffectiveLevel { get; set; }
+    public int BeforeHeldExp { get; set; }
+    public int AfterHeldExp { get; set; }
+    public long RecordedBlockedAwardsExp { get; set; }
+    public long ProjectedReplayBlockedExp { get; init; }
+    public required ExpCalibrationReplayCoverage ReplayCoverage { get; init; }
     public string BeforeTier { get; init; } = "";
     public string AfterTier { get; init; } = "";
     public string Assessment { get; init; } = "";

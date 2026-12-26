@@ -24,6 +24,11 @@ public sealed class ExpCalibrationService(
         return name;
     }
 
+    public static bool IsPenalty(Activity activity, IEnumerable<ExpLog>? logs = null) =>
+        activity.ExpGain < 0 || (activity.RewardType == "PercentOfLevel" && activity.PercentOfLevel < 0) ||
+        string.Equals(activity.Category, "Negative", StringComparison.OrdinalIgnoreCase) ||
+        (logs?.Any(log => log.ActivityId == activity.Id && log.DeltaExp < 0) ?? false);
+
     public async Task<List<ExpCalibrationIteration>> GetHistoryAsync(string username, string gameId)
     {
         try
@@ -79,17 +84,19 @@ public sealed class ExpCalibrationService(
         if (meaningfulLevelOnly)
         {
             var levelPrompt = new StringBuilder();
-            levelPrompt.AppendLine("Recommend only a MeaningfulUntilLevel (1-100) for each activity in this game. This is the level-first sizing input in the activity editor; the app derives EXP gain as level × 2. Do not recommend changes to any other activity setting. Do not invent activities.");
+            levelPrompt.AppendLine("Recommend only a MeaningfulUntilLevel (1-100) for non-penalty activities in this game. The app derives Fixed EXP gain as level × 2. Penalty activities are excluded and must not receive LEVEL rows. Do not recommend changes to any other activity setting. Do not invent activities. Recorded award rows are not the same as completions; the current completion counter is separate and may include awards with multiple rows.");
             levelPrompt.AppendLine($"Game: {game.DisplayName} (key {game.GameId}); current Lv {level}; total EXP {total}.");
             levelPrompt.AppendLine("Level meaning ladder:");
             foreach (var tier in tiers)
                 levelPrompt.AppendLine($"- Lv {tier.StartLevel}: {tier.Title} | {tier.InRealLife} | {tier.Example}");
             levelPrompt.AppendLine("Activities (current MeaningfulUntilLevel and context):");
-            foreach (var activity in activityRows.Where(item => ActivityDisplayName(item).Length > 0))
+            foreach (var activity in activityRows.Where(item => ActivityDisplayName(item).Length > 0 &&
+                !IsPenalty(item, logs)))
             {
                 var own = logs.Where(item => item.ActivityId == activity.Id).ToList();
-                levelPrompt.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | current Lv {activity.MeaningfulUntilLevel} | {(activity.IsImageOnly && activity.Category == activity.Name ? "Private category" : activity.Category)} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded awards | {own.Sum(item => item.DeltaExp)} historical EXP");
+                levelPrompt.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | current Lv {activity.MeaningfulUntilLevel} | {(activity.IsImageOnly && activity.Category == activity.Name ? "Private category" : activity.Category)} | {activity.Notes} | {(activity.IsActive ? "active" : "inactive")} | {own.Count} recorded award rows | {activity.TimesCompleted} current completion counter (not historical log count) | {own.Sum(item => item.DeltaExp)} historical EXP");
             }
+            levelPrompt.AppendLine($"Excluded penalty activities: {activityRows.Count(item => IsPenalty(item, logs))}; leave them unchanged.");
             levelPrompt.AppendLine("Return only one row per activity, with no Markdown or extra fields:");
             levelPrompt.AppendLine($"GAME|{game.GameId}|{game.DisplayName.Replace('|', ' ')}");
             levelPrompt.AppendLine("LEVEL|activity ID|activity name|new MeaningfulUntilLevel (integer 1-100)");
@@ -113,7 +120,7 @@ public sealed class ExpCalibrationService(
         sb.AppendLine("Award rules: a first zero-count completion expands base EXP tenfold; streak milestone bonuses are +5/+10/+20/+30/+50/+75/+100/+200/+300/+500/+1000 EXP at 3/5/7/10/14/21/30/60/90/180/365 days respectively. Negative and penalty log rows are retained during replay.");
         foreach (var activity in activityRows)
             sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | category {(activity.IsImageOnly && activity.Category == activity.Name ? "Private category" : activity.Category)} | {(activity.IsActive ? "Active" : "Inactive")} | {activity.RewardType} | meaningful until Lv {activity.MeaningfulUntilLevel} | {(activity.RewardType != "Fixed" ? "other" : activity.IsCustomExpOverride ? "explicit custom" : ExpAwarder.UsesMeaningfulLevelFormula(activity) ? "level formula" : "legacy EXP value (unmarked)")} | flat {activity.ExpGain} | percent {activity.PercentOfLevel.ToString(CultureInfo.InvariantCulture)} | cutoff Lv {activity.PercentCutoffLevel} | stops giving EXP at Lv {activity.StopsContributingAtLevel?.ToString() ?? "none"} | multiplier {activity.Multiplier} | zero-count {activity.IsZeroCount} | streak tracked {activity.IsStreakTracked} | current display streak {activity.DisplayDayStreak} | auto-award {activity.AutoAwardFrequency} {activity.AutoAwardDays} | display {activity.DisplayDaysOfWeek} day {activity.DisplayDayOfMonth}");
-        sb.AppendLine("EXP history by activity (awards, total, first/last, share of current total, last 30 days):");
+        sb.AppendLine("EXP history by activity (recorded award rows, current completion counter, total, first/last, share of current total, last 30 days). The completion counter is current activity state, not a reconstruction from log rows:");
         foreach (var activity in activityRows)
         {
             var own = logs.Where(item => item.ActivityId == activity.Id).OrderBy(item => item.LoggedAt).ToList();
@@ -126,7 +133,7 @@ public sealed class ExpCalibrationService(
                 ? "unknown date" : dated[0].LoggedAt.ToLocalTime().ToString("d");
             string lastDate = own.Count == 0 ? "none" : dated.Count == 0
                 ? "unknown date" : dated[^1].LoggedAt.ToLocalTime().ToString("d");
-            sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | {own.Count} awards/log rows | {sum} EXP | {firstDate} to {lastDate} | {own.Count - dated.Count} unknown date | {share:F1}% | active on {recentDays} of last 30 days");
+            sb.AppendLine($"- ID {activity.Id} | {ActivityDisplayName(activity)} | {own.Count} recorded award rows | {activity.TimesCompleted} current completion counter | {sum} EXP | {firstDate} to {lastDate} | {own.Count - dated.Count} unknown date | {share:F1}% | active on {recentDays} of last 30 days");
         }
         sb.AppendLine("EXP totals per local month:");
         foreach (var group in logs.Where(item => item.KnownLoggedAt.HasValue)
@@ -157,6 +164,19 @@ public sealed class ExpCalibrationService(
         var tierTitles = tiers.ToDictionary(item => item.StartLevel, item => item.Title);
         var preview = await awarder.PreviewCalibrationAsync(
             game.Username, game.GameId, changes, assessment, tierTitles);
+        var capLoss = await exp.GetCapLossTotalsAsync(game.Username, game.GameId);
+        preview.RecordedBlockedAwardsExp = capLoss.BlockedAwards;
+        var conn = await db.GetConnectionAsync();
+        var sqlite = conn.GetConnection();
+        using (sqlite.Lock())
+        {
+            int beforeEffective = ExpService.EffectiveTotalExp(sqlite, game.Username, game.GameId, preview.BeforeTotalExp);
+            int afterEffective = ExpService.EffectiveTotalExp(sqlite, game.Username, game.GameId, preview.AfterTotalExp);
+            preview.BeforeHeldExp = Math.Max(0, preview.BeforeTotalExp - beforeEffective);
+            preview.AfterHeldExp = Math.Max(0, preview.AfterTotalExp - afterEffective);
+            preview.BeforeEffectiveLevel = ExpEngine.GetProgress(beforeEffective).level;
+            preview.AfterEffectiveLevel = ExpEngine.GetProgress(afterEffective).level;
+        }
         var allActivities = (await activities.GetActivitiesIncludingInactiveAsync(game.Username))
             .Where(item => item.Game == game.GameId).ToList();
         if (allActivities.Any(item => item.HasLevelCap) ||
@@ -168,7 +188,7 @@ public sealed class ExpCalibrationService(
         foreach (var activity in allActivities.Where(item => item.HasLevelCap && item.IsActive &&
             item.DisplayDayStreak < item.LevelCapStreakRequired))
         {
-            int ceiling = ExpEngine.CumulativeExpForLevel(Math.Min(100, activity.LevelCapAt + 1)) - 1;
+            int ceiling = ExpService.CapCeilingExp(activity.LevelCapAt);
             if (preview.AfterTotalExp > Math.Max(preview.BeforeTotalExp, ceiling))
             {
                 preview.CanApply = false;
@@ -179,11 +199,11 @@ public sealed class ExpCalibrationService(
         {
             var progress = await escalationCaps.GetProgressAsync(game.Username, game.GameId,
                 preview.AfterLevel, enabled: true);
-            // Calibration retains its historical level-based preview rule.
+            // The cap blocks entry into its level, as it does for live awards.
             foreach (var cap in progress.Where(item => preview.AfterLevel >= item.Cap.Level &&
                 item.Evaluation.State is LevelCapState.Blocking or LevelCapState.WillBlock))
             {
-                int ceiling = ExpEngine.CumulativeExpForLevel(Math.Min(100, cap.Cap.Level + 1)) - 1;
+                int ceiling = ExpService.CapCeilingExp(cap.Cap.Level);
                 if (preview.AfterTotalExp > Math.Max(preview.BeforeTotalExp, ceiling))
                 {
                     preview.CanApply = false;

@@ -172,6 +172,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         if (_db.IsReadOnly) { ReadOnlyModeNotifier.ShowBlockedWriteMessage(); return; }
         var activityRows = (await Resolve<ActivityService>().GetActivitiesIncludingInactiveAsync(_game.Username))
             .Where(item => item.Game == _game.GameId).ToDictionary(item => item.Id);
+        var awardRows = await (await _db.GetConnectionAsync()).Table<ExpLog>()
+            .Where(item => item.Username == _game.Username && item.Game == _game.GameId).ToListAsync();
+        var awardCounts = awardRows.GroupBy(item => item.ActivityId)
+            .ToDictionary(group => group.Key, group => group.Count());
+        var penaltyIds = activityRows.Values.Where(item => ExpCalibrationService.IsPenalty(item, awardRows))
+            .Select(item => item.Id).ToHashSet();
         var games = await Resolve<GameService>().GetGamesAsync(_game.Username);
         string assessment = "";
         IReadOnlyList<string> levelWarnings = [];
@@ -195,6 +201,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 ShowReview = true, ReviewTitle = "Review EXP recommendations",
                 ReviewIntroText = () => meaningfulOnly
                     ? "Only the meaningful level and its derived EXP gain change. Explicit Custom overrides require a switch. " +
+                        $"{penaltyIds.Count} penalty activities excluded; their rewards stay unchanged. " +
                         $"{activityRows.Values.Count(activity => activity.RewardType == "Fixed" && activity.IsCustomExpOverride)} explicitly marked Custom in this game." +
                         (ignoredLocked > 0 ? $"\nIgnored {ignoredLocked} recommendation(s) for locked activities." : "") +
                         (levelWarnings.Count > 0 ? "\nSkipped rows:\n" + string.Join("\n", levelWarnings) : "")
@@ -245,9 +252,10 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                         (activityRows[row.ActivityId].RewardType == "Fixed" && activityRows[row.ActivityId].PercentOfLevel != 0
                             ? $" · Stored percent {activityRows[row.ActivityId].PercentOfLevel.ToString(CultureInfo.InvariantCulture)} is ignored" +
                               (row.ClearStalePercent && (!activityRows[row.ActivityId].IsCustomExpOverride ||
-                                  row.SwitchCustomToLevelFirst) ? " and will be cleared" : " and left unchanged") : "")
-                    : $"Target Lv {row.TargetLevel} · {row.Reason}",
-                ReviewValidation = row => meaningfulOnly ? ValidateLevel(row, activityRows) : Validate(row, activityRows),
+                                  row.SwitchCustomToLevelFirst) ? " and will be cleared" : " and left unchanged") : "") +
+                        $" · {awardCounts.GetValueOrDefault(row.ActivityId)} recorded award rows · {activityRows[row.ActivityId].TimesCompleted} current completion counter"
+                    : $"Target Lv {row.TargetLevel} · {row.Reason} · {awardCounts.GetValueOrDefault(row.ActivityId)} recorded award rows · {activityRows[row.ActivityId].TimesCompleted} current completion counter",
+                ReviewValidation = row => meaningfulOnly ? ValidateLevel(row, activityRows, penaltyIds) : Validate(row, activityRows),
                 ReviewEditorWithValidationRefresh = meaningfulOnly
                     ? (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], EditLevel(row, activityRows[row.ActivityId], refresh))
                     : (row, refresh) => ReviewEditor(row, activityRows[row.ActivityId], Edit(row, refresh)),
@@ -257,7 +265,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                     try
                     {
                         var applicable = meaningfulOnly
-                            ? selected.Where(row => activityRows[row.ActivityId].RewardType == "Fixed" &&
+                            ? selected.Where(row => !penaltyIds.Contains(row.ActivityId) && activityRows[row.ActivityId].RewardType == "Fixed" &&
                                 (!activityRows[row.ActivityId].IsCustomExpOverride || row.SwitchCustomToLevelFirst) &&
                                 (row.SwitchCustomToLevelFirst || row.ClearStalePercent ||
                                     row.FixedRewardDirective != activityRows[row.ActivityId].MeaningfulUntilLevel.ToString(CultureInfo.InvariantCulture))).ToList()
@@ -269,7 +277,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                         }
                         foreach (var row in applicable)
                         {
-                            string? error = meaningfulOnly ? ValidateLevel(row, activityRows) : Validate(row, activityRows);
+                            string? error = meaningfulOnly ? ValidateLevel(row, activityRows, penaltyIds) : Validate(row, activityRows);
                             if (error != null)
                             {
                                 await NoticeAsync("Invalid recommendation", $"{SafeName(row.ActivityId, row.ActivityName)}: {error}");
@@ -301,7 +309,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                     return ignoredLocked > 0
                         ? full with { Warnings = [note] } : full;
                 }
-                var parsed = ParseLevels(filtered, activityRows);
+                var parsed = ParseLevels(filtered, activityRows, penaltyIds);
                 levelWarnings = parsed.Warnings ?? [];
                 return ignoredLocked > 0
                     ? parsed with { Warnings = [note, .. levelWarnings] } : parsed;
@@ -378,7 +386,7 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     }
 
     private static LlmTableParseResult<ExpCalibrationChange> ParseLevels(string text,
-        Dictionary<int, Activity> activities)
+        Dictionary<int, Activity> activities, IReadOnlySet<int> penaltyIds)
     {
         var rows = new List<ExpCalibrationChange>();
         var warnings = new List<string>();
@@ -414,6 +422,11 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 warnings.Add($"Line {index + 1}: activity #{id} is locked; row ignored.");
                 continue;
             }
+            if (penaltyIds.Contains(id))
+            {
+                warnings.Add($"Line {index + 1}: activity #{id} is a penalty, not changed.");
+                continue;
+            }
             rows.Add(new ExpCalibrationChange
             {
                 ActivityId = id, ActivityName = ExpCalibrationService.ActivityDisplayName(activity), MeaningfulLevelOnly = true,
@@ -444,10 +457,12 @@ public sealed class ExpCalibrationPage : ModeThemedPage
         activity.IsCustomExpOverride ? "Custom override: switch to level-first enabled" :
         !ExpAwarder.UsesMeaningfulLevelFormula(activity) ? $"Legacy EXP value {activity.ExpGain}, not marked Custom; level-first will replace it" : "Level-first";
 
-    private static string? ValidateLevel(ExpCalibrationChange row, IReadOnlyDictionary<int, Activity> activities)
+    private static string? ValidateLevel(ExpCalibrationChange row, IReadOnlyDictionary<int, Activity> activities,
+        IReadOnlySet<int> penaltyIds)
     {
         if (!activities.TryGetValue(row.ActivityId, out var activity))
             return "Activity is no longer available in this game.";
+        if (penaltyIds.Contains(row.ActivityId)) return "Penalty activity, not changed.";
         if (activity.RewardType != "Fixed") return null;
         if (!int.TryParse(row.FixedRewardDirective, NumberStyles.Integer, CultureInfo.InvariantCulture, out int level) ||
             level is < 1 or > 100)
@@ -596,15 +611,19 @@ public sealed class ExpCalibrationPage : ModeThemedPage
                 (change.SwitchCustomToLevelFirst ? " · Custom override switched to level-first" : ""), 13));
         }
         body.Children.Add(Card($"Total EXP: {preview.BeforeTotalExp:N0} → {preview.AfterTotalExp:N0}", 16));
-        body.Children.Add(Card($"Lv {preview.BeforeLevel} → Lv {preview.AfterLevel} (tier: {preview.BeforeTier} → {preview.AfterTier})", 15));
-        body.Children.Add(Card($"{preview.ChangedLogs.Count} log entries change; {preview.UnchangedLogs.Count} selected entries stay unchanged.", 13));
+        body.Children.Add(Card($"Stored level: Lv {preview.BeforeLevel} → Lv {preview.AfterLevel} (tier: {preview.BeforeTier} → {preview.AfterTier})", 15));
+        body.Children.Add(Card($"Effective level: Lv {preview.BeforeEffectiveLevel} → Lv {preview.AfterEffectiveLevel} · held EXP: {preview.BeforeHeldExp:N0} → {preview.AfterHeldExp:N0}", 14));
+        body.Children.Add(Card($"Recorded blocked awards: {preview.RecordedBlockedAwardsExp:N0} EXP (historical, unchanged). Replay cap clamp: {preview.ProjectedReplayBlockedExp:N0} EXP estimated; not an additional recorded award total.", 13));
+        body.Children.Add(Card($"Replay coverage for selected activities: {preview.ReplayCoverage.RecalculatedRows:N0} rows recalculated ({preview.ReplayCoverage.RecalculatedRecordedExp:N0} recorded EXP); {preview.ReplayCoverage.RetainedRows:N0} rows retained or only partly estimated ({preview.ReplayCoverage.RetainedRecordedExp:N0} recorded EXP). {preview.ChangedLogs.Count:N0} rows change amount.", 13));
+        foreach (var reason in preview.ReplayCoverage.RetainedReasons.OrderByDescending(item => item.Value))
+            body.Children.Add(Card($"{reason.Value:N0} retained/estimated: {reason.Key}", 12));
         foreach (var total in preview.ActivityTotals)
             body.Children.Add(Card($"{SafeName(total.ActivityName)}: {total.BeforeExp:N0} → {total.AfterExp:N0} EXP", 12));
         foreach (var warning in preview.Warnings)
             body.Children.Add(Card("⚠ " + warning, 12));
         if (preview.UnchangedLogs.Count > 0)
         {
-            body.Children.Add(Card("Entries kept unchanged because their original inputs are missing:", 13));
+            body.Children.Add(Card("Rows not exactly recalculated (a streak bonus can be removed if its proposed base becomes zero):", 13));
             foreach (var row in preview.UnchangedLogs)
                 body.Children.Add(Card($"#{row.LogId} · {(row.LoggedAt == DateTime.MinValue ? "unknown date" : row.LoggedAt.ToLocalTime().ToString("d"))} · {SafeName(row.ActivityName)}: {row.Reason}", 11));
         }
@@ -669,12 +688,26 @@ public sealed class ExpCalibrationPage : ModeThemedPage
     private void ShowHistoryDetails(ExpCalibrationIteration iteration, ExpCalibrationHistoryDetails details)
     {
         var body = new VerticalStackLayout { Spacing = 9 };
-        body.Children.Add(Card($"Level: {details.BeforeEffectiveLevel ?? iteration.BeforeLevel} → " +
-            $"{details.AfterEffectiveLevel ?? iteration.AfterLevel}", 14));
+        body.Children.Add(Card($"Stored level: Lv {iteration.BeforeLevel} → Lv {iteration.AfterLevel}", 14));
+        body.Children.Add(Card(details.BeforeEffectiveLevel is int effectiveBefore && details.AfterEffectiveLevel is int effectiveAfter
+            ? $"Effective level: Lv {effectiveBefore} → Lv {effectiveAfter}"
+            : "Effective levels were not recorded for this older iteration.", 14));
         body.Children.Add(Card($"Total EXP: {iteration.BeforeTotalExp:N0} → {iteration.AfterTotalExp:N0}", 14));
-        if (details.BeforeHeldExp is int heldBefore && details.AfterHeldExp is int heldAfter &&
-            (heldBefore != 0 || heldAfter != 0))
+        if (details.BeforeHeldExp is int heldBefore && details.AfterHeldExp is int heldAfter)
             body.Children.Add(Card($"Held EXP: {heldBefore:N0} → {heldAfter:N0}", 14));
+        else body.Children.Add(Card("Held EXP was not recorded for this older iteration.", 12));
+        body.Children.Add(Card(details.RecordedBlockedAwardsExp is long blocked
+            ? $"Recorded blocked awards: {blocked:N0} EXP (historical, unchanged). Replay cap clamp: {details.ProjectedReplayBlockedExp.GetValueOrDefault():N0} EXP estimated; not additive."
+            : "Blocked-award totals were not recorded for this older iteration.", 13));
+        if (details.ReplayCoverage is { } coverage)
+        {
+            body.Children.Add(Card($"Replay coverage: {coverage.RecalculatedRows:N0} rows recalculated ({coverage.RecalculatedRecordedExp:N0} recorded EXP); {coverage.RetainedRows:N0} retained or partly estimated ({coverage.RetainedRecordedExp:N0} recorded EXP).", 13));
+            foreach (var reason in coverage.RetainedReasons.OrderByDescending(item => item.Value))
+                body.Children.Add(Card($"{reason.Value:N0} retained/estimated: {reason.Key}", 12));
+        }
+        else body.Children.Add(Card(iteration.Kind == "Undo"
+            ? "Undo restored a snapshot; no calibration replay was run."
+            : "Replay coverage was not recorded for this older iteration.", 12));
         if (details.LockStateRecorded)
         {
             body.Children.Add(Card($"{details.LockedActivities.Count} activities locked during this calibration", 14));

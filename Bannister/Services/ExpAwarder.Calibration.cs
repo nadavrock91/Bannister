@@ -26,6 +26,7 @@ public sealed partial class ExpAwarder
         public bool IsCustomExpOverride { get; set; }
         public bool IsCalibrationLocked { get; set; }
         public bool IsImageOnly { get; set; }
+        public bool IsPenalty { get; set; }
         public int? StopsContributingAtLevel { get; set; }
         public int MeaningfulUntilLevel { get; set; }
         public double PercentOfLevel { get; set; }
@@ -111,8 +112,12 @@ public sealed partial class ExpAwarder
                 var after = Capture(connection, preview.Username, preview.GameId);
                 int afterHeld = Math.Max(0, preview.AfterTotalExp - ExpService.EffectiveTotalExp(
                     connection, preview.Username, preview.GameId, preview.AfterTotalExp));
-                iteration.DetailsJson = JsonSerializer.Serialize(BuildHistoryDetails(snapshot, after,
-                    preview.Changes, beforeHeld, afterHeld, lockStateRecorded: true));
+                var details = BuildHistoryDetails(snapshot, after,
+                    preview.Changes, beforeHeld, afterHeld, lockStateRecorded: true);
+                details.RecordedBlockedAwardsExp = preview.RecordedBlockedAwardsExp;
+                details.ProjectedReplayBlockedExp = preview.ProjectedReplayBlockedExp;
+                details.ReplayCoverage = preview.ReplayCoverage;
+                iteration.DetailsJson = JsonSerializer.Serialize(details);
                 connection.Update(iteration);
             });
             EscalationCapDecisionCache.Invalidate(preview.Username, preview.GameId);
@@ -216,6 +221,8 @@ public sealed partial class ExpAwarder
         ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
         IsCalibrationLocked = item.IsCalibrationLocked,
         IsImageOnly = item.IsImageOnly,
+        IsPenalty = item.ExpGain < 0 || (item.RewardType == "PercentOfLevel" && item.PercentOfLevel < 0) ||
+            string.Equals(item.Category, "Negative", StringComparison.OrdinalIgnoreCase),
         PercentOfLevel = item.PercentOfLevel,
         StopsContributingAtLevel = item.StopsContributingAtLevel,
         MeaningfulUntilLevel = item.MeaningfulUntilLevel,
@@ -229,6 +236,7 @@ public sealed partial class ExpAwarder
         ExpGain = item.ExpGain, IsCustomExpOverride = item.IsCustomExpOverride,
         IsCalibrationLocked = item.IsCalibrationLocked,
         IsImageOnly = item.IsImageOnly,
+        Category = item.IsPenalty ? "Negative" : "Misc",
         PercentOfLevel = item.PercentOfLevel,
         StopsContributingAtLevel = item.StopsContributingAtLevel,
         MeaningfulUntilLevel = item.MeaningfulUntilLevel,
@@ -245,6 +253,8 @@ public sealed partial class ExpAwarder
         {
             if (activity.RewardType != "Fixed")
                 throw new InvalidOperationException($"Activity #{activity.Id} is not a Fixed reward activity.");
+            if (activity.ExpGain < 0 || string.Equals(activity.Category, "Negative", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Activity #{activity.Id} is a penalty and cannot use level-only calibration.");
             activity.MeaningfulUntilLevel = meaningfulLevel;
             activity.ExpGain = flatExp;
             activity.IsCustomExpOverride = false;
@@ -417,6 +427,9 @@ public sealed partial class ExpAwarder
                 throw new InvalidOperationException($"Activity {change.ActivityId} is no longer in this game.");
             if (byId[change.ActivityId].IsCalibrationLocked)
                 throw new InvalidOperationException($"Activity #{change.ActivityId} is locked from calibration.");
+            if (change.MeaningfulLevelOnly && (byId[change.ActivityId].IsPenalty ||
+                snapshot.Logs.Any(log => log.ActivityId == change.ActivityId && log.DeltaExp < 0)))
+                throw new InvalidOperationException($"Activity #{change.ActivityId} has penalty history and cannot use level-only calibration.");
             string? error = change.MeaningfulLevelOnly
                 ? byId[change.ActivityId].RewardType == "Fixed"
                     ? ResolveFixedCalibrationReward(change,
@@ -436,6 +449,9 @@ public sealed partial class ExpAwarder
         var changed = new List<ExpCalibrationLogChange>();
         var unchanged = new List<ExpCalibrationUnchanged>();
         var replayed = new List<ExpLog>();
+        var retainedReasons = new Dictionary<string, int>(StringComparer.Ordinal);
+        int recalculatedRows = 0, retainedRows = 0;
+        long recalculatedRecordedExp = 0, retainedRecordedExp = 0, projectedBlockedExp = 0;
         var totals = new Dictionary<int, (long Before, long After)>();
         var orderedLogs = snapshot.Logs.Any(item => !item.KnownLoggedAt.HasValue)
             ? snapshot.Logs.OrderBy(item => item.Id)
@@ -467,6 +483,7 @@ public sealed partial class ExpAwarder
                     // Keep that amount when the proposed base is positive, and remove it when no
                     // bonus could be awarded (including a newly reached stop level).
                     nextDelta = GetBaseExp(newActivity, replayLevel) > 0 ? original.DeltaExp : 0;
+                    reason = "Streak bonus amount retained; milestone history is not reconstructible.";
                 }
                 else if (reason == null)
                 {
@@ -477,12 +494,24 @@ public sealed partial class ExpAwarder
                             item.CappedSinceUtc <= original.LoggedAt &&
                             (!item.EndedAtUtc.HasValue || item.EndedAtUtc.Value >= original.LoggedAt)))
                         {
-                            int ceiling = ExpEngine.CumulativeExpForLevel(Math.Min(100, period.Level + 1)) - 1;
+                            int ceiling = ExpService.CapCeilingExp(period.Level);
+                            projectedBlockedExp += Math.Max(0L, nextDelta - Math.Max(0L, Math.Min(nextDelta, ceiling - running)));
                             nextDelta = (int)Math.Max(0, Math.Min(nextDelta, ceiling - running));
                         }
                     }
                 }
-                else unchanged.Add(new(original.Id, original.ActivityName, original.LoggedAt, reason));
+                if (reason == null)
+                {
+                    recalculatedRows++;
+                    recalculatedRecordedExp += original.DeltaExp;
+                }
+                else
+                {
+                    unchanged.Add(new(original.Id, original.ActivityName, original.LoggedAt, reason));
+                    retainedRows++;
+                    retainedRecordedExp += original.DeltaExp;
+                    retainedReasons[reason] = retainedReasons.GetValueOrDefault(reason) + 1;
+                }
                 if (nextDelta != original.DeltaExp)
                     changed.Add(new(original.Id, original.ActivityId, original.ActivityName,
                         original.DeltaExp, nextDelta, original.LoggedAt));
@@ -491,8 +520,11 @@ public sealed partial class ExpAwarder
             }
             else if (selected.ContainsKey(original.ActivityId))
             {
-                unchanged.Add(new(original.Id, original.ActivityName, original.LoggedAt,
-                    "Unknown date; original EXP preserved"));
+                const string reason = "Unknown date; original EXP preserved";
+                unchanged.Add(new(original.Id, original.ActivityName, original.LoggedAt, reason));
+                retainedRows++;
+                retainedRecordedExp += original.DeltaExp;
+                retainedReasons[reason] = retainedReasons.GetValueOrDefault(reason) + 1;
                 var prior = totals.GetValueOrDefault(original.ActivityId);
                 totals[original.ActivityId] = (prior.Before + original.DeltaExp,
                     prior.After + original.DeltaExp);
@@ -528,6 +560,9 @@ public sealed partial class ExpAwarder
                 (int)item.Value.Before, (int)item.Value.After)).OrderBy(item => item.ActivityName).ToList(),
             ReplayedLogs = replayed, BeforeTotalExp = beforeTotal, AfterTotalExp = afterTotal,
             BeforeLevel = beforeLevel, AfterLevel = afterLevel,
+            ProjectedReplayBlockedExp = projectedBlockedExp,
+            ReplayCoverage = new ExpCalibrationReplayCoverage(recalculatedRows, recalculatedRecordedExp,
+                retainedRows, retainedRecordedExp, retainedReasons),
             BeforeTier = Tier(beforeLevel), AfterTier = Tier(afterLevel),
             Assessment = assessment, BaselineFingerprint = Fingerprint(snapshot)
         };
