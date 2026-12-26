@@ -408,6 +408,18 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
                 _appSettings));
         homeStack.Children.Add(manageEscalationGames);
 
+        var changeMonster = (new Button { Text = "Change global cap monster",
+            HeightRequest = 44, CornerRadius = 8 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        changeMonster.Clicked += async (_, _) =>
+        {
+            var service = Application.Current?.Handler?.MauiContext?.Services
+                .GetService<CapMonsterService>();
+            if (service != null) await CapMonsterPicker.ShowAsync(this, service, null, _db.IsReadOnly);
+        };
+        homeStack.Children.Add(changeMonster);
+
         var btnHomePopups = (new Button
         {
             Text = " HomePage Popups",

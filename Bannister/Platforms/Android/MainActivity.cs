@@ -13,5 +13,6 @@ public class MainActivity : MauiAppCompatActivity
     {
         base.OnActivityResult(requestCode, resultCode, data);
         AndroidAgentBatchFilePlatform.CompleteActivityResult(requestCode, resultCode, data);
+        AndroidCapMonsterFolderPicker.CompleteActivityResult(requestCode, resultCode, data);
     }
 }

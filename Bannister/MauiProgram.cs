@@ -96,6 +96,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<CappedPossibleService>();
         builder.Services.AddSingleton<ActivitySuggestionService>();
         builder.Services.AddSingleton<ExpService>();
+        builder.Services.AddSingleton<CapMonsterService>();
         builder.Services.AddSingleton<LevelMeaningService>();
         builder.Services.AddSingleton<ExpCalibrationService>();
         builder.Services.AddSingleton<ExpAwarder>();

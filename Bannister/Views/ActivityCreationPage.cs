@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Bannister.Services;
 using Bannister.Models;
 using Microsoft.Maui.Controls;
+using Microsoft.Maui.Layouts;
 
 namespace Bannister.Views;
 
@@ -30,6 +31,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
 
     private string _gameId = "";
     private string? _selectedImageFilename = null;
+    private bool _copiedImageNeedsRename;
     private List<string> _categories = new();
     private int _selectedVisibility = 0; // default Private
     
@@ -1161,7 +1163,12 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
 
-        var imageButtonsStack = new HorizontalStackLayout { Spacing = 12 };
+        var imageButtonsStack = new FlexLayout
+        {
+            Direction = FlexDirection.Row,
+            Wrap = FlexWrap.Wrap,
+            AlignItems = FlexAlignItems.Start
+        };
         
         btnPickImage = (new Button
         {
@@ -1170,6 +1177,15 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         btnPickImage.Clicked += OnPickImageClicked;
         imageButtonsStack.Children.Add(btnPickImage);
+
+        var btnBrowseAndCopy = (new Button
+        {
+            Text = "Browse & Copy",
+            CornerRadius = 8
+        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+          .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        btnBrowseAndCopy.Clicked += OnBrowseAndCopyImageClicked;
+        imageButtonsStack.Children.Add(btnBrowseAndCopy);
         
         var btnSetBlackImage = (new Button
         {
@@ -1334,6 +1350,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
                 await sourceStream.CopyToAsync(destStream);
 
                 _selectedImageFilename = filename;
+                _copiedImageNeedsRename = false;
                 
                 imgPreview.Source = ImageSource.FromFile(fullPath);
                 imgPreview.IsVisible = true;
@@ -1342,6 +1359,30 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
         catch (Exception ex)
         {
             await DisplayAlert("Error", $"Failed to pick image: {ex.Message}", "OK");
+        }
+    }
+
+    private async void OnBrowseAndCopyImageClicked(object sender, EventArgs e)
+    {
+        try
+        {
+            var picked = await FilePicker.PickAsync(new PickOptions
+            {
+                PickerTitle = "Select an image to copy",
+                FileTypes = FilePickerFileType.Images
+            });
+            if (picked == null) return;
+            var copied = await ActivityImageCopyService.CopyAsync(
+                picked, txtName.Text, _isImageOnly);
+            _selectedImageFilename = copied.FileName;
+            _copiedImageNeedsRename = copied.Temporary || !_isImageOnly;
+            imgPreview.Source = ImageSource.FromFile(
+                Path.Combine(GetImagesFolderPath(), copied.FileName));
+            imgPreview.IsVisible = true;
+        }
+        catch (Exception ex)
+        {
+            await DisplayAlert("Image copy failed", ex.Message, "OK");
         }
     }
 
@@ -1362,6 +1403,7 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             }
             
             _selectedImageFilename = "black_placeholder.png";
+            _copiedImageNeedsRename = false;
             imgPreview.Source = ImageSource.FromFile(blackImagePath);
             imgPreview.IsVisible = true;
         }
@@ -1688,6 +1730,15 @@ public class ActivityCreationPage : Bannister.Views.ModeThemedPage
             if (chkEndDate.IsChecked == true)
             {
                 activity.EndDate = dateEnd.Date.Add(timeEnd.Time);
+            }
+
+            if (_copiedImageNeedsRename && !string.IsNullOrWhiteSpace(_selectedImageFilename))
+            {
+                string updated = ActivityImageCopyService.RenameTemporary(
+                    _selectedImageFilename, activityName, _isImageOnly);
+                _selectedImageFilename = updated;
+                activity.ImagePath = updated;
+                _copiedImageNeedsRename = false;
             }
 
             await _activities.CreateActivityAsync(activity, requireUniqueName: true,

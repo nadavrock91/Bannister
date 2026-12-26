@@ -165,6 +165,47 @@ public partial class ActivityGamePage
         var message = (new Label { Text = string.Join("\n\n", lines), LineBreakMode = LineBreakMode.WordWrap })
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         var body = new VerticalStackLayout { Spacing = 8 };
+        var monsterService = Application.Current?.Handler?.MauiContext?.Services
+            .GetService<CapMonsterService>();
+        string monsterGameId = awards[0].Activity.Game;
+        var loss = await _exp.GetCapLossTotalsAsync(_auth.CurrentUsername, monsterGameId);
+        var monsterProgress = CapMonsterService.Progress(loss,
+            awards.Where(item => item.Activity.Game == monsterGameId).Sum(item => item.Block.Blocked),
+            awards.Where(item => item.Activity.Game == monsterGameId).Sum(item => item.Block.Added));
+        var monsterVisual = new Grid { HeightRequest = 170,
+            HorizontalOptions = LayoutOptions.Center, VerticalOptions = LayoutOptions.Center };
+        async Task RefreshMonsterAsync()
+        {
+            monsterVisual.Children.Clear();
+            var image = monsterService == null ? null : await monsterService.GetImageAsync(
+                monsterGameId, monsterProgress.Level);
+            monsterVisual.Children.Add(image == null
+                ? (View)(new Label { Text = "🐉", FontSize = 100,
+                    HorizontalTextAlignment = TextAlignment.Center })
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText)
+                : new Image { Source = image, HeightRequest = 160, WidthRequest = 160,
+                    Aspect = Aspect.AspectFit });
+        }
+        await RefreshMonsterAsync();
+        body.Children.Add(monsterVisual);
+        var monsterTitle = (new Label { Text = $"Cap monster · Lv {monsterProgress.Level} · " +
+            $"{monsterProgress.IntoLevel:N0} / {monsterProgress.Needed:N0} EXP",
+            FontSize = 17, FontAttributes = FontAttributes.Bold,
+            HorizontalTextAlignment = TextAlignment.Center,
+            LineBreakMode = LineBreakMode.WordWrap })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        body.Children.Add(monsterTitle);
+        body.Children.Add(new ProgressBar { Progress = Math.Clamp(
+            (double)monsterProgress.IntoLevel / Math.Max(1, monsterProgress.Needed), 0, 1),
+            ProgressColor = AppColors.Get(ThemeKey.WarningText), HeightRequest = 14 });
+        body.Children.Add((new Label { Text = "Grows from EXP your caps blocked.",
+            FontSize = 12, HorizontalTextAlignment = TextAlignment.Center })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        var levelUp = (new Label { Text = "+1 · Cap monster level up!", FontSize = 18,
+            FontAttributes = FontAttributes.Bold, IsVisible = monsterProgress.LeveledUp,
+            HorizontalTextAlignment = TextAlignment.Center })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.SuccessText);
+        body.Children.Add(levelUp);
         body.Children.Add(message);
         foreach (var awarded in awards.Select(item => item.Activity).DistinctBy(item => item.Id)
             .Where(item => item.IsImageOnly))
@@ -178,6 +219,18 @@ public partial class ActivityGamePage
         var title = (new Label { Text = $"🔒 Level {first.Level} locked", FontSize = 20,
             FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         var footer = new HorizontalStackLayout { Spacing = 10, HorizontalOptions = LayoutOptions.End };
+        if (monsterService != null)
+        {
+            var change = (new Button { Text = "Change monster", IsEnabled = !_db.IsReadOnly })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            change.Clicked += async (_, _) =>
+            {
+                if (await CapMonsterPicker.ShowAsync(this, monsterService, monsterGameId, _db.IsReadOnly))
+                    await RefreshMonsterAsync();
+            };
+            footer.Children.Add(change);
+        }
         var ok = (new Button { Text = "OK" }).ThemeColor(VisualElement.BackgroundColorProperty,
             ThemeKey.SecondaryButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         footer.Children.Add(ok);
@@ -191,6 +244,15 @@ public partial class ActivityGamePage
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopup.GuardInitialActions(footer);
         var popup = ViewportPopup.Show(this, body, footer, title);
+        if (monsterProgress.LeveledUp)
+            _ = ShowMonsterLevelUpAsync();
+        async Task ShowMonsterLevelUpAsync()
+        {
+            monsterVisual.Scale = 1.25;
+            await monsterVisual.ScaleTo(1, 600, Easing.CubicOut);
+            await Task.Delay(1200);
+            levelUp.IsVisible = false;
+        }
         ok.Clicked += (_, _) => { popup.Close(); done.TrySetResult(false); };
         if (go != null)
             go.Clicked += (_, _) => { popup.Close(); done.TrySetResult(true); };

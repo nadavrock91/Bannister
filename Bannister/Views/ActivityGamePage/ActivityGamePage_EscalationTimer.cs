@@ -205,13 +205,27 @@ public partial class ActivityGamePage
             _levelCapsStack.Children.Clear();
             if (capLoss.TotalLost > 0)
             {
-                _levelCapsStack.Children.Add((new Label { Text = capLoss.Summary,
+                var monsterRow = new Grid { ColumnDefinitions = { new(GridLength.Auto),
+                    new(GridLength.Star) }, ColumnSpacing = 8 };
+                var monsterService = Application.Current?.Handler?.MauiContext?.Services
+                    .GetService<CapMonsterService>();
+                var source = monsterService == null ? null : await monsterService.GetImageAsync(
+                    _game.GameId, CapMonsterService.Progress(capLoss).Level);
+                monsterRow.Add(source == null
+                    ? (View)(new Label { Text = "🐉", FontSize = 42 })
+                        .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText)
+                    : new Image { Source = source, WidthRequest = 56, HeightRequest = 56,
+                        Aspect = Aspect.AspectFit }, 0, 0);
+                var monsterText = new VerticalStackLayout { Spacing = 2 };
+                monsterText.Children.Add((new Label { Text = capLoss.Summary,
                     FontSize = 13, FontAttributes = FontAttributes.Bold,
                     LineBreakMode = LineBreakMode.WordWrap })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText, ThemeKey.PageText1));
-                _levelCapsStack.Children.Add((new Label { Text = capLoss.Breakdown,
+                monsterText.Children.Add((new Label { Text = capLoss.Breakdown,
                     FontSize = 11, LineBreakMode = LineBreakMode.WordWrap })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
+                monsterRow.Add(monsterText, 1, 0);
+                _levelCapsStack.Children.Add(monsterRow);
             }
             int waitingFromCap = await CappedPossibleFlow.ReleasedCountAsync(this,
                 _auth.CurrentUsername, _game.GameId);
@@ -549,6 +563,29 @@ public partial class ActivityGamePage
             IsEnabled = !_db.IsReadOnly
         };
         body.Children.Add(imageOnlyToggle);
+        var monsterService = Application.Current?.Handler?.MauiContext?.Services
+            .GetService<CapMonsterService>();
+        if (monsterService != null)
+        {
+            var monsterStatus = (new Label { Text = "Cap monster: " +
+                (monsterService.GetOverride(_game.GameId) is { Length: > 0 } overrideId
+                    ? monsterService.GetSet(overrideId)?.Name ?? "Default"
+                    : "Use global monster"), FontSize = 12 })
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+            body.Children.Add(monsterStatus);
+            var changeMonster = (new Button { Text = "Change monster", IsEnabled = !_db.IsReadOnly })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            changeMonster.Clicked += async (_, _) =>
+            {
+                if (await CapMonsterPicker.ShowAsync(this, monsterService, _game.GameId, _db.IsReadOnly))
+                    monsterStatus.Text = "Cap monster: " +
+                        (monsterService.GetOverride(_game.GameId) is { Length: > 0 } id
+                            ? monsterService.GetSet(id)?.Name ?? "Default"
+                            : "Use global monster");
+            };
+            body.Children.Add(changeMonster);
+        }
         var save = (new Button { Text = "Save", CornerRadius = 8 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
