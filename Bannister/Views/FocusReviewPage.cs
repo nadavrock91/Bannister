@@ -1,4 +1,5 @@
 using Bannister.Models;
+using Bannister.Services;
 using Microsoft.Maui.Storage;
 
 namespace Bannister.Views;
@@ -11,7 +12,7 @@ internal sealed class FocusReviewItem
     public int PointId { get; init; }
     public int AfterId { get; init; }
     public string Text { get; init; } = "";
-    public string Description { get; init; } = "";
+    public string Reason { get; init; } = "";
     public int? ContextPointId { get; init; }
     public bool Selected { get; set; } = true;
     public bool AlsoLog { get; set; } = true;
@@ -47,9 +48,11 @@ internal sealed class FocusReviewPage : ModeThemedPage
         if (!string.IsNullOrWhiteSpace(linkedGameId))
             gamePicker.SelectedItem = gameOptions.FirstOrDefault(option => option.Game?.GameId == linkedGameId);
         var remember = new CheckBox { IsChecked = false };
-        var tickLogs = new Button { Text = "Tick all" };
-        var untickLogs = new Button { Text = "Untick all" };
-        var logRows = new List<(HorizontalStackLayout Row, CheckBox Check, Label Label)>();
+        var tickLogs = new Button { Text = "Log: Tick all" };
+        var untickLogs = new Button { Text = "Log: Untick all" };
+        var logBulk = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { tickLogs, untickLogs } };
+        var logRows = new List<(Grid Row, CheckBox Check, Label Label)>();
         if (loggable.Count > 0)
         {
             stack.Children.Add(new Label { Text = "Also log new points as Context Game data points",
@@ -57,7 +60,7 @@ internal sealed class FocusReviewPage : ModeThemedPage
             stack.Children.Add(gamePicker);
             stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children =
                 { remember, new Label { Text = "Remember as linked game", VerticalOptions = LayoutOptions.Center } } });
-            stack.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { tickLogs, untickLogs } });
+            stack.Children.Add(logBulk);
         }
         if (warnings is { Count: > 0 })
         {
@@ -83,11 +86,14 @@ internal sealed class FocusReviewPage : ModeThemedPage
             }
             tickLogs.IsVisible = game != null;
             untickLogs.IsVisible = game != null;
+            logBulk.IsVisible = game != null;
+            tickLogs.Text = game == null ? "Log: Tick all" : $"Log to {game.DisplayName}: Tick all";
+            untickLogs.Text = game == null ? "Log: Untick all" : $"Log to {game.DisplayName}: Untick all";
             apply.IsEnabled = loggable.Count == 0 || gamePicker.SelectedItem != null;
         }
         gamePicker.SelectedIndexChanged += (_, _) => RefreshLogControls();
-        tickLogs.Clicked += (_, _) => { foreach (var box in logboxes) box.IsChecked = true; };
-        untickLogs.Clicked += (_, _) => { foreach (var box in logboxes) box.IsChecked = false; };
+        tickLogs.Clicked += (_, _) => { foreach (var box in logboxes.Where(box => box.IsEnabled)) box.IsChecked = true; };
+        untickLogs.Clicked += (_, _) => { foreach (var box in logboxes.Where(box => box.IsEnabled)) box.IsChecked = false; };
 
         void RefreshPreview()
         {
@@ -121,46 +127,109 @@ internal sealed class FocusReviewPage : ModeThemedPage
                 string.Join("\n", order.Select((point, index) => $"{index + 1}. {point.Text}")));
         }
 
-        var all = new Button { Text = "Check all" };
+        var all = new Button { Text = "Apply: Check all" };
         all.Clicked += (_, _) => { foreach (var box in checkboxes) box.IsChecked = true; };
-        var none = new Button { Text = "Uncheck all" };
+        var none = new Button { Text = "Apply: Uncheck all" };
         none.Clicked += (_, _) => { foreach (var box in checkboxes) box.IsChecked = false; };
-        stack.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { all, none } });
+        stack.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { all, none } });
+        var currentById = current.ToDictionary(point => point.Id);
+        string FullText(int id) => currentById.TryGetValue(id, out var point) ? point.Text : "Point unavailable";
+        string ShortText(int id)
+        {
+            if (id == 0) return "Start of list";
+            var words = FullText(id).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return string.Join(" ", words.Take(8)) + (words.Length > 8 ? "…" : "");
+        }
         int rowIndex = 0;
         foreach (var group in items.GroupBy(item => item.Action))
         {
-            stack.Children.Add(new Label { Text = group.Key.ToString(), FontSize = 17, FontAttributes = FontAttributes.Bold });
+            string groupName = group.Key switch
+            {
+                FocusReviewAction.Add => "Adds",
+                FocusReviewAction.Move => "Moves",
+                FocusReviewAction.Archive => "Archives",
+                FocusReviewAction.Merge => "Merges",
+                _ => "Skips"
+            };
+            stack.Children.Add((new Label { Text = groupName, FontSize = 17,
+                FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
             foreach (var item in group)
             {
                 int index = rowIndex++;
                 rowIndices[item] = index;
-                var check = new CheckBox { IsChecked = Preferences.Default.Get(Key(index, "selected"), true) };
+                var check = new CheckBox { IsChecked = Preferences.Default.Get(Key(index, "selected"), true),
+                    VerticalOptions = LayoutOptions.Start };
+                CheckBox? logCheck = null;
                 item.Selected = check.IsChecked;
-                check.CheckedChanged += (_, _) => { item.Selected = check.IsChecked; RefreshPreview(); };
-                checkboxes.Add(check);
-                string description = item.Action switch
+                check.CheckedChanged += (_, _) =>
                 {
-                    FocusReviewAction.Add => $"Add after {(item.AfterId == 0 ? "start" : $"ID {item.AfterId}")}: {item.Text}",
-                    FocusReviewAction.Move => $"Move ID {item.PointId} after {(item.AfterId == 0 ? "start" : $"ID {item.AfterId}")}",
-                    FocusReviewAction.Archive => $"Archive ID {item.PointId}",
-                    FocusReviewAction.Merge => $"Merge into ID {item.AfterId}: {item.Text}",
-                    _ => $"Skip context point {item.ContextPointId}: {item.Text}"
+                    item.Selected = check.IsChecked;
+                    if (logCheck != null) logCheck.IsEnabled = item.Selected;
+                    RefreshPreview();
                 };
-                if (!string.IsNullOrWhiteSpace(item.Description)) description += $"\n{item.Description}";
-                stack.Children.Add(new HorizontalStackLayout { Spacing = 6, Children =
-                    { check, new Label { Text = description, LineBreakMode = LineBreakMode.WordWrap,
-                        VerticalOptions = LayoutOptions.Center } } });
+                checkboxes.Add(check);
+                string pointText = item.Action is FocusReviewAction.Move or FocusReviewAction.Archive
+                    ? FullText(item.PointId) : item.Text;
+                string position = item.Action switch
+                {
+                    FocusReviewAction.Add => $"After: {ShortText(item.AfterId)}",
+                    FocusReviewAction.Move => $"Move: {ShortText(item.PointId)} → after {ShortText(item.AfterId)}",
+                    FocusReviewAction.Archive => $"Archive: {ShortText(item.PointId)}",
+                    FocusReviewAction.Merge => $"Merge into: {ShortText(item.AfterId)}",
+                    _ => "Keep out of Focus Context"
+                };
+                var details = new VerticalStackLayout { Spacing = 5, HorizontalOptions = LayoutOptions.Fill };
+                details.Children.Add((new Label { Text = group.Key.ToString(), FontSize = 12,
+                    FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                details.Children.Add((new Label { Text = pointText, FontSize = 14,
+                    LineBreakMode = LineBreakMode.WordWrap, MaxLines = int.MaxValue,
+                    HorizontalOptions = LayoutOptions.Fill }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1));
+                details.Children.Add((new Label { Text = position, FontSize = 12,
+                    LineBreakMode = LineBreakMode.WordWrap, MaxLines = int.MaxValue,
+                    HorizontalOptions = LayoutOptions.Fill }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+                if (!string.IsNullOrWhiteSpace(item.Reason))
+                    details.Children.Add((new Label { Text = $"Reason: {item.Reason}", FontSize = 12,
+                        LineBreakMode = LineBreakMode.WordWrap, MaxLines = int.MaxValue,
+                        HorizontalOptions = LayoutOptions.Fill }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 if (item.Action == FocusReviewAction.Add && item.ContextPointId == null)
                 {
-                    var log = new CheckBox { IsChecked = Preferences.Default.Get(Key(index, "log"), true) };
+                    var log = new CheckBox { IsChecked = Preferences.Default.Get(Key(index, "log"), true),
+                        IsEnabled = item.Selected, Scale = 0.8 };
+                    logCheck = log;
                     item.AlsoLog = log.IsChecked;
                     log.CheckedChanged += (_, _) => item.AlsoLog = log.IsChecked;
                     logboxes.Add(log);
-                    var label = new Label { VerticalOptions = LayoutOptions.Center };
-                    var row = new HorizontalStackLayout { Spacing = 6, Children = { log, label } };
+                    var label = (new Label { FontSize = 12, LineBreakMode = LineBreakMode.WordWrap,
+                        VerticalOptions = LayoutOptions.Center }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
+                    var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) },
+                        ColumnSpacing = 4, HorizontalOptions = LayoutOptions.Fill };
+                    row.Children.Add(log);
+                    Grid.SetColumn(label, 1);
+                    row.Children.Add(label);
                     logRows.Add((row, log, label));
-                    stack.Children.Add(row);
+                    details.Children.Add(row);
                 }
+                var cardGrid = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) },
+                    ColumnSpacing = 10, HorizontalOptions = LayoutOptions.Fill };
+                cardGrid.Children.Add(check);
+                Grid.SetColumn(details, 1);
+                cardGrid.Children.Add(details);
+                var card = (new Frame { Content = cardGrid, Padding = 12, CornerRadius = 9,
+                    HasShadow = false, HorizontalOptions = LayoutOptions.Fill })
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+                    .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
+                string tooltip = item.Action switch
+                {
+                    FocusReviewAction.Add => $"After Focus ID {item.AfterId}" +
+                        (item.ContextPointId.HasValue ? $"; Context ID {item.ContextPointId}" : ""),
+                    FocusReviewAction.Move => $"Focus ID {item.PointId}; after Focus ID {item.AfterId}",
+                    FocusReviewAction.Archive => $"Focus ID {item.PointId}",
+                    FocusReviewAction.Merge => $"Focus ID {item.AfterId}; Context ID {item.ContextPointId}",
+                    _ => $"Context ID {item.ContextPointId}"
+                };
+                ToolTipProperties.SetText(card, tooltip);
+                stack.Children.Add(card);
             }
         }
         stack.Children.Add(preview);

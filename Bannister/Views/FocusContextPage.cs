@@ -581,11 +581,11 @@ public class FocusContextPage : Bannister.Views.ModeThemedPage
             .Concat(suggestions.MovePoints.Where(move => current.Any(point => point.Id == move.Id))
                 .Select(move => new FocusReviewItem { Action = FocusReviewAction.Move,
                     PointId = move.Id, AfterId = MoveAnchor(move.Id, move.NewPosition),
-                    Description = $"{current.First(point => point.Id == move.Id).Text}\nReason: {move.Reason}" }))
+                    Reason = move.Reason }))
             .Concat(suggestions.ArchivePoints.Where(archive => current.Any(point => point.Id == archive.Id))
                 .Select(archive => new FocusReviewItem { Action = FocusReviewAction.Archive,
                     PointId = archive.Id,
-                    Description = $"{current.First(point => point.Id == archive.Id).Text}\nReason: {archive.Reason}" }))
+                    Reason = archive.Reason }))
             .ToList();
         var decision = await FocusReviewPage.ShowAsync(Navigation, _auth.CurrentUsername, current,
             items, await AvailableGamesAsync(), FocusPlacementFlow.LinkedGameId(_auth.CurrentUsername),

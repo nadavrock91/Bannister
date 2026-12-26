@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Bannister.Views;
 
@@ -32,10 +33,15 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     private CancellationTokenSource? _pointSearchDelay;
     private ExpBarView? _contextExpBar;
     private bool _modeSubscribed;
+    private bool _openAddOnAppearing;
 
-    public CompanionsPage(AuthService auth, CompanionService service, GameService games, PrivacyModeService privacyMode)
+    public CompanionsPage(AuthService auth, CompanionService service, GameService games, PrivacyModeService privacyMode,
+        string? initialGameId = null, string? initialCategory = null, bool openAddOnAppearing = false)
     {
         _auth = auth; _service = service; _games = games; _privacyMode = privacyMode;
+        _pointGameFilter = initialGameId;
+        _pointCategoryFilter = initialCategory;
+        _openAddOnAppearing = openAddOnAppearing;
         Title = "The Context Game";
 
         _pageScroll = new ScrollView { Content = _content };
@@ -71,6 +77,15 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase))
         {
             await DisplayAlert("Fresh sync required", ex.Message, "OK");
+        }
+        if (_openAddOnAppearing && !_service.IsReadOnly && _selected is { } companion)
+        {
+            _openAddOnAppearing = false;
+            var allGames = await GetAllGamesAsync();
+            var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+            var categories = await _service.GetVisiblePointCategoriesAsync(
+                _auth.CurrentUsername, companion.Id, _showArchived, mode);
+            await AddPointAsync(companion, "All of Bannister", GamesForDisplayMode(allGames, mode), categories);
         }
     }
 
@@ -374,6 +389,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         var addPoint = Button("+ Add Data Point", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
         var allCategories = await _service.GetVisiblePointCategoriesAsync(
             _auth.CurrentUsername, companion.Id, _showArchived, displayMode);
+        var privateActivityNames = await GetImageOnlyActivityNamesAsync();
         addPoint.Clicked += async (_, _) => await AddPointAsync(companion, scopeLabel, games, allCategories);
         var archived = Button(_showArchived ? "Hide Archived" : "Show Archived", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         archived.Clicked += async (_, _) => { _showArchived = !_showArchived; _pointPage = 1; await RefreshAsync(); };
@@ -432,7 +448,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             new("All categories", null, false),
             new("No category", null, true)
         };
-        categoryOptions.AddRange(visibleCategories.Select(x => new CompanionPointFilterOption(x, x, false)));
+        categoryOptions.AddRange(visibleCategories.Select(x => new CompanionPointFilterOption(
+            privateActivityNames.Contains(x) ? "Private activity category" : x, x, false)));
         var categoryFilter = (new Picker
         {
             ItemsSource = categoryOptions,
@@ -470,6 +487,15 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
                 categoryFilter
             }
         };
+        var revealFilterCategory = Button("Reveal category", ThemeKey.SecondaryButtonBackground,
+            ThemeKey.ButtonPrimaryText);
+        revealFilterCategory.IsVisible = _pointCategoryFilter != null &&
+            privateActivityNames.Contains(_pointCategoryFilter);
+        revealFilterCategory.Clicked += (_, _) =>
+        {
+            if (_pointCategoryFilter != null) ActivityNameView.ShowFullName(this, _pointCategoryFilter);
+        };
+        categoryFilterStack.Children.Add(revealFilterCategory);
         _content.Children.Add(new Grid
         {
             ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star) },
@@ -532,78 +558,18 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         foreach (var point in points)
         {
             var pointGames = GamesForDisplayMode(allGames, displayMode, point.GameId);
-            _content.Children.Add(BuildPointCard(point, companion, scopeLabel, pointGames, gamesById, allCategories));
+            _content.Children.Add(BuildPointCard(point, companion, scopeLabel, pointGames,
+                gamesById, allCategories, privateActivityNames));
         }
 
     }
 
     private View BuildPointCard(CompanionDataPoint point, Companion companion, string scopeLabel,
-        List<Game> games, IReadOnlyDictionary<string, Game> gamesById, List<string> categories)
+        List<Game> games, IReadOnlyDictionary<string, Game> gamesById, List<string> categories,
+        IReadOnlySet<string> privateActivityNames)
     {
         var stack = new VerticalStackLayout { Spacing = 5 };
         stack.Children.Add((new Label { Text = point.Text, FontSize = 14 }).ThemeColor(Label.TextColorProperty, point.Status == "archived" ? ThemeKey.CardText3 : ThemeKey.CardText1, ThemeKey.PageText2));
-
-        var categoryChoices = CompanionDataPointEditorOptions.BuildClassifications(games, categories, point.Category);
-        var categoryPicker = (new Picker
-        {
-            ItemsSource = categoryChoices,
-            ItemDisplayBinding = new Binding(nameof(CompanionPointClassificationOption.Label)),
-            FontSize = 12,
-            MinimumHeightRequest = 44,
-            VerticalOptions = LayoutOptions.Center,
-            WidthRequest = 175
-        }).ThemeColor(Picker.TextColorProperty, ThemeKey.InputText).ThemeColor(Picker.TitleColorProperty, ThemeKey.CardText2);
-        categoryPicker.SelectedItem = CompanionDataPointEditorOptions.CurrentClassification(
-            categoryChoices, point.GameId, point.Category);
-        TraceInlinePicker(categoryPicker, point.Id, "category");
-        bool changingCategory = false;
-        categoryPicker.SelectedIndexChanged += async (_, _) =>
-        {
-            if (changingCategory || categoryPicker.SelectedItem is not CompanionPointClassificationOption selected) return;
-            var previousSelection = CompanionDataPointEditorOptions.CurrentClassification(
-                categoryChoices, point.GameId, point.Category);
-            string? previousGameId = point.GameId;
-            string? previousCategory = point.Category;
-            string? newGameId = null;
-            string? newCategory = null;
-            if (selected.Kind == CompanionPointClassificationKind.NewCategory)
-            {
-                string? entered = await CompanionTextInputPage.ShowAsync(
-                    Navigation, "New Category", "", "Category name");
-                if (string.IsNullOrWhiteSpace(entered))
-                {
-                    changingCategory = true;
-                    categoryPicker.SelectedItem = previousSelection;
-                    changingCategory = false;
-                    return;
-                }
-                newCategory = entered.Trim();
-            }
-            else if (selected.Kind == CompanionPointClassificationKind.Game)
-            {
-                newGameId = selected.Value;
-            }
-            else if (selected.Kind == CompanionPointClassificationKind.Category)
-                newCategory = selected.Value;
-
-            if (string.Equals(previousGameId, newGameId, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(previousCategory?.Trim(), newCategory, StringComparison.OrdinalIgnoreCase))
-            {
-                changingCategory = true;
-                categoryPicker.SelectedItem = previousSelection;
-                changingCategory = false;
-                return;
-            }
-            point.GameId = newGameId;
-            point.Category = newCategory;
-            await _service.SavePointAsync(point);
-
-            var displayMode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
-            bool remainsVisible = CompanionService.IsVisibleInDisplayMode(point, gamesById, displayMode);
-            if (!remainsVisible && displayMode != ActivityDisplayMode.All)
-                await DisplayAlert("Visibility Changed", $"Hidden in {DisplayModeName(displayMode)} mode.", "OK");
-            await RefreshAsync();
-        };
 
         var visibilityPicker = (new Picker
         {
@@ -642,15 +608,24 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
             JustifyContent = Microsoft.Maui.Layouts.FlexJustify.Start,
-            Children = { categoryPicker, visibilityPicker, autoResult }
+            Children = { visibilityPicker, autoResult }
         });
 
         string gameName = !string.IsNullOrWhiteSpace(point.GameId) && gamesById.TryGetValue(point.GameId, out var game)
             ? game.DisplayName
             : string.IsNullOrWhiteSpace(point.GameId) ? "No game" : point.GameId;
-        string category = string.IsNullOrWhiteSpace(point.Category) ? "No category" : point.Category;
+        bool privateCategory = point.Category != null && privateActivityNames.Contains(point.Category);
+        string category = string.IsNullOrWhiteSpace(point.Category) ? "No category" :
+            privateCategory ? "Private activity category" : point.Category;
         string visibility = VisibilityName(CompanionService.GetEffectiveVisibility(point, gamesById)) + (point.VisibilityOverride.HasValue ? " (manual)" : "");
         stack.Children.Add((new Label { Text = $"Game: {gameName} · Category: {category} · {visibility}", FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
+        if (privateCategory)
+        {
+            var reveal = Button("Reveal category", ThemeKey.SecondaryButtonBackground,
+                ThemeKey.ButtonPrimaryText);
+            reveal.Clicked += (_, _) => ActivityNameView.ShowFullName(this, point.Category!);
+            stack.Children.Add(reveal);
+        }
         stack.Children.Add((new Label { Text = $"Priority {point.Priority} · {point.Source} · {point.Status} · {point.UpdatedAt.ToLocalTime():dd MMM yyyy}", FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
         if (point.FocusPointId.HasValue)
             stack.Children.Add(new Label { Text = "also in Focus" });
@@ -664,7 +639,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         var edit = Button("Edit", ThemeKey.WarningBackground, ThemeKey.WarningText);
         edit.Clicked += async (_, _) =>
         {
-            var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, point, games, categories);
+            var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, point, games, categories,
+                await GetEditorPointsAsync(companion), await GetImageOnlyActivityNamesAsync());
             if (edited == null) return;
             edited.ApplyTo(point);
             await _service.SavePointAsync(point);
@@ -683,7 +659,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 
     private async Task AddPointAsync(Companion companion, string scopeLabel, List<Game> games, List<string> categories)
     {
-        var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, null, games, categories);
+        var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, null, games, categories,
+            await GetEditorPointsAsync(companion), await GetImageOnlyActivityNamesAsync(),
+            _pointGameFilterIsNoGame ? null : _pointGameFilter,
+            _pointCategoryFilterIsNoCategory ? null : _pointCategoryFilter);
         if (edited == null) return;
         var saved = await _service.SaveManualPointAsync(_auth.CurrentUsername, companion, scopeLabel, edited.Text, edited.Priority,
             edited.GameId, edited.Category, edited.VisibilityOverride);
@@ -693,6 +672,26 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         await DisplayAlert("Data Point Added", $"Data point saved.{ideaNote}{AwardMessage([saved.Award])}", "OK");
         await FocusPlacementFlow.OfferAsync(this, _auth.CurrentUsername, [saved.PointId]);
         await RefreshAsync();
+    }
+
+    private async Task<List<CompanionDataPoint>> GetEditorPointsAsync(Companion companion)
+    {
+        var byId = (await GetAllGamesAsync()).ToDictionary(game => game.GameId,
+            StringComparer.OrdinalIgnoreCase);
+        var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
+        return (await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true))
+            .Where(point => CompanionService.IsVisibleInDisplayMode(point, byId, mode))
+            .ToList();
+    }
+
+    private async Task<HashSet<string>> GetImageOnlyActivityNamesAsync()
+    {
+        var activities = Handler?.MauiContext?.Services.GetService<ActivityService>();
+        if (activities == null) return new(StringComparer.OrdinalIgnoreCase);
+        return (await activities.GetActivitiesIncludingInactiveAsync(_auth.CurrentUsername))
+            .Where(activity => activity.IsImageOnly)
+            .Select(activity => activity.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private async Task InterviewAboutGameAsync()
@@ -731,7 +730,13 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
                 return;
             }
             if (await ContextGameQuickInterview.ShowAsync(this, game))
+            {
+                _pointGameFilter = game.GameId;
+                _pointGameFilterIsNoGame = false;
+                _pointCategoryFilter = null;
+                _pointCategoryFilterIsNoCategory = false;
                 await RefreshAsync();
+            }
         };
     }
 
@@ -801,7 +806,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             _pointGameFilter == null || string.Equals(x.GameId, _pointGameFilter, StringComparison.OrdinalIgnoreCase)).ToList();
         var displayed = FilterCurrentlyDisplayedPoints(visible);
 
-        string categoryName = _pointCategoryFilterIsNoCategory ? "No category" : _pointCategoryFilter ?? "All categories";
+        var privateActivityNames = await GetImageOnlyActivityNamesAsync();
+        string categoryName = _pointCategoryFilterIsNoCategory ? "No category" :
+            _pointCategoryFilter != null && privateActivityNames.Contains(_pointCategoryFilter)
+                ? "Private activity category" : _pointCategoryFilter ?? "All categories";
         string gameName = _pointGameFilterIsNoGame ? "No game" :
             _pointGameFilter == null ? "All games" :
             gamesById.TryGetValue(_pointGameFilter, out var selectedGame) ? selectedGame.DisplayName : _pointGameFilter;
@@ -1105,12 +1113,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             object? selected = picker.SelectedItem;
             bool referenceMatch = selected != null && items.Any(x => ReferenceEquals(x, selected));
             bool valueMatch = selected != null && items.Any(x => Equals(x, selected));
-            string display = selected switch
-            {
-                CompanionPointClassificationOption option => option.Label,
-                null => "<null>",
-                _ => selected.ToString() ?? "<empty>"
-            };
+            string display = selected?.ToString() ?? "<null>";
 #if WINDOWS
             string native = picker.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.ComboBox comboBox
                 ? $", nativeIndex={comboBox.SelectedIndex}, selectionBox={comboBox.SelectionBoxItem ?? "<null>"}, nativeSize={comboBox.ActualWidth:0.#}x{comboBox.ActualHeight:0.#}"
@@ -1216,56 +1219,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 
 internal static class CompanionDataPointEditorOptions
 {
-    public const string NoCategory = "No category";
-    public const string NewCategory = "New category\u2026";
     public static readonly string[] Visibility = { "Auto (follow game)", "Private", "Public", "Both" };
-
-    public static List<CompanionPointClassificationOption> BuildClassifications(
-        IEnumerable<Game> games,
-        IEnumerable<string> categories,
-        string? currentCategory = null)
-    {
-        var options = new List<CompanionPointClassificationOption>
-        {
-            new(NoCategory, CompanionPointClassificationKind.None, null)
-        };
-        options.AddRange(games
-            .OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .Select(x => new CompanionPointClassificationOption(
-                $"Game: {x.DisplayName}{(x.IsActive ? "" : " (inactive)")}",
-                CompanionPointClassificationKind.Game,
-                x.GameId)));
-        options.AddRange(categories
-            .Append(currentCategory ?? "")
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-            .Select(x => new CompanionPointClassificationOption(
-                x, CompanionPointClassificationKind.Category, x)));
-        options.Add(new(NewCategory, CompanionPointClassificationKind.NewCategory, null));
-        return options;
-    }
-
-    public static CompanionPointClassificationOption CurrentClassification(
-        IReadOnlyList<CompanionPointClassificationOption> options,
-        string? gameId,
-        string? category)
-    {
-        if (!string.IsNullOrWhiteSpace(gameId))
-        {
-            var game = options.FirstOrDefault(x => x.Kind == CompanionPointClassificationKind.Game &&
-                string.Equals(x.Value, gameId, StringComparison.OrdinalIgnoreCase));
-            if (game != null) return game;
-        }
-        if (!string.IsNullOrWhiteSpace(category))
-        {
-            var textCategory = options.FirstOrDefault(x => x.Kind == CompanionPointClassificationKind.Category &&
-                string.Equals(x.Value, category, StringComparison.OrdinalIgnoreCase));
-            if (textCategory != null) return textCategory;
-        }
-        return options.First(x => x.Kind == CompanionPointClassificationKind.None);
-    }
 
     public static int VisibilityIndex(int? visibilityOverride) => visibilityOverride switch
     {
@@ -1284,14 +1238,6 @@ internal static class CompanionDataPointEditorOptions
     };
 }
 
-internal enum CompanionPointClassificationKind { None, Game, Category, NewCategory }
-internal sealed record CompanionPointClassificationOption(
-    string Label,
-    CompanionPointClassificationKind Kind,
-    string? Value)
-{
-    public override string ToString() => Label;
-}
 internal sealed record CompanionPointFilterOption(string Label, string? Value, bool IsNone);
 
 internal sealed record CompanionDataPointEditResult(
@@ -1315,7 +1261,9 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
 {
     private readonly TaskCompletionSource<CompanionDataPointEditResult?> _completion = new();
 
-    private CompanionDataPointEditPage(CompanionDataPoint? point, List<Game> games, List<string> categories)
+    private CompanionDataPointEditPage(CompanionDataPoint? point, List<Game> games,
+        List<string> categories, IReadOnlyList<CompanionDataPoint> knownPoints,
+        IReadOnlySet<string> privateActivityNames, string? initialGameId, string? initialCategory)
     {
         Title = point == null ? "Add Data Point" : "Edit Data Point";
         var titleLabel = (new Label
@@ -1348,65 +1296,79 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
             Text = "1 = low, 5 = top priority",
             FontSize = 12
         }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText3);
-        var priority = (new Editor
-        {
-            Text = (point?.Priority ?? 3).ToString(),
-            Keyboard = Keyboard.Numeric,
-            HeightRequest = 55
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
-            .ThemeColor(InputView.PlaceholderColorProperty, ThemeKey.CardText3);
-        var classificationOptions = CompanionDataPointEditorOptions.BuildClassifications(
-            games, categories, point?.Category);
-        var classificationLabel = (new Label
-        {
-            Text = "Game or category",
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
-        var classification = (new Picker
-        {
-            ItemsSource = classificationOptions,
-            ItemDisplayBinding = new Binding(nameof(CompanionPointClassificationOption.Label))
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+        var priority = (new Picker { ItemsSource = Enumerable.Range(1, 5).ToList(),
+            SelectedIndex = Math.Clamp(point?.Priority ?? 3, 1, 5) - 1 })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
-        SemanticProperties.SetDescription(classification, "Game or category");
-        var lastClassification = CompanionDataPointEditorOptions.CurrentClassification(
-            classificationOptions, point?.GameId, point?.Category);
-        classification.SelectedItem = lastClassification;
-        bool changingClassification = false;
-        classification.SelectedIndexChanged += async (_, _) =>
+        string? selectedGameId = point == null ? initialGameId : point.GameId;
+        string? selectedCategory = point == null ? initialCategory : point.Category;
+        var gameChoices = games.Select(game => new CompanionPointChoiceOption(game.GameId,
+            game.DisplayName + (game.IsActive ? "" : " (inactive)"), false)).ToList();
+        var gameLabel = (new Label { Text = "Game", FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+        var categoryLabel = (new Label { Text = "Category", FontAttributes = FontAttributes.Bold })
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+        var gamePicker = (new Button { HorizontalOptions = LayoutOptions.Fill })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.InputText);
+        var categoryPicker = (new Button { HorizontalOptions = LayoutOptions.Fill })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.InputText);
+        var revealCategory = (new Button { Text = "Reveal", IsVisible = false })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        var categoryRow = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) },
+            ColumnSpacing = 6 };
+        categoryRow.Add(categoryPicker, 0, 0);
+        categoryRow.Add(revealCategory, 1, 0);
+        void RefreshSelections()
         {
-            if (changingClassification ||
-                classification.SelectedItem is not CompanionPointClassificationOption selected) return;
-            if (selected.Kind != CompanionPointClassificationKind.NewCategory)
-            {
-                lastClassification = selected;
-                return;
-            }
-            string? entered = await CompanionTextInputPage.ShowAsync(
-                Navigation, "New Category", "", "Category name");
-            changingClassification = true;
-            if (string.IsNullOrWhiteSpace(entered))
-            {
-                classification.SelectedItem = lastClassification;
-            }
-            else
-            {
-                string newCategory = entered.Trim();
-                categories = categories.Append(newCategory)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                classificationOptions = CompanionDataPointEditorOptions.BuildClassifications(
-                    games, categories, newCategory);
-                classification.ItemsSource = classificationOptions;
-                lastClassification = classificationOptions.First(x =>
-                    x.Kind == CompanionPointClassificationKind.Category &&
-                    string.Equals(x.Value, newCategory, StringComparison.OrdinalIgnoreCase));
-                classification.SelectedItem = lastClassification;
-            }
-            changingClassification = false;
+            gamePicker.Text = games.FirstOrDefault(game =>
+                string.Equals(game.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? "None";
+            bool isPrivate = selectedCategory != null && privateActivityNames.Contains(selectedCategory);
+            categoryPicker.Text = selectedCategory == null ? "None" :
+                isPrivate ? "🔒 Private activity category" : selectedCategory;
+            revealCategory.IsVisible = isPrivate;
+        }
+        revealCategory.Clicked += (_, _) =>
+        {
+            if (selectedCategory != null) ActivityNameView.ShowFullName(this, selectedCategory);
         };
+        gamePicker.Clicked += async (_, _) =>
+        {
+            var choice = await CompanionPointChoicePage.ShowAsync(Navigation, "Game", gameChoices, selectedGameId);
+            if (choice == null) return;
+            selectedGameId = choice.Value;
+            RefreshSelections();
+        };
+        categoryPicker.Clicked += async (_, _) =>
+        {
+            var allCategories = categories.Append(selectedCategory ?? "")
+                .Where(category => !string.IsNullOrWhiteSpace(category))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var choices = allCategories.Select(category => new CompanionPointChoiceOption(category,
+                privateActivityNames.Contains(category) ? "🔒 Private activity category" : category,
+                privateActivityNames.Contains(category))).ToList();
+            HashSet<string>? scoped = null;
+            if (!string.IsNullOrWhiteSpace(selectedGameId))
+            {
+                scoped = knownPoints.Where(existing =>
+                        string.Equals(existing.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(existing.Category))
+                    .Select(existing => existing.Category!)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (selectedCategory != null) scoped.Add(selectedCategory);
+            }
+            var choice = await CompanionPointChoicePage.ShowAsync(Navigation, "Category", choices,
+                selectedCategory, scoped, allowCreate: true, privateNames: privateActivityNames);
+            if (choice == null) return;
+            selectedCategory = string.IsNullOrWhiteSpace(choice.Value) ? null : choice.Value.Trim();
+            if (selectedCategory != null && !categories.Contains(selectedCategory, StringComparer.OrdinalIgnoreCase))
+                categories.Add(selectedCategory);
+            RefreshSelections();
+        };
+        RefreshSelections();
 
         var visibilityLabel = (new Label
         {
@@ -1428,21 +1390,10 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
                 await DisplayAlert("Text Required", "Enter a data point.", "OK");
                 return;
             }
-            if (!int.TryParse(priority.Text, out int priorityValue) || priorityValue is < 1 or > 5)
-            {
-                await DisplayAlert("Invalid Priority", "Enter a whole number from 1 to 5.", "OK");
-                return;
-            }
+            int priorityValue = priority.SelectedItem is int selectedPriority ? selectedPriority : 3;
             int? visibilityOverride = CompanionDataPointEditorOptions.VisibilityOverride(visibility.SelectedIndex);
-            var selectedClassification = classification.SelectedItem as CompanionPointClassificationOption;
-            string? gameId = selectedClassification?.Kind == CompanionPointClassificationKind.Game
-                ? selectedClassification.Value
-                : null;
-            string? category = selectedClassification?.Kind == CompanionPointClassificationKind.Category
-                ? selectedClassification.Value
-                : null;
             await CloseAsync(new CompanionDataPointEditResult(
-                text.Text.Trim(), priorityValue, gameId, category, visibilityOverride));
+                text.Text.Trim(), priorityValue, selectedGameId, selectedCategory, visibilityOverride));
         };
         var cancel = (new Button { Text = "Cancel" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
@@ -1460,7 +1411,8 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
                     titleLabel,
                     textLabel, text,
                     priorityLabel, priorityHint, priority,
-                    classificationLabel, classification,
+                    gameLabel, gamePicker,
+                    categoryLabel, categoryRow,
                     visibilityLabel, visibility,
                     new HorizontalStackLayout { Spacing = 8, Children = { save, cancel } }
                 }
@@ -1475,9 +1427,12 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
     }
 
     public static async Task<CompanionDataPointEditResult?> ShowAsync(
-        INavigation navigation, CompanionDataPoint? point, List<Game> games, List<string> categories)
+        INavigation navigation, CompanionDataPoint? point, List<Game> games, List<string> categories,
+        IReadOnlyList<CompanionDataPoint> knownPoints, IReadOnlySet<string> privateActivityNames,
+        string? initialGameId = null, string? initialCategory = null)
     {
-        var page = new CompanionDataPointEditPage(point, games, categories);
+        var page = new CompanionDataPointEditPage(point, games, categories, knownPoints,
+            privateActivityNames, initialGameId, initialCategory);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }

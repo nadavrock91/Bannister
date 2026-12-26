@@ -60,10 +60,14 @@ public partial class ActivityGamePage
             }
 
             var displayMode = _privacyMode.GetDisplayMode(username);
+            var privateActivityNames = (await _activities.GetActivitiesIncludingInactiveAsync(username))
+                .Where(activity => activity.IsImageOnly)
+                .Select(activity => activity.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             ShowDataPointsPopup(game.DisplayName, points
                 .Where(point => CompanionService.IsVisibleInDisplayMode(point, gamesById, displayMode))
                 .OrderByDescending(point => point.Priority)
-                .ThenByDescending(point => point.CreatedAt));
+                .ThenByDescending(point => point.CreatedAt), privateActivityNames);
         }
         catch (Exception ex)
         {
@@ -75,7 +79,8 @@ public partial class ActivityGamePage
         }
     }
 
-    private void ShowDataPointsPopup(string gameName, IEnumerable<CompanionDataPoint> points)
+    private void ShowDataPointsPopup(string gameName, IEnumerable<CompanionDataPoint> points,
+        IReadOnlySet<string> privateActivityNames)
     {
         var displayed = points.ToList();
         var list = new VerticalStackLayout { Spacing = 8 };
@@ -83,21 +88,29 @@ public partial class ActivityGamePage
         {
             var text = (new Label { Text = point.Text, LineBreakMode = LineBreakMode.WordWrap })
                 .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            bool privateCategory = point.Category != null && privateActivityNames.Contains(point.Category);
             var details = (new Label
             {
                 Text = string.IsNullOrWhiteSpace(point.Category)
                     ? $"Priority {point.Priority}"
-                    : $"Priority {point.Priority} · {point.Category}",
+                    : $"Priority {point.Priority} · {(privateCategory ? "Private activity category" : point.Category)}",
                 FontSize = 12,
                 LineBreakMode = LineBreakMode.WordWrap
             }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2);
             if (point.FocusPointId.HasValue) details.Text += " · also in Focus";
+            var itemContent = new VerticalStackLayout { Spacing = 4, Children = { text, details } };
+            if (privateCategory)
+            {
+                var reveal = new Button { Text = "Reveal category", FontSize = 12 };
+                reveal.Clicked += (_, _) => ActivityNameView.ShowFullName(this, point.Category!);
+                itemContent.Children.Add(reveal);
+            }
             list.Children.Add((new Frame
             {
                 Padding = 10,
                 CornerRadius = 8,
                 HasShadow = false,
-                Content = new VerticalStackLayout { Spacing = 4, Children = { text, details } }
+                Content = itemContent
             }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface)
               .ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator));
         }
@@ -116,6 +129,9 @@ public partial class ActivityGamePage
         var edit = (new Button { Text = "Edit in The Context Game", IsEnabled = !_db.IsReadOnly })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
+        var addPoint = (new Button { Text = "+ Add Data Point", IsEnabled = !_db.IsReadOnly })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         var place = (new Button { Text = "Place in Focus Context",
             IsVisible = !_db.IsReadOnly && displayed.Any(point => !point.FocusPointId.HasValue) })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InfoBackground)
@@ -126,7 +142,7 @@ public partial class ActivityGamePage
         var close = (new Button { Text = "Close" })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.NeutralButtonText);
-        var footer = new VerticalStackLayout { Spacing = 6, Children = { interview, place, edit, close } };
+        var footer = new VerticalStackLayout { Spacing = 6, Children = { interview, addPoint, place, edit, close } };
         var popup = ViewportPopup.Show(this, list, footer, header, maximumWidth: 640, maximumHeight: 680);
 
         close.Clicked += (_, _) => popup.Close();
@@ -145,7 +161,7 @@ public partial class ActivityGamePage
                     OnDataPointsClicked(null, EventArgs.Empty);
             }
         };
-        edit.Clicked += async (_, _) =>
+        async Task OpenContextGameAsync(bool openAdd)
         {
             if (_db.IsReadOnly)
                 return;
@@ -155,12 +171,15 @@ public partial class ActivityGamePage
             {
                 await OuterGameGatePage.OpenAsync(Navigation, _auth, _games, _activities,
                     CompanionService.Requirements,
-                    () => new CompanionsPage(_auth, _companionService, _games, _privacyMode));
+                    () => new CompanionsPage(_auth, _companionService, _games, _privacyMode,
+                        initialGameId: _game?.GameId, openAddOnAppearing: openAdd));
             }
             catch (Exception ex)
             {
                 await DisplayAlert("The Context Game", ex.Message, "OK");
             }
-        };
+        }
+        edit.Clicked += async (_, _) => await OpenContextGameAsync(false);
+        addPoint.Clicked += async (_, _) => await OpenContextGameAsync(true);
     }
 }
