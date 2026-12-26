@@ -485,6 +485,9 @@ public class HomePage : Bannister.Views.ModeThemedPage
         var btnEscalations = CreateButton("Escalations", ThemeKey.CardBackground, ThemeKey.HighlightIndigoText);
         btnEscalations.Clicked += OnEscalationsClicked;
         navButtons.Add(("Escalations", btnEscalations));
+        var btnSpots = CreateButton("In-between spots", ThemeKey.CardBackground, ThemeKey.HighlightIndigoText);
+        btnSpots.Clicked += OnInBetweenSpotsClicked;
+        navButtons.Add(("In-between spots", btnSpots));
 
         _btnNewHabits = CreateButton("🌱 Habits", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
         _btnNewHabits.Clicked += OnNewHabitsClicked;
@@ -1021,6 +1024,7 @@ public class HomePage : Bannister.Views.ModeThemedPage
             "File Sorter" => OnFileSorterClicked,
             "Games" => OnGamesClicked,
             "Escalations" => OnEscalationsClicked,
+            "In-between spots" => OnInBetweenSpotsClicked,
             "Habits" => OnNewHabitsClicked,
             "Ideas" => OnIdeasClicked,
             "Image Edit" => OnImageEditClicked,
@@ -2837,6 +2841,9 @@ public class HomePage : Bannister.Views.ModeThemedPage
             _expiredActivitiesPromptChecked = false;
         }
     }
+
+    private async void OnInBetweenSpotsClicked(object? sender, EventArgs e) =>
+        await Navigation.PushAsync(new InBetweenSpotsPage(_auth.CurrentUsername));
 
     private async void OnEscalationsClicked(object? sender, EventArgs e)
     {

@@ -168,56 +168,65 @@ public sealed class BlindLevelAssessmentPage : ModeThemedPage
         var editor = (new Editor { Placeholder = "Paste the complete LEVEL and REASON reply…",
             AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = 220 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
-        var error = Card("");
+            .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+            .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
+        var status = Card("Paste your reply, then select Parse assessment.");
+        var results = new VerticalStackLayout { Spacing = 8 };
         var body = new VerticalStackLayout { Spacing = 8, Children =
-            { Card("Expected LEVEL|min|max|likely|confidence and 3–10 cited REASON rows."), editor, error } };
+            { Card("Expected LEVEL|min|max|likely|confidence and 3–10 cited REASON rows."), editor, status, results } };
         var cancel = Button("Cancel", ThemeKey.SecondaryButtonBackground);
-        var review = Button("Review assessment", ThemeKey.SuccessButtonBackground);
-        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { cancel, review } };
-        ViewportPopupHandle? popup = null;
-        cancel.Clicked += (_, _) => popup?.Close();
-        review.Clicked += async (_, _) =>
-        {
-            string raw = editor.Text ?? "";
-            if (!BlindLevelAssessmentService.TryParse(raw, evidence, out var parsed, out string parseError))
-            { error.Text = parseError; return; }
-            popup?.Close();
-            await ReviewAsync(evidence, parsed!, raw);
-        };
-        popup = ViewportPopup.Show(this, body, footer, Card("Paste blind assessment"), 740, 760);
-    }
-
-    private async Task ReviewAsync(BlindEvidenceSnapshot evidence, BlindAssessmentReply parsed, string raw)
-    {
-        var body = new VerticalStackLayout { Spacing = 8 };
-        body.Children.Add(Card($"Deserved Lv {parsed.MinLevel}–{parsed.MaxLevel} · likely {parsed.LikelyLevel} · {parsed.Confidence} confidence"));
-        body.Children.Add(Card($"Evidence: {evidence.Ladder.Count} ladder tiers · {evidence.Points.Count} selected points · ladder version {evidence.LadderVersion[..12]}"));
-        foreach (var reason in parsed.Reasons)
-            body.Children.Add(Card($"{reason.Number}. {reason.Citations}: {SafeDisplay(reason.Text, evidence.PrivateActivityNames)}"));
-        foreach (var warning in parsed.Warnings) body.Children.Add(Card("Skipped: " + warning));
-        var cancel = Button("Cancel", ThemeKey.SecondaryButtonBackground);
+        var parse = Button("Parse assessment", ThemeKey.InfoButtonBackground);
         var save = Button("Save assessment", ThemeKey.SuccessButtonBackground);
+        save.IsEnabled = false;
+        BlindAssessmentReply? parsed = null;
+        string parsedRaw = "";
         var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { cancel, save } };
+            Children = { cancel, parse, save } };
         ViewportPopupHandle? popup = null;
         cancel.Clicked += (_, _) => popup?.Close();
+        editor.TextChanged += (_, _) =>
+        {
+            parsed = null;
+            save.IsEnabled = false;
+            results.Children.Clear();
+            status.Text = "Reply changed. Select Parse assessment to review it.";
+        };
+        parse.Clicked += (_, _) =>
+        {
+            parsed = null;
+            save.IsEnabled = false;
+            results.Children.Clear();
+            parsedRaw = editor.Text ?? "";
+            if (!BlindLevelAssessmentService.TryParse(parsedRaw, evidence, out var reply, out string parseError))
+            { status.Text = SafeDisplay(parseError, evidence.PrivateActivityNames); return; }
+            parsed = reply!;
+            status.Text = "Parsed successfully. Review the assessment before saving.";
+            results.Children.Add(Card($"Deserved Lv {parsed.MinLevel}–{parsed.MaxLevel} · likely {parsed.LikelyLevel} · {parsed.Confidence} confidence"));
+            results.Children.Add(Card($"Evidence: {evidence.Ladder.Count} ladder tiers · {evidence.Points.Count} selected points · ladder version {evidence.LadderVersion[..Math.Min(12, evidence.LadderVersion.Length)]}"));
+            foreach (var reason in parsed.Reasons)
+                results.Children.Add(Card(SafeDisplay($"{reason.Number}. {reason.Citations}: {reason.Text}", evidence.PrivateActivityNames)));
+            foreach (var warning in parsed.Warnings)
+                results.Children.Add(Card("Warning: " + SafeDisplay(warning, evidence.PrivateActivityNames)));
+            save.IsEnabled = true;
+        };
         save.Clicked += async (_, _) =>
         {
+            if (parsed == null || parsedRaw != (editor.Text ?? "")) return;
+            save.IsEnabled = parse.IsEnabled = editor.IsEnabled = false;
             try
             {
-                save.IsEnabled = false;
-                await _assessments.SaveAsync(_game, evidence, parsed, raw);
+                await _assessments.SaveAsync(_game, evidence, parsed, parsedRaw);
                 popup?.Close();
                 await LoadAsync();
             }
-            catch (Exception ex) { save.IsEnabled = true; _status.Text = ex.Message; }
+            catch (Exception ex)
+            {
+                status.Text = SafeDisplay(ex.Message, evidence.PrivateActivityNames);
+                save.IsEnabled = parse.IsEnabled = editor.IsEnabled = true;
+            }
         };
-        popup = ViewportPopup.Show(this, body, footer, Card("Review blind assessment"), 740, 760);
-        await Task.CompletedTask;
+        popup = ViewportPopup.Show(this, body, footer, Card("Paste and review blind assessment"), 740, 760);
     }
-
     private void RenderHistory(IReadOnlyList<BlindLevelAssessment> history)
     {
         _historyHost.Children.Clear();
@@ -278,7 +287,8 @@ public sealed class BlindLevelAssessmentPage : ModeThemedPage
         .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
     private static Label Card(string text) =>
         (new Label { Text = text, FontSize = 14, LineBreakMode = LineBreakMode.WordWrap })
-        .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+        .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
     private static Button Button(string text, ThemeKey color) =>
         (new Button { Text = text, MinimumHeightRequest = 42 })
         .ThemeColor(VisualElement.BackgroundColorProperty, color)

@@ -274,7 +274,8 @@ public sealed class ExpAuditPage : ModeThemedPage
                 Placeholder = value == "Keep current" ? value : "", AutoSize = EditorAutoSizeOption.TextChanges,
                 MinimumHeightRequest = 48, Keyboard = Keyboard.Text })
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
-                .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
+                .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText)
+                .ThemeColor(Editor.PlaceholderColorProperty, ThemeKey.InputText);
             body.Children.Add(editor);
             return editor;
         }
