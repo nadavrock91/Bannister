@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Bannister.Services;
+using SkiaSharp;
 
 namespace Bannister.Views;
 
@@ -17,7 +18,7 @@ Large, clearly visible numbers 1–20, placed inside the upper-left corner of ea
 Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-side comparison. No text except the numbers.
 """;
 
-    private const string FullScalePrompt = "I'm uploading 100 cropped panels of one creature at levels 1–100. Read the level number shown on each image and use it to name that level. In order from level 1 to 100, create a full-scale, high-quality version of each image, keeping the creature, pose and composition, but WITHOUT any numbers or text and without any magenta lines or borders. Name each file level_001 … level_100. When finished, put all 100 images in zip files (split into several zips if needed) and give me the download links.";
+    private const string FullScalePrompt = "I'm uploading 100 cropped panels of one creature at levels 1–100. Identify each image's level from its FILE NAME (level_001 through level_100), not from numbers drawn inside the image. Process the images in file-name order, from level_001 to level_100. For each image, create a full-scale, high-quality version that keeps the creature, pose and composition, but removes all numbers, text, magenta lines and borders. Keep the same file name for each output (level_001 through level_100). When finished, put all 100 results in zip files (split into several zips if needed) and give me the download links.";
 
     public sealed class WizardState
     {
@@ -29,6 +30,8 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         public string Style { get; set; } = "";
         public int ChosenDesign { get; set; }
         public string SheetBatchId { get; set; } = "";
+        public List<int> SheetOrder { get; set; } = [];
+        public List<string> SheetOriginalNames { get; set; } = [];
         public string PanelBatchId { get; set; } = "";
         public List<int> CroppedSheets { get; set; } = [];
         public bool FinalImagesReady { get; set; }
@@ -42,6 +45,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
     private readonly string _statePath;
     private WizardState _state;
     private int _previewVersion;
+    private readonly Dictionary<string, (ImageSource First, ImageSource Last)> _sheetPreviews = [];
     private bool _initialized;
 
     private string WorkRoot => Path.Combine(FileSystem.AppDataDirectory, "Monsters",
@@ -60,6 +64,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(gameId)))[..16];
         _statePath = Path.Combine(FileSystem.AppDataDirectory, "Monsters", "wizard_" + key + ".json");
         _state = Load();
+        ResetLegacyPanelNames();
         Title = "Design your own monster";
         Render();
     }
@@ -173,6 +178,7 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         _state.Description.Trim() +
         (string.IsNullOrWhiteSpace(_state.Style) ? "" : "\nStyle note: " + _state.Style.Trim()) +
         "\n\n" + DesignTemplate + "\n\n" +
+        "The panel numbers help me check the order. Bannister assigns levels from sheet order and panel position even if the numbers are absent.\n" +
         "After showing the sheet, stop and ask me which design I like: reply with a number 1–20, or \"try again\" for a new sheet of 20.\n" +
         "When I reply with a number, use that exact design as the creature and create 5 more sheets in the same grid format (4×5, the same magenta separators and border), together showing levels 1–100 of that creature leveling up: sheet 1 = levels 1–20, sheet 2 = 21–40, sheet 3 = 41–60, sheet 4 = 61–80, sheet 5 = 81–100. The creature keeps its identity while it grows and evolves gradually (size, power, features, aura) like a creature leveling up; each panel's number is its level number (1–100), clearly visible in the upper-left corner. Then provide the 5 sheets together in one zip file to download.";
 
@@ -208,7 +214,52 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         body.Children.Add(Action("Import ZIP", ImportZipAsync));
         body.Children.Add(Action("Import extracted folder", ImportSheetFolderAsync));
         body.Children.Add(Text($"Sheets ready: {sheets}/5 · cropped panels: {panels}/100"));
-        if (sheets == 5) body.Children.Add(Action("Crop five sheets", OpenCropperAsync));
+        if (sheets == 5)
+        {
+            EnsureSheetOrder();
+            body.Children.Add(Text("Check the sheet order before cropping. Levels come from this order and each panel's position, even when no numbers are drawn in the images.", 13));
+            int version = ++_previewVersion;
+            for (int slot = 0; slot < 5; slot++)
+            {
+                int imported = _state.SheetOrder[slot];
+                string path = ImportedSheetPath(imported);
+                var card = (new Border { Padding = 10, StrokeThickness = 1 })
+                    .ThemeColor(Border.StrokeProperty, ThemeKey.Separator)
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+                var content = new VerticalStackLayout { Spacing = 7 };
+                content.Children.Add(Text($"Levels {slot * 20 + 1}–{(slot + 1) * 20}", 16, true));
+                content.Children.Add(Text(_state.SheetOriginalNames.ElementAtOrDefault(imported - 1)
+                    ?? $"Imported sheet {imported}", 12));
+                var previewRow = new HorizontalStackLayout { Spacing = 12 };
+                previewRow.Children.Add(new Image { Source = ImageSource.FromFile(path),
+                    WidthRequest = 85, HeightRequest = 130, Aspect = Aspect.AspectFit });
+                bool cropped = _state.CroppedSheets.Contains(slot + 1);
+                string firstPanel = Path.Combine(PanelsFolder, $"level_{slot * 20 + 1:000}.png");
+                string lastPanel = Path.Combine(PanelsFolder, $"level_{(slot + 1) * 20:000}.png");
+                var first = new Image { Source = cropped && File.Exists(firstPanel)
+                    ? ImageSource.FromFile(firstPanel) : CapMonsterService.BlackFallback(),
+                    WidthRequest = 64, HeightRequest = 64, Aspect = Aspect.AspectFit };
+                var last = new Image { Source = cropped && File.Exists(lastPanel)
+                    ? ImageSource.FromFile(lastPanel) : CapMonsterService.BlackFallback(),
+                    WidthRequest = 64, HeightRequest = 64, Aspect = Aspect.AspectFit };
+                var firstStack = new VerticalStackLayout { Spacing = 2,
+                    Children = { first, Text(cropped ? "Cropped first" : "First", 11) } };
+                var lastStack = new VerticalStackLayout { Spacing = 2,
+                    Children = { last, Text(cropped ? "Cropped last" : "Last", 11) } };
+                previewRow.Children.Add(firstStack);
+                previewRow.Children.Add(lastStack);
+                content.Children.Add(previewRow);
+                if (!cropped) _ = LoadSheetPreviewsAsync(path, first, last, version);
+                var buttons = new HorizontalStackLayout { Spacing = 8 };
+                int captured = slot;
+                if (slot > 0) buttons.Children.Add(Action("Move up", () => MoveSheetAsync(captured, -1)));
+                if (slot < 4) buttons.Children.Add(Action("Move down", () => MoveSheetAsync(captured, 1)));
+                content.Children.Add(buttons);
+                card.Content = content;
+                body.Children.Add(card);
+            }
+            body.Children.Add(Action("Crop five sheets in this order", OpenCropperAsync));
+        }
         if (panels > 0)
         {
             body.Children.Add(Text(PanelsFolder));
@@ -217,6 +268,83 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
 #endif
             body.Children.Add(Action("Open folder", () => OpenFolderAsync(PanelsFolder)));
         }
+    }
+
+    private string ImportedSheetPath(int imported) =>
+        Path.Combine(SheetsFolder, $"sheet_{imported:00}.png");
+
+    private void EnsureSheetOrder()
+    {
+        if (_state.SheetOrder.Count == 5 &&
+            _state.SheetOrder.OrderBy(value => value).SequenceEqual(Enumerable.Range(1, 5))) return;
+        _state.SheetOrder = Enumerable.Range(1, 5).ToList();
+        Save();
+    }
+
+    private Task MoveSheetAsync(int slot, int change)
+    {
+        EnsureSheetOrder();
+        int other = slot + change;
+        if (other is < 0 or > 4) return Task.CompletedTask;
+        (_state.SheetOrder[slot], _state.SheetOrder[other]) =
+            (_state.SheetOrder[other], _state.SheetOrder[slot]);
+        _state.PanelBatchId = Guid.NewGuid().ToString("N");
+        _state.CroppedSheets.Clear();
+        _state.FinalImagesReady = false;
+        _state.FinalSetId = "";
+        Save();
+        Render();
+        return Task.CompletedTask;
+    }
+
+    private async Task LoadSheetPreviewsAsync(string path, Image first, Image last, int version)
+    {
+        try
+        {
+            if (!_sheetPreviews.TryGetValue(path, out var sources))
+            {
+                var bytes = await Task.Run(() => CropEndPreviewBytes(path));
+                sources = (ImageSource.FromStream(() => new MemoryStream(bytes.First, false)),
+                    ImageSource.FromStream(() => new MemoryStream(bytes.Last, false)));
+                _sheetPreviews[path] = sources;
+            }
+            if (version != _previewVersion) return;
+            first.Source = sources.First;
+            last.Source = sources.Last;
+        }
+        catch (Exception ex) { Debug.WriteLine($"Monster sheet preview: {ex}"); }
+    }
+
+    private static (byte[] First, byte[] Last) CropEndPreviewBytes(string path)
+    {
+        using var bitmap = SKBitmap.Decode(path) ?? throw new InvalidDataException("Cannot preview sheet.");
+        SKRectI first;
+        SKRectI last;
+        var detected = MagentaGridDetector.Detect(bitmap);
+        if (detected.Rows.Count == 5 && detected.Rows.All(row => row.Count == 4))
+        {
+            first = detected.Rows[0][0];
+            last = detected.Rows[4][3];
+        }
+        else
+        {
+            int width = bitmap.Width / 4;
+            int height = bitmap.Height / 5;
+            first = new SKRectI(0, 0, width, height);
+            last = new SKRectI(width * 3, height * 4, bitmap.Width, bitmap.Height);
+        }
+        return (CropThumb(bitmap, first), CropThumb(bitmap, last));
+    }
+
+    private static byte[] CropThumb(SKBitmap bitmap, SKRectI rect)
+    {
+        using var thumb = new SKBitmap(96, 96);
+        using var canvas = new SKCanvas(thumb);
+        canvas.Clear(SKColors.Black);
+        canvas.DrawBitmap(bitmap, rect, new SKRect(0, 0, 96, 96));
+        using var image = SKImage.FromBitmap(thumb);
+        using var png = image.Encode(SKEncodedImageFormat.Png, 85);
+        return png.ToArray();
     }
 
     private void RenderFullScale(VerticalStackLayout body)
@@ -366,11 +494,24 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
     }
 
     private List<string> SheetPaths() => string.IsNullOrWhiteSpace(_state.SheetBatchId) ? [] :
-        Enumerable.Range(1, 5).Select(i => Path.Combine(SheetsFolder, $"sheet_{i:00}.png"))
+        Enumerable.Range(1, 5).Select(ImportedSheetPath)
             .Where(File.Exists).ToList();
 
     private int PanelCount() => string.IsNullOrWhiteSpace(_state.PanelBatchId) ||
-        !Directory.Exists(PanelsFolder) ? 0 : Directory.GetFiles(PanelsFolder, "*.png").Length;
+        !Directory.Exists(PanelsFolder) ? 0 : Enumerable.Range(1, 100)
+            .Count(level => File.Exists(Path.Combine(PanelsFolder, $"level_{level:000}.png")));
+
+    private void ResetLegacyPanelNames()
+    {
+        if (string.IsNullOrWhiteSpace(_state.PanelBatchId) || !Directory.Exists(PanelsFolder) ||
+            !Directory.EnumerateFiles(PanelsFolder, "sheet_*_pos_*_level_*.png").Any()) return;
+        _state.Step = 3;
+        _state.PanelBatchId = Guid.NewGuid().ToString("N");
+        _state.CroppedSheets.Clear();
+        _state.FinalImagesReady = false;
+        _state.FinalSetId = "";
+        Save();
+    }
 
     private async Task ImportZipAsync()
     {
@@ -418,7 +559,8 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
         string folder = Path.Combine(WorkRoot, "sheets", batch);
         Directory.CreateDirectory(folder);
         int sheet = 0;
-        foreach (var source in sources.OrderBy(item => item.FileName, StringComparer.OrdinalIgnoreCase))
+        var imported = sources.OrderBy(item => item.FileName, StringComparer.OrdinalIgnoreCase).ToList();
+        foreach (var source in imported)
         {
             await using var input = await source.OpenReadAsync();
             using var bitmap = SkiaSharp.SKBitmap.Decode(input)
@@ -428,6 +570,8 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             await File.WriteAllBytesAsync(Path.Combine(folder, $"sheet_{++sheet:00}.png"), png.ToArray());
         }
         _state.SheetBatchId = batch;
+        _state.SheetOrder = Enumerable.Range(1, 5).ToList();
+        _state.SheetOriginalNames = imported.Select(item => item.FileName).ToList();
         _state.PanelBatchId = Guid.NewGuid().ToString("N");
         _state.CroppedSheets.Clear();
         _state.FinalImagesReady = false;
@@ -438,11 +582,14 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
 
     private async Task OpenCropperAsync()
     {
-        var paths = SheetPaths();
-        if (paths.Count != 5) throw new InvalidOperationException("Import five sheets first.");
-        var sources = paths.Select(path => new GridCuttingSource(
-            Path.GetFileNameWithoutExtension(path), () => Task.FromResult<Stream>(File.OpenRead(path)),
-            path)).ToList();
+        if (SheetPaths().Count != 5) throw new InvalidOperationException("Import five sheets first.");
+        EnsureSheetOrder();
+        var sources = _state.SheetOrder.Select((imported, index) =>
+        {
+            string path = ImportedSheetPath(imported);
+            return new GridCuttingSource($"sheet_{index + 1:00}",
+                () => Task.FromResult<Stream>(File.OpenRead(path)), path);
+        }).ToList();
         var options = new GridCuttingOptions
         {
             Title = "Monster level sheets",
@@ -457,14 +604,15 @@ Cinematic realism, ultra-high detail, strong visual storytelling, easy side-by-s
             {
                 int sheet = int.Parse(output.Source.Name[6..]);
                 if (output.Panels.Count != 20 || output.Panels.Any(panel =>
-                    panel.Row is < 0 or > 4 || panel.Column is < 0 or > 3))
+                    panel.Row is < 0 or > 4 || panel.Column is < 0 or > 3) ||
+                    output.Panels.Select(panel => panel.Row * 4 + panel.Column).Distinct().Count() != 20)
                     throw new InvalidOperationException("Each sheet must yield exactly 20 panels in a 4 × 5 grid.");
                 Directory.CreateDirectory(PanelsFolder);
                 foreach (var panel in output.Panels)
                 {
                     int position = panel.Row * 4 + panel.Column + 1;
                     int level = (sheet - 1) * 20 + position;
-                    string file = $"sheet_{sheet:00}_pos_{position:00}_level_{level:000}.png";
+                    string file = $"level_{level:000}.png";
                     await File.WriteAllBytesAsync(Path.Combine(PanelsFolder, file), panel.Bytes);
                 }
                 if (!_state.CroppedSheets.Contains(sheet)) _state.CroppedSheets.Add(sheet);
