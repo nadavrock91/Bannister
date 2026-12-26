@@ -15,6 +15,7 @@ public sealed class GridCuttingOptions
     public int MinimumRows { get; init; } = 1;
     public int MinimumColumns { get; init; } = 1;
     public bool SelectAllInitially { get; init; }
+    public int AutoCropInitialSourcesExpectedCells { get; init; }
     public bool ShowSuccessAlert { get; init; } = true;
     public bool CloseAfterLastSource { get; init; }
     public bool ShowSpacingOptions { get; init; }
@@ -47,6 +48,7 @@ public class GridCuttingPage : ModeThemedPage
     private IReadOnlyList<GridCuttingSource> _sources = [];
     private int _sourceIndex;
     private bool _initialApplied;
+    private bool _initialAutoStarted;
     private bool _presetsLoaded;
     private SKBitmap? _sourceBitmap;
     private int _imagePixelW;
@@ -221,6 +223,14 @@ public class GridCuttingPage : ModeThemedPage
             {
                 _sources = _options.InitialSources;
                 await LoadSourceAsync(0);
+            }
+            if (!_initialAutoStarted && _options.AutoCropInitialSourcesExpectedCells > 0 &&
+                _source != null)
+            {
+                _initialAutoStarted = true;
+                _autoMode = true;
+                _expectedCells = _options.AutoCropInitialSourcesExpectedCells;
+                await ProcessAutoCurrentAsync();
             }
         }
         catch (Exception ex)
@@ -986,7 +996,7 @@ public class GridCuttingPage : ModeThemedPage
                     Padding = 0,
                     HorizontalOptions = LayoutOptions.Fill
                 }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
-                _selected[r, c] = false;
+                _selected[r, c] = _options.SelectAllInitially;
                 ApplyButtonStyle(btn, _selected[r, c]);
                 btn.Clicked += (_, _) =>
                 {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Bannister.Models;
@@ -7,6 +8,17 @@ namespace Bannister.Services;
 
 public sealed class CapMonsterService
 {
+    private static readonly Lazy<byte[]> BlackImage = new(() =>
+    {
+        using var bitmap = new SKBitmap(512, 512);
+        bitmap.Erase(SKColors.Black);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    });
+    public static ImageSource BlackFallback() =>
+        ImageSource.FromStream(() => new MemoryStream(BlackImage.Value, writable: false));
+    private static readonly ConcurrentDictionary<string, Task<byte[]?>> ImageCache = new();
     public const string DefaultSetId = "default";
     private static readonly string Root = Path.Combine(FileSystem.AppDataDirectory, "CapMonsters");
     private static readonly string SettingsPath = Path.Combine(Root, "selection.json");
@@ -20,7 +32,7 @@ public sealed class CapMonsterService
         public Dictionary<int, string> Levels { get; set; } = [];
     }
 
-    private sealed class Selection
+    public sealed class Selection
     {
         public string GlobalSetId { get; set; } = DefaultSetId;
         public Dictionary<string, string> GameOverrides { get; set; } =
@@ -84,7 +96,7 @@ public sealed class CapMonsterService
             try
             {
                 var set = JsonSerializer.Deserialize<MonsterSet>(File.ReadAllText(file));
-                if (set != null && set.Id != DefaultSetId && set.Levels.Count > 0)
+                if (set != null && set.Id != DefaultSetId)
                     sets.Add(set);
             }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Monster manifest skipped: {ex}"); }
@@ -101,6 +113,25 @@ public sealed class CapMonsterService
         SaveJson(ManifestPath(set.Id), set);
     }
 
+    public MonsterSet CreateSet(string name)
+    {
+        var set = new MonsterSet { Id = Guid.NewGuid().ToString("N"),
+            Name = string.IsNullOrWhiteSpace(name) ? "My cap monster" : name.Trim() };
+        SaveJson(ManifestPath(set.Id), set);
+        return set;
+    }
+
+    public async Task CopyLevelAsync(MonsterSet set, int level, FileResult picked)
+    {
+        if (set.Id == DefaultSetId || level is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(level));
+        await using var input = await picked.OpenReadAsync();
+        string file = await SaveScaledImageAsync(input, Path.Combine(Root, set.Id), level);
+        ImageCache.TryRemove(set.Id + "/" + file, out _);
+        set.Levels[level] = file;
+        SaveJson(ManifestPath(set.Id), set);
+    }
+
     public async Task<ImageSource?> GetImageAsync(string? gameId, int level)
     {
         return await GetImageForSetAsync(GetSelectedSetId(gameId), level);
@@ -113,26 +144,46 @@ public sealed class CapMonsterService
 
     public async Task<ImageSource?> GetImageForSetAsync(MonsterSet? set, int level)
     {
-        if (set == null) return null;
-        string id = set.Id;
+        if (set == null) return BlackFallback();
         int imageLevel = Math.Clamp(level, 1, 100);
-        int selected = set.Levels.Keys.Where(key => key <= imageLevel).DefaultIfEmpty(0).Max();
-        if (selected == 0) selected = set.Levels.Keys.DefaultIfEmpty(0).Min();
-        if (selected == 0 || !set.Levels.TryGetValue(selected, out string? file)) return null;
-        if (id == DefaultSetId)
+        foreach (int candidate in set.Levels.Keys.Where(key => key <= imageLevel)
+            .OrderByDescending(key => key))
         {
-            try
+            var source = await GetExactImageAsync(set, candidate);
+            if (source != null) return source;
+        }
+        return BlackFallback();
+    }
+
+    public async Task<bool> HasExactImageAsync(MonsterSet set, int level) =>
+        await GetExactImageAsync(set, level) != null;
+
+    private async Task<ImageSource?> GetExactImageAsync(MonsterSet set, int level)
+    {
+        if (!set.Levels.TryGetValue(level, out string? file)) return null;
+        byte[]? bytes = await ImageCache.GetOrAdd(set.Id + "/" + file,
+            _ => ReadValidImageBytesAsync(set.Id, file));
+        return bytes == null ? null : ImageSource.FromStream(
+            () => new MemoryStream(bytes, writable: false));
+    }
+
+    private static async Task<byte[]?> ReadValidImageBytesAsync(string setId, string file)
+    {
+        try
+        {
+            byte[] bytes;
+            if (setId == DefaultSetId)
             {
                 await using var input = await FileSystem.OpenAppPackageFileAsync(file);
                 using var buffer = new MemoryStream();
                 await input.CopyToAsync(buffer);
-                byte[] bytes = buffer.ToArray();
-                return ImageSource.FromStream(() => new MemoryStream(bytes, writable: false));
+                bytes = buffer.ToArray();
             }
-            catch (Exception) { return null; }
+            else bytes = await File.ReadAllBytesAsync(Path.Combine(Root, setId, file));
+            using var decoded = SKBitmap.Decode(bytes);
+            return decoded == null ? null : bytes;
         }
-        string path = Path.Combine(Root, id, file);
-        return File.Exists(path) ? ImageSource.FromFile(path) : null;
+        catch (Exception) { return null; }
     }
 
     public async Task<MonsterSet?> ImportFolderAsync()
@@ -167,26 +218,32 @@ public sealed class CapMonsterService
             int level = hasNumbers ? FindLevel(file.FileName) : ++ordinal;
             if (level is < 1 or > 100 || set.Levels.ContainsKey(level)) continue;
             await using var input = await file.OpenReadAsync();
-            using var bitmap = SKBitmap.Decode(input)
-                ?? throw new InvalidOperationException($"Could not decode {file.FileName}.");
-            float ratio = Math.Min(1f, 512f / Math.Max(bitmap.Width, bitmap.Height));
-            using var scaled = ratio < 1f
-                ? bitmap.Resize(new SKImageInfo(Math.Max(1, (int)(bitmap.Width * ratio)),
-                    Math.Max(1, (int)(bitmap.Height * ratio))), SKFilterQuality.Medium)
-                : bitmap.Copy();
-            if (scaled == null) throw new InvalidOperationException($"Could not resize {file.FileName}.");
-            using var image = SKImage.FromBitmap(scaled);
-            var webp = image.Encode(SKEncodedImageFormat.Webp, 80);
-            using var encoded = webp ?? image.Encode(SKEncodedImageFormat.Png, 90);
-            if (encoded == null) throw new InvalidOperationException($"Could not encode {file.FileName}.");
-            string name = $"level_{level:000}.{(webp == null ? "png" : "webp")}";
-            await using var output = File.Create(Path.Combine(destination, name));
-            encoded.SaveTo(output);
-            set.Levels[level] = name;
+            set.Levels[level] = await SaveScaledImageAsync(input, destination, level);
         }
         if (set.Levels.Count == 0) throw new InvalidOperationException("No numbered monster images were found.");
         SaveJson(ManifestPath(id), set);
         return set;
+    }
+
+    private static async Task<string> SaveScaledImageAsync(Stream input, string destination, int level)
+    {
+        using var bitmap = SKBitmap.Decode(input)
+            ?? throw new InvalidOperationException("The selected image could not be decoded.");
+        float ratio = Math.Min(1f, 512f / Math.Max(bitmap.Width, bitmap.Height));
+        using var scaled = ratio < 1f
+            ? bitmap.Resize(new SKImageInfo(Math.Max(1, (int)(bitmap.Width * ratio)),
+                Math.Max(1, (int)(bitmap.Height * ratio))), SKFilterQuality.Medium)
+            : bitmap.Copy();
+        if (scaled == null) throw new InvalidOperationException("The selected image could not be resized.");
+        using var image = SKImage.FromBitmap(scaled);
+        using var webp = image.Encode(SKEncodedImageFormat.Webp, 80);
+        using var encoded = webp == null ? image.Encode(SKEncodedImageFormat.Png, 90) : null;
+        var data = webp ?? encoded ?? throw new InvalidOperationException("The image could not be encoded.");
+        Directory.CreateDirectory(destination);
+        string name = $"level_{level:000}.{(webp == null ? "png" : "webp")}";
+        await using var output = File.Create(Path.Combine(destination, name));
+        data.SaveTo(output);
+        return name;
     }
 
     private static int FindLevel(string fileName)

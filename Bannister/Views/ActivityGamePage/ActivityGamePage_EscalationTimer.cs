@@ -209,13 +209,11 @@ public partial class ActivityGamePage
                     new(GridLength.Star) }, ColumnSpacing = 8 };
                 var monsterService = Application.Current?.Handler?.MauiContext?.Services
                     .GetService<CapMonsterService>();
-                var source = monsterService == null ? null : await monsterService.GetImageAsync(
-                    _game.GameId, CapMonsterService.Progress(capLoss).Level);
-                monsterRow.Add(source == null
-                    ? (View)(new Label { Text = "🐉", FontSize = 42 })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText)
-                    : new Image { Source = source, WidthRequest = 56, HeightRequest = 56,
-                        Aspect = Aspect.AspectFit }, 0, 0);
+                var source = monsterService == null ? CapMonsterService.BlackFallback() :
+                    await monsterService.GetImageAsync(_game.GameId,
+                        CapMonsterService.Progress(capLoss).Level);
+                monsterRow.Add(new Image { Source = source, WidthRequest = 56,
+                    HeightRequest = 56, Aspect = Aspect.AspectFit }, 0, 0);
                 var monsterText = new VerticalStackLayout { Spacing = 2 };
                 monsterText.Children.Add((new Label { Text = capLoss.Summary,
                     FontSize = 13, FontAttributes = FontAttributes.Bold,

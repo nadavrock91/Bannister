@@ -58,7 +58,7 @@ internal static class CapMonsterPicker
             {
                 if (current != version) return;
                 var source = await service.GetImageForSetAsync(set, level);
-                bool missing = !set.Levels.ContainsKey(level) || source == null;
+                bool missing = !await service.HasExactImageAsync(set, level);
                 var tile = (new Border { Padding = 2, StrokeThickness = 1 })
                     .ThemeColor(Border.StrokeProperty,
                         missing ? ThemeKey.ErrorText : ThemeKey.Separator)

@@ -420,6 +420,20 @@ public class SettingsPage : Bannister.Views.ModeThemedPage
         };
         homeStack.Children.Add(changeMonster);
 
+        var designMonster = (new Button { Text = "Design your own monster",
+            HeightRequest = 44, CornerRadius = 8, IsEnabled = !_db.IsReadOnly })
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        designMonster.Clicked += async (_, _) =>
+        {
+            var services = Application.Current?.Handler?.MauiContext?.Services;
+            var monsters = services?.GetService<CapMonsterService>();
+            var presets = services?.GetService<GridCutPresetStore>();
+            if (monsters != null && presets != null)
+                await Navigation.PushAsync(new CapMonsterWizardPage(monsters, presets, null, _db.IsReadOnly));
+        };
+        homeStack.Children.Add(designMonster);
+
         var btnHomePopups = (new Button
         {
             Text = " HomePage Popups",

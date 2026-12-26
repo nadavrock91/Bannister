@@ -177,14 +177,10 @@ public partial class ActivityGamePage
         async Task RefreshMonsterAsync()
         {
             monsterVisual.Children.Clear();
-            var image = monsterService == null ? null : await monsterService.GetImageAsync(
-                monsterGameId, monsterProgress.Level);
-            monsterVisual.Children.Add(image == null
-                ? (View)(new Label { Text = "🐉", FontSize = 100,
-                    HorizontalTextAlignment = TextAlignment.Center })
-                    .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText)
-                : new Image { Source = image, HeightRequest = 160, WidthRequest = 160,
-                    Aspect = Aspect.AspectFit });
+            var image = monsterService == null ? CapMonsterService.BlackFallback() :
+                await monsterService.GetImageAsync(monsterGameId, monsterProgress.Level);
+            monsterVisual.Children.Add(new Image { Source = image,
+                HeightRequest = 160, WidthRequest = 160, Aspect = Aspect.AspectFit });
         }
         await RefreshMonsterAsync();
         body.Children.Add(monsterVisual);
@@ -218,7 +214,9 @@ public partial class ActivityGamePage
         }
         var title = (new Label { Text = $"🔒 Level {first.Level} locked", FontSize = 20,
             FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-        var footer = new HorizontalStackLayout { Spacing = 10, HorizontalOptions = LayoutOptions.End };
+        var footer = new FlexLayout { Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
         if (monsterService != null)
         {
             var change = (new Button { Text = "Change monster", IsEnabled = !_db.IsReadOnly })
@@ -230,6 +228,14 @@ public partial class ActivityGamePage
                     await RefreshMonsterAsync();
             };
             footer.Children.Add(change);
+        }
+        Button? designMonster = null;
+        if (monsterService != null && !_db.IsReadOnly)
+        {
+            designMonster = (new Button { Text = "Design your own monster" })
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            footer.Children.Add(designMonster);
         }
         var ok = (new Button { Text = "OK" }).ThemeColor(VisualElement.BackgroundColorProperty,
             ThemeKey.SecondaryButtonBackground).ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
@@ -244,6 +250,17 @@ public partial class ActivityGamePage
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopup.GuardInitialActions(footer);
         var popup = ViewportPopup.Show(this, body, footer, title);
+        if (designMonster != null && monsterService != null)
+            designMonster.Clicked += async (_, _) =>
+            {
+                popup.Close();
+                done.TrySetResult(false);
+                var presets = Application.Current?.Handler?.MauiContext?.Services
+                    .GetService<GridCutPresetStore>();
+                if (presets != null)
+                    await Navigation.PushAsync(new CapMonsterWizardPage(
+                        monsterService, presets, monsterGameId, _db.IsReadOnly));
+            };
         if (monsterProgress.LeveledUp)
             _ = ShowMonsterLevelUpAsync();
         async Task ShowMonsterLevelUpAsync()
