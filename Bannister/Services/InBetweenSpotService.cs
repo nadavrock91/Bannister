@@ -8,6 +8,8 @@ public sealed class InBetweenSpotService(DatabaseService db)
     public static readonly string[] Capabilities = ["Hands free", "Eyes free", "Audio only", "Can use phone", "Can talk", "Can write"];
     public static int DayBit(DayOfWeek day) => 1 << (int)day;
     public bool IsReadOnly => db.IsReadOnly;
+    public static int NextPriority(int? minuteOfDay, int currentMinute) =>
+        minuteOfDay.HasValue && minuteOfDay.Value >= currentMinute ? 0 : minuteOfDay.HasValue ? 1 : 2;
     public static bool AppliesToOccurrence(InBetweenAssignment item, int number) =>
         !item.OccurrenceNumber.HasValue || item.OccurrenceNumber == number;
 
@@ -17,6 +19,37 @@ public sealed class InBetweenSpotService(DatabaseService db)
         if ((await connection.GetTableInfoAsync("in_between_completions")).Count == 0) return [];
         return await db.ReadExistingColumnsAsync<InBetweenCompletion>(
             "WHERE Username = ? AND Day = ?", username, day);
+    }
+
+    public async Task<bool> HasCompletionHistoryAsync() =>
+        (await (await db.GetConnectionAsync()).GetTableInfoAsync("in_between_completions")).Count > 0;
+
+    public async Task<List<InBetweenCompletion>> ReadWeekCompletionsAsync(string username, string firstDay, string lastDay)
+    {
+        if (!await HasCompletionHistoryAsync()) return [];
+        return await db.ReadExistingColumnsAsync<InBetweenCompletion>(
+            "WHERE Username = ? AND Day >= ? AND Day <= ?", username, firstDay, lastDay);
+    }
+
+    public async Task<bool> RecordDoneAsync(InBetweenCompletion completion)
+    {
+        Writable();
+        if (!DateTime.TryParseExact(completion.Day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date) || date.Date != DateTime.Today)
+            throw new InvalidOperationException("Record Done for today's occurrences only.");
+        bool recorded = false;
+        await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+        {
+            var spot = connection.Find<InBetweenSpot>(completion.SpotId);
+            var item = connection.Find<InBetweenAssignment>(completion.AssignmentId);
+            if (spot == null || item == null || spot.Username != completion.Username || item.Username != completion.Username ||
+                item.SpotId != spot.Id || completion.OccurrenceNumber < 1 || completion.OccurrenceNumber > spot.Times ||
+                (spot.Days & item.Days & DayBit(date.DayOfWeek)) == 0 || !AppliesToOccurrence(item, completion.OccurrenceNumber))
+                throw new InvalidOperationException("This assignment is no longer scheduled for this occurrence.");
+            if (item.Kind == "Activity") throw new InvalidOperationException("Use the activity's normal EXP award path.");
+            recorded = MarkCompletion(connection, completion);
+        });
+        return recorded;
     }
 
     public async Task<List<T>> ReadAsync<T>(string username) where T : new()
