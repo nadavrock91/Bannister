@@ -16,6 +16,10 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
     private List<Choice> _choices = [];
     private List<Activity> _allActivities = [];
     private bool _loading;
+    private int _selectedDay = (int)DateTime.Today.DayOfWeek;
+    private bool _revealPrivate;
+    private event EventHandler? PrivateRevealChanged;
+    private readonly List<VerticalStackLayout> _managers = [];
     private readonly HashSet<(int Spot, int Day)> _expanded = [];
     private HashSet<(int Spot, int Assignment, int Occurrence)> _completed = [];
     private sealed record Choice(string Kind, int Id, string Label, Activity? Activity = null);
@@ -27,6 +31,8 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         _store = Resolve<InBetweenSpotService>();
         _privacy = Resolve<PrivacyModeService>();
         Title = "In-between spots";
+        Shell.SetNavBarIsVisible(this, false);
+        NavigationPage.SetHasNavigationBar(this, false);
         _status.Text = "Loading spots…";
         _host.Children.Add(_status);
         Content = new ScrollView { Content = _host };
@@ -36,6 +42,13 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
     {
         base.OnAppearing();
         await LoadAsync();
+    }
+
+    protected override void OnDisappearing()
+    {
+        _revealPrivate = false;
+        PrivateRevealChanged?.Invoke(this, EventArgs.Empty);
+        base.OnDisappearing();
     }
 
     private async Task LoadAsync()
@@ -90,51 +103,375 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         choice.Kind == assignment.Kind && choice.Id == assignment.ReferenceId);
     private bool Visible(InBetweenAssignment assignment) => assignment.Kind == "Text" || Find(assignment) != null;
 
+    private List<InBetweenSpot> VisibleSpots() => _spots.Where(spot =>
+        GameDisplayRules.AllowsVisibility(spot.Visibility, _privacy.GetDisplayMode(_username))).ToList();
+
     private void Render()
     {
         _host.Children.Clear();
-        _host.Children.Add(PageText("In-between spots", 26));
+        _host.Spacing = 22;
+        var visible = VisibleSpots();
+        var header = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 12 };
+        var back = Link("‹", async () =>
+        {
+            if (Navigation.ModalStack.LastOrDefault() == this) await Navigation.PopModalAsync();
+            else if (Navigation.NavigationStack.Count > 1) await Navigation.PopAsync();
+        });
+        back.FontSize = 28;
+        back.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.PageBackground);
+        SemanticProperties.SetDescription(back, "Back");
+        header.Add(back, 0, 0);
+        var title = PageText("In-between spots", 26); title.FontAttributes = FontAttributes.Bold;
+        header.Add(title, 1, 0);
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
+        var edit = Action(_store.IsReadOnly ? "View spots" : "Edit spots", ShowManageAsync);
+        edit.BorderWidth = 1;
+        edit.ThemeColor(Button.BorderColorProperty, ThemeKey.Separator)
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.PageBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.PageText1);
+        var add = Action("+ Add spot", () => EditSpotAsync(null));
+        add.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+        add.IsEnabled = !_store.IsReadOnly;
+        actions.Children.Add(edit); actions.Children.Add(add);
+        // On phones keep the title readable and put the header actions on the next line.
+        _host.Children.Add(Responsive(() => { header.Add(actions, 2, 0); return header; }, () =>
+        {
+            if (actions.Parent is Grid parent) parent.Children.Remove(actions);
+            return new VerticalStackLayout { Spacing = 8, Children = { header, actions } };
+        }, 720, () =>
+        {
+            if (header.Parent is Layout layout) layout.Children.Remove(header);
+            if (actions.Parent is Layout actionParent) actionParent.Children.Remove(actions);
+        }));
+        _status.Text = _store.IsReadOnly ? "View only on this secondary device." : "";
+        _status.IsVisible = _store.IsReadOnly;
         _host.Children.Add(_status);
-        _status.Text = _store.IsReadOnly ? "Recurring short time segments · view only on this device."
-            : "Make room for productive things in the short spaces in your day.";
-        var visible = _spots.Where(spot => GameDisplayRules.AllowsVisibility(spot.Visibility, _privacy.GetDisplayMode(_username))).ToList();
-        if (!_store.IsReadOnly) _host.Children.Add(Action("Add spot", () => EditSpotAsync(null)));
-        long total = 0, assigned = 0, occurrences = 0, assignedOccurrences = 0;
-        foreach (var spot in visible)
-            for (int day = 0; day < 7; day++)
-                if ((spot.Days & (1 << day)) != 0)
-                {
-                    long minutes = (long)spot.Minutes * spot.Times;
-                    total += minutes;
-                    occurrences += spot.Times;
-                    int count = AssignedOccurrences(spot, day);
-                    assigned += (long)count * spot.Minutes;
-                    assignedOccurrences += count;
-                }
-        var summary = new VerticalStackLayout { Spacing = 10 };
-        summary.Children.Add(Text($"{total:N0} productive minutes / week", 21));
-        summary.Children.Add(Text($"Assigned {assigned:N0} min · Unassigned {total - assigned:N0} min"));
-        summary.Children.Add(new ProgressBar { Progress = total == 0 ? 0 : (double)assigned / total,
-            HeightRequest = 8 }.ThemeColor(ProgressBar.ProgressColorProperty, ThemeKey.Accent)
-            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface));
-        summary.Children.Add(Text($"{occurrences:N0} weekly occurrences · {assignedOccurrences:N0} assigned · {occurrences - assignedOccurrences:N0} unassigned"));
-        summary.Children.Add(Text("Capacity is counted once per occurrence; several assignments share it.", 12));
-        summary.Children.Add(Text("Spots without assignments", 16));
-        var chips = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        var empty = visible.Where(spot => !_assignments.Any(a => a.SpotId == spot.Id && Visible(a) && (a.Days & spot.Days) != 0)).ToList();
-        foreach (var spot in empty)
-            chips.Children.Add(Action(Safe(spot.Name), () => _store.IsReadOnly
-                ? ShowSpotDayAsync(spot, FirstDay(spot.Days)) : EditAssignmentAsync(spot, null)));
-        summary.Children.Add(visible.Count == 0 ? Text("No spots yet") :
-            empty.Count == 0 ? Text("All spots have an assignment.") : chips);
-        _host.Children.Add(Card(summary));
-        _host.Children.Add(PageText("Your week", 21));
-        _host.Children.Add(WeekView(visible));
-        _host.Children.Add(PageText("All spots", 21));
-        foreach (var spot in visible.OrderBy(s => s.Name)) _host.Children.Add(ManagementCard(spot));
-        if (visible.Count == 0) _host.Children.Add(PageText("No spots yet"));
+        DateTime start = DateTime.Today.AddDays(-(int)DateTime.Today.DayOfWeek);
+        var section = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, JustifyContent = Microsoft.Maui.Layouts.FlexJustify.SpaceBetween };
+        section.Children.Add(PageText("Minutes by day", 20));
+        section.Children.Add(PageText(start.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) + " – " +
+            start.AddDays(6).ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture), 14));
+        _host.Children.Add(section);
+        _host.Children.Add(new HorizontalStackLayout { Spacing = 18, Children =
+            { Legend("Assigned", ThemeKey.ButtonPrimaryBackground), Legend("Unassigned", ThemeKey.SecondarySurface) } });
+        _host.Children.Add(DayTiles(visible));
+        _host.Children.Add(SummaryStrip(visible));
+        var selected = visible.Where(s => (s.Days & (1 << _selectedDay)) != 0)
+            .OrderBy(s => s.MinuteOfDay ?? int.MaxValue).ThenBy(s => s.Name).ToList();
+        long available = selected.Sum(s => (long)s.Times * s.Minutes);
+        long assigned = selected.Sum(s => (long)s.Minutes * AssignedOccurrences(s, _selectedDay));
+        var breakdownTitle = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, JustifyContent = Microsoft.Maui.Layouts.FlexJustify.SpaceBetween };
+        var titleLine = new HorizontalStackLayout { Spacing = 10, Children = { PageText($"{(DayOfWeek)_selectedDay} breakdown", 21) } };
+        if (_selectedDay == (int)DateTime.Today.DayOfWeek)
+            titleLine.Children.Add(new Border { Content = Text("Today", 12), Padding = new Thickness(8, 3), StrokeThickness = 0 }
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface));
+        breakdownTitle.Children.Add(titleLine);
+        breakdownTitle.Children.Add(PageText($"{assigned:N0} of {available:N0} min assigned", 14));
+        _host.Children.Add(breakdownTitle);
+        _host.Children.Add(Responsive(() => BreakdownTable(selected, false), () => BreakdownTable(selected, true), 1000));
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, JustifyContent = Microsoft.Maui.Layouts.FlexJustify.SpaceBetween };
+        var reveal = Link(_revealPrivate ? "👁 Hide private activities" : "👁 Reveal private activities", () =>
+        {
+            _revealPrivate = !_revealPrivate;
+            PrivateRevealChanged?.Invoke(this, EventArgs.Empty);
+            Render(); return Task.CompletedTask;
+        });
+        reveal.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.PageBackground);
+        footer.Children.Add(reveal);
+        footer.Children.Add(PageText("✓ Mark an activity done to earn XP", 13));
+        _host.Children.Add(footer);
+        foreach (var manager in _managers.ToList()) RenderManager(manager);
     }
 
+    private static View Responsive(Func<View> wide, Func<View> narrow, double breakpoint, System.Action? detach = null)
+    {
+        var host = new ContentView { HorizontalOptions = LayoutOptions.Fill };
+        bool? previous = null;
+        bool updating = false;
+        void Fit()
+        {
+            if (updating || host.Width <= 0) return;
+            bool isWide = host.Width >= breakpoint;
+            if (previous == isWide) return;
+            updating = true;
+            try { previous = isWide; host.Content = null; detach?.Invoke(); host.Content = isWide ? wide() : narrow(); }
+            finally { updating = false; }
+        }
+        host.SizeChanged += (_, _) => Fit(); host.Loaded += (_, _) => Fit();
+        return host;
+    }
+
+    private static View Legend(string caption, ThemeKey color) => new HorizontalStackLayout { Spacing = 6,
+        Children = { new BoxView { WidthRequest = 10, HeightRequest = 10, VerticalOptions = LayoutOptions.Center }
+            .ThemeColor(VisualElement.BackgroundColorProperty, color), PageText(caption, 12) } };
+
+    private View DayTiles(List<InBetweenSpot> visible)
+    {
+        int today = (int)DateTime.Today.DayOfWeek;
+        long[] available = Enumerable.Range(0, 7).Select(day => visible.Where(s => (s.Days & (1 << day)) != 0)
+            .Sum(s => (long)s.Times * s.Minutes)).ToArray();
+        long maximum = Math.Max(1, available.Max());
+        var tiles = new Grid { ColumnSpacing = 8 };
+        for (int day = 0; day < 7; day++)
+        {
+            int choice = day;
+            tiles.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+            long assigned = visible.Where(s => (s.Days & (1 << day)) != 0).Sum(s => (long)s.Minutes * AssignedOccurrences(s, day));
+            var content = new VerticalStackLayout { Spacing = 10, Padding = 8 };
+            var name = Text(((DayOfWeek)day).ToString() + (day == today ? " · Today" : ""), 13);
+            name.HeightRequest = 36;
+            name.VerticalTextAlignment = TextAlignment.Center;
+            name.HorizontalTextAlignment = TextAlignment.Center;
+            content.Children.Add(name);
+            var bar = new Grid { HeightRequest = 110, WidthRequest = 32, HorizontalOptions = LayoutOptions.Center };
+            double height = 100.0 * available[day] / maximum;
+            var capacity = new BoxView { WidthRequest = 28, HeightRequest = Math.Max(available[day] == 0 ? 2 : 0, height), VerticalOptions = LayoutOptions.End }
+                .ThemeColor(VisualElement.BackgroundColorProperty, day == today ? ThemeKey.ButtonPrimaryText : ThemeKey.SecondarySurface);
+            capacity.Opacity = day == today ? 0.3 : 1;
+            bar.Children.Add(capacity);
+            if (assigned > 0) bar.Children.Add(new BoxView { WidthRequest = 28,
+                HeightRequest = 100.0 * assigned / maximum, VerticalOptions = LayoutOptions.End }
+                .ThemeColor(VisualElement.BackgroundColorProperty, day == today ? ThemeKey.ButtonPrimaryText : ThemeKey.ButtonPrimaryBackground));
+            content.Children.Add(bar);
+            var amount = Text($"{assigned:N0} / {available[day]:N0} min", 12);
+            amount.HorizontalTextAlignment = TextAlignment.Center;
+            content.Children.Add(amount);
+            if (day == today)
+            {
+                name.ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText);
+                amount.ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            }
+            var tile = new Border { Content = content, StrokeThickness = day == _selectedDay ? 2 : 0,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 10 } }
+                .ThemeColor(Border.StrokeProperty, ThemeKey.Accent)
+                .ThemeColor(VisualElement.BackgroundColorProperty, day == today ? ThemeKey.ButtonPrimaryBackground : ThemeKey.CardBackground);
+            var tap = new TapGestureRecognizer(); tap.Tapped += (_, _) => { _selectedDay = choice; Render(); };
+            tile.GestureRecognizers.Add(tap);
+            SemanticProperties.SetDescription(tile, $"{(DayOfWeek)day}: {assigned} of {available[day]} minutes assigned. Select day.");
+            tiles.Add(tile, day, 0);
+        }
+        var viewport = new Grid();
+        var scroll = new ScrollView { Orientation = ScrollOrientation.Horizontal, HorizontalScrollBarVisibility = ScrollBarVisibility.Never };
+        bool? wide = null; bool pending = false; bool fitting = false; int revision = 0;
+        void Position()
+        {
+            if (wide != false || !pending || scroll.Width <= 0 || tiles.Width < tiles.WidthRequest - 1) return;
+            pending = false; int version = revision;
+            scroll.Dispatcher.Dispatch(async () => { if (wide == false && revision == version)
+                await scroll.ScrollToAsync(_selectedDay * 112, 0, false); });
+        }
+        void Fit()
+        {
+            if (fitting || viewport.Width <= 0) return;
+            bool next = viewport.Width >= 720;
+            if (wide != next)
+            {
+                fitting = true;
+                try
+                {
+                    wide = next; revision++; pending = !next;
+                    scroll.Content = null; viewport.Children.Clear();
+                    foreach (var column in tiles.ColumnDefinitions) column.Width = next ? GridLength.Star : new GridLength(104);
+                    tiles.WidthRequest = next ? -1 : 104 * 7 + 48;
+                    if (next) viewport.Children.Add(tiles); else { scroll.Content = tiles; viewport.Children.Add(scroll); }
+                }
+                finally { fitting = false; }
+            }
+            Position();
+        }
+        viewport.SizeChanged += (_, _) => Fit(); viewport.Loaded += (_, _) => Fit();
+        tiles.SizeChanged += (_, _) => Position(); scroll.SizeChanged += (_, _) => Position();
+        return Card(viewport);
+    }
+
+    private View SummaryStrip(List<InBetweenSpot> visible)
+    {
+        long total = 0, assigned = 0;
+        foreach (var spot in visible)
+            for (int day = 0; day < 7; day++) if ((spot.Days & (1 << day)) != 0)
+            { total += (long)spot.Times * spot.Minutes; assigned += (long)spot.Minutes * AssignedOccurrences(spot, day); }
+        double ratio = total == 0 ? 0 : (double)assigned / total;
+        View Metrics()
+        {
+            var metrics = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Star), new(GridLength.Star) }, ColumnSpacing = 16 };
+            string[] names = ["Weekly capacity", "Assigned", "Unassigned"];
+            long[] values = [total, assigned, total - assigned];
+            for (int index = 0; index < 3; index++)
+            {
+                var value = Text($"{values[index]:N0} min", 21); value.FontAttributes = FontAttributes.Bold;
+                if (index == 1) value.ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryBackground);
+                metrics.Add(new VerticalStackLayout { Spacing = 5, Children = { Text(names[index], 12), value } }, index, 0);
+            }
+            return new VerticalStackLayout { Spacing = 10, Children = { metrics,
+                new ProgressBar { Progress = ratio, HeightRequest = 6 }.ThemeColor(ProgressBar.ProgressColorProperty, ThemeKey.ButtonPrimaryBackground)
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface), Text($"{ratio:P0} assigned", 12) } };
+        }
+        View Needs()
+        {
+            var box = new VerticalStackLayout { Spacing = 8, Children = { Text("Needs an assignment", 14) } };
+            var chips = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+            foreach (var spot in visible.Where(s => Enumerable.Range(0, 7).Any(day => (s.Days & (1 << day)) != 0 && AssignedOccurrences(s, day) < s.Times)))
+                chips.Children.Add(Chip(Safe(spot.Name) + " +", () => _store.IsReadOnly
+                    ? ShowSpotDayAsync(spot, FirstDay(spot.Days)) : EditAssignmentAsync(spot, null)));
+            box.Children.Add(chips.Children.Count > 0 ? chips : Text(visible.Count == 0 ? "No spots yet" : "All spots have an assignment.", 12));
+            return box;
+        }
+        return Card(Responsive(() =>
+        {
+            var grid = new Grid { ColumnDefinitions = { new(new GridLength(2, GridUnitType.Star)), new(GridLength.Star) }, ColumnSpacing = 28 };
+            grid.Add(Metrics(), 0, 0); grid.Add(Needs(), 1, 0); return grid;
+        }, () => new VerticalStackLayout { Spacing = 18, Children = { Metrics(), Needs() } }, 800));
+    }
+
+    private static Grid TableGrid() => new Grid { ColumnSpacing = 14, Padding = new Thickness(12, 10),
+        ColumnDefinitions = { new(new GridLength(2.1, GridUnitType.Star)), new(new GridLength(0.9, GridUnitType.Star)),
+            new(new GridLength(1.3, GridUnitType.Star)), new(new GridLength(1.5, GridUnitType.Star)),
+            new(new GridLength(2.2, GridUnitType.Star)), new(new GridLength(1.2, GridUnitType.Star)), new(new GridLength(0.5, GridUnitType.Star)) } };
+
+    private View BreakdownTable(List<InBetweenSpot> spots, bool narrow)
+    {
+        var list = new VerticalStackLayout { Spacing = narrow ? 12 : 0 };
+        if (!narrow)
+        {
+            var header = TableGrid();
+            string[] titles = ["SPOT", "TIME", "DAILY MINUTES", "CAPABILITY", "ASSIGNMENT", "ACTION", "EDIT"];
+            for (int index = 0; index < titles.Length; index++) header.Add(Text(titles[index], 11), index, 0);
+            list.Children.Add(header);
+        }
+        foreach (var spot in spots) list.Children.Add(BreakdownRow(spot, _selectedDay, narrow));
+        if (spots.Count == 0) list.Children.Add(Text("No spots scheduled for this day."));
+        if (narrow) return list;
+        return Card(list);
+    }
+
+    private View BreakdownRow(InBetweenSpot spot, int day, bool narrow)
+    {
+        var container = new VerticalStackLayout { Spacing = 0 };
+        var spotCell = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) }, ColumnSpacing = 10 };
+        string imagePath = Path.IsPathRooted(spot.ImagePath) ? spot.ImagePath : Path.Combine(FileSystem.AppDataDirectory, spot.ImagePath);
+        View visual = spot.ImagePath.Length > 0 && File.Exists(imagePath)
+            ? new Image { Source = imagePath, WidthRequest = 28, HeightRequest = 28, Aspect = Aspect.AspectFit }
+            : Text(spot.Icon.Length > 0 ? Safe(spot.Icon) : "◷", 22);
+        spotCell.Add(new Border { Content = visual, Padding = 6, StrokeThickness = 0, VerticalOptions = LayoutOptions.Start,
+            StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 8 } }
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface), 0, 0);
+        var spotName = Text(Safe(spot.Name), 15); spotName.FontAttributes = FontAttributes.Bold;
+        spotCell.Add(new VerticalStackLayout { Spacing = 3, Children = { spotName, Text(ShortDays(spot.Days), 12) } }, 1, 0);
+        string time = spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime";
+        var timeCell = Text(time, 13);
+        var minutes = Text(spot.Times > 1 ? $"{spot.Times} × {spot.Minutes} = {spot.Times * spot.Minutes} min" : $"{spot.Minutes} min", 13);
+        var capability = new VerticalStackLayout { Spacing = 3 };
+        string[] icons = ["✋", "👁", "🎧", "📱", "🗣", "✍"];
+        for (int index = 0; index < icons.Length; index++) if ((spot.Allows & (1 << index)) != 0)
+            capability.Children.Add(Text(icons[index] + " " + InBetweenSpotService.Capabilities[index], 12));
+        if (spot.Allows == 0) capability.Children.Add(Text("—", 12));
+        var items = DayAssignments(spot, 1 << day).ToList();
+        var assignment = new VerticalStackLayout { Spacing = 5 };
+        foreach (var item in items.Take(2)) assignment.Children.Add(CompactAssignment(item));
+        if (items.Count == 0) assignment.Children.Add(Text("Unassigned", 13).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
+        if (items.Count > 2) assignment.Children.Add(Text($"+{items.Count - 2} more · expand row", 11));
+        if (items.Any(i => i.OccurrenceNumber.HasValue)) assignment.Children.Add(Text($"{AssignedOccurrences(spot, day)} of {spot.Times} assigned", 11));
+        var actions = new VerticalStackLayout { Spacing = 3 };
+        if (!_store.IsReadOnly && day == (int)DateTime.Today.DayOfWeek)
+        {
+            if (PendingCompletions(spot, day).Count > 0) actions.Children.Add(Chip("✓ Done", () => CompleteNextAsync(spot, day)));
+            if (AssignedOccurrences(spot, day) < spot.Times) actions.Children.Add(Chip("+ Assign", () => EditAssignmentAsync(spot, null, day)));
+            if (actions.Children.Count == 0 && items.Any(i => Find(i)?.Kind == "Activity")) actions.Children.Add(Text("✓ Done", 12));
+        }
+        var edit = Link("✎", () => ShowSpotDayAsync(spot, day));
+        SemanticProperties.SetDescription(edit, _store.IsReadOnly ? "View spot" : "Edit spot");
+        if (narrow)
+        {
+            var top = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto), new(GridLength.Auto) }, ColumnSpacing = 8 };
+            top.Add(spotCell, 0, 0);
+            top.Add(new VerticalStackLayout { Children = { timeCell, minutes } }, 1, 0); top.Add(edit, 2, 0);
+            var bottom = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 10, Margin = new Thickness(0, 10, 0, 0) };
+            bottom.Add(new VerticalStackLayout { Spacing = 7, Children = { capability, assignment } }, 0, 0);
+            bottom.Add(actions, 1, 0); container.Children.Add(top); container.Children.Add(bottom);
+        }
+        else
+        {
+            var row = TableGrid();
+            View[] cells = [spotCell, timeCell, minutes, capability, assignment, actions, edit];
+            for (int index = 0; index < cells.Length; index++) row.Add(cells[index], index, 0);
+            container.Children.Add(row);
+        }
+        var details = new VerticalStackLayout { Spacing = 10, Padding = 12, IsVisible = false };
+        container.Children.Add(details);
+        bool built = false;
+        void Toggle()
+        {
+            if (!built)
+            {
+                built = true;
+                for (int number = 1; number <= spot.Times; number++)
+                {
+                    int occurrence = number;
+                    var slot = new VerticalStackLayout { Spacing = 4, Children = { Text($"Occurrence {number} · {spot.Minutes} min", 13) } };
+                    var slotItems = OccurrenceAssignments(spot, day, number);
+                    foreach (var item in slotItems) slot.Children.Add(AssignmentView(spot, item, day, false, occurrence: number));
+                    if (slotItems.Count == 0) slot.Children.Add(Text("Unassigned", 12));
+                    if (!_store.IsReadOnly) slot.Children.Add(Link("+ Assign here", () => EditAssignmentAsync(spot, null, day, occurrence)));
+                    details.Children.Add(slot);
+                }
+                details.Children.Add(Link(_store.IsReadOnly ? "Spot details" : "Edit spot / assignments", () => ShowSpotDayAsync(spot, day)));
+            }
+            details.IsVisible = !details.IsVisible;
+            if (details.IsVisible) _expanded.Add((spot.Id, day)); else _expanded.Remove((spot.Id, day));
+        }
+        foreach (var view in new View[] { spotCell, timeCell, minutes })
+        {
+            var tap = new TapGestureRecognizer(); tap.Tapped += (_, _) => Toggle(); view.GestureRecognizers.Add(tap);
+        }
+        if (_expanded.Contains((spot.Id, day))) Toggle();
+        if (narrow) return Card(container);
+        container.Children.Add(new BoxView { HeightRequest = 1 }.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.Separator));
+        return container;
+    }
+
+    private static string ShortDays(int mask)
+    {
+        if (mask == 127) return "Every day";
+        var ranges = new List<string>();
+        for (int day = 0; day < 7; day++) if ((mask & (1 << day)) != 0)
+        {
+            int first = day;
+            while (day < 6 && (mask & (1 << (day + 1))) != 0) day++;
+            string start = ((DayOfWeek)first).ToString()[..3];
+            ranges.Add(first == day ? start : start + " – " + ((DayOfWeek)day).ToString()[..3]);
+        }
+        return string.Join(", ", ranges);
+    }
+
+    private Task ShowManageAsync()
+    {
+        var list = new VerticalStackLayout { Spacing = 12 };
+        _managers.Add(list); RenderManager(list);
+        ViewportPopupHandle? popup = null;
+        var close = Link("Close", () => { popup?.Close(); _managers.Remove(list); return Task.CompletedTask; });
+        popup = ViewportPopup.Show(this, list, close, Text(_store.IsReadOnly ? "View spots" : "Edit spots", 22), 800, 800);
+        return Task.CompletedTask;
+    }
+
+    private void RenderManager(VerticalStackLayout list)
+    {
+        list.Children.Clear();
+        foreach (var spot in VisibleSpots().OrderBy(s => s.Name)) list.Children.Add(ManagementCard(spot));
+        if (list.Children.Count == 0) list.Children.Add(Text("No spots yet"));
+    }
+
+    private View PageActivityName(Activity activity, bool compact = false)
+    {
+        if (!activity.IsImageOnly) return ActivityNameView.Create(this, activity, fontSize: compact ? 12 : 14, wrapName: true);
+        var host = new ContentView();
+        void Refresh(object? sender, EventArgs args) => host.Content = _revealPrivate
+            ? Text(activity.Name, compact ? 12 : 14)
+            : ActivityNameView.Create(this, activity, fontSize: compact ? 12 : 14, imageSize: compact ? 24 : 40, compactImageOnly: true);
+        Refresh(null, EventArgs.Empty);
+        host.Loaded += (_, _) => { PrivateRevealChanged -= Refresh; PrivateRevealChanged += Refresh; Refresh(null, EventArgs.Empty); };
+        host.Unloaded += (_, _) => PrivateRevealChanged -= Refresh;
+        return host;
+    }
     private IEnumerable<InBetweenAssignment> DayAssignments(InBetweenSpot spot, int day) =>
         _assignments.Where(a => a.SpotId == spot.Id && (a.Days & spot.Days & day) != 0 &&
             (!a.OccurrenceNumber.HasValue || a.OccurrenceNumber is > 0 && a.OccurrenceNumber <= spot.Times));
@@ -146,89 +483,6 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
 
     private int AssignedOccurrences(InBetweenSpot spot, int day) => Enumerable.Range(1, spot.Times)
         .Count(number => OccurrenceAssignments(spot, day, number).Any(Visible));
-
-    private View WeekView(List<InBetweenSpot> visible)
-    {
-        int today = (int)DateTime.Today.DayOfWeek;
-        var week = new Grid { ColumnSpacing = 10 };
-        for (int day = 0; day < 7; day++)
-        {
-            week.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(260)));
-            int bit = 1 << day;
-            var spots = visible.Where(s => (s.Days & bit) != 0).OrderBy(s => s.MinuteOfDay ?? int.MaxValue).ThenBy(s => s.Name).ToList();
-            long available = spots.Sum(s => (long)s.Minutes * s.Times);
-            long allocated = spots.Sum(s => (long)s.Minutes * AssignedOccurrences(s, day));
-            var column = new VerticalStackLayout { Spacing = 10, Padding = 6 };
-            var heading = Text((day == today ? "Today · " : "") + (DayOfWeek)day, 18);
-            heading.FontAttributes = FontAttributes.Bold;
-            var header = new VerticalStackLayout { Spacing = 4, Children =
-                { heading, Text($"{available:N0} min available", 13), Text($"{allocated:N0} min assigned", 13) } };
-            column.Children.Add(Card(header));
-            foreach (var spot in spots) column.Children.Add(CompactSpotRow(spot, day));
-            if (spots.Count == 0) column.Children.Add(PageText("No spots scheduled.", 14));
-            var outline = new Border { Content = column, StrokeThickness = day == today ? 2 : 1,
-                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 12 },
-                VerticalOptions = LayoutOptions.Start }
-                .ThemeColor(Border.StrokeProperty, day == today ? ThemeKey.Accent : ThemeKey.Separator);
-            week.Add(outline, day, 0);
-        }
-        var viewport = new Grid { HorizontalOptions = LayoutOptions.Fill };
-        var scroll = new ScrollView { Orientation = ScrollOrientation.Horizontal,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Always };
-        const double minimumDayWidth = 150;
-        const double scrollingDayWidth = 260;
-        double gaps = week.ColumnSpacing * 6;
-        bool? wideMode = null;
-        bool pendingToday = false;
-        bool fitting = false;
-        int modeVersion = 0;
-        void PositionToday()
-        {
-            if (wideMode != false || !pendingToday || scroll.Width <= 0 || week.Width < week.WidthRequest - 1) return;
-            pendingToday = false;
-            int version = modeVersion;
-            scroll.Dispatcher.Dispatch(async () =>
-            {
-                // A resize may have switched to the grid since this was queued.
-                if (wideMode == false && version == modeVersion)
-                    await scroll.ScrollToAsync(today * (scrollingDayWidth + week.ColumnSpacing), 0, false);
-            });
-        }
-        void Fit()
-        {
-            if (fitting || viewport.Width <= 0) return;
-            bool wide = viewport.Width >= minimumDayWidth * 7 + gaps;
-            if (wideMode != wide)
-            {
-                fitting = true;
-                try
-                {
-                    wideMode = wide;
-                    modeVersion++;
-                    pendingToday = !wide;
-                    // Detach before reparenting: wide mode has no ScrollView at all.
-                    scroll.Content = null;
-                    viewport.Children.Clear();
-                    foreach (var column in week.ColumnDefinitions)
-                        column.Width = wide ? GridLength.Star : new GridLength(scrollingDayWidth);
-                    week.WidthRequest = wide ? -1 : scrollingDayWidth * 7 + gaps;
-                    if (wide) viewport.Children.Add(week);
-                    else
-                    {
-                        scroll.Content = week;
-                        viewport.Children.Add(scroll);
-                    }
-                }
-                finally { fitting = false; }
-            }
-            PositionToday();
-        }
-        viewport.SizeChanged += (_, _) => Fit();
-        viewport.Loaded += (_, _) => Fit();
-        scroll.SizeChanged += (_, _) => PositionToday();
-        week.SizeChanged += (_, _) => PositionToday();
-        return viewport;
-    }
 
     private View SpotHeading(InBetweenSpot spot, bool compact = false)
     {
@@ -243,92 +497,12 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         return row;
     }
 
-    private View CompactSpotRow(InBetweenSpot spot, int day)
-    {
-        var body = new VerticalStackLayout { Spacing = 2 };
-        var top = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 5 };
-        string path = Path.IsPathRooted(spot.ImagePath) ? spot.ImagePath : Path.Combine(FileSystem.AppDataDirectory, spot.ImagePath);
-        if (spot.ImagePath.Length > 0 && File.Exists(path))
-            top.Add(new Image { Source = path, WidthRequest = 22, HeightRequest = 22, Aspect = Aspect.AspectFit }, 0, 0);
-        else if (spot.Icon.Length > 0) top.Add(Text(Safe(spot.Icon), 17), 0, 0);
-        var name = PreviewText(Safe(spot.Name), 14);
-        name.FontAttributes = FontAttributes.Bold;
-        top.Add(name, 1, 0);
-        var chevron = Text("▸", 13); top.Add(chevron, 2, 0);
-        body.Children.Add(top);
-        string minutes = spot.Times > 1 ? $"×{spot.Times} · {spot.Minutes} min each = {spot.Times * spot.Minutes} min" : $"{spot.Minutes} min";
-        if (spot.MinuteOfDay.HasValue) minutes += " · " + TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm");
-        var details = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
-        details.Children.Add(Text(minutes + "  ", 11));
-        details.Children.Add(CapabilityIcons(spot.Allows, true));
-        body.Children.Add(details);
-        var assignments = DayAssignments(spot, 1 << day).ToList();
-        int assigned = AssignedOccurrences(spot, day);
-        bool varies = assignments.Any(a => a.OccurrenceNumber.HasValue);
-        var assignmentRow = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 4 };
-        if (assignments.Count > 0)
-        {
-            var first = assignments.FirstOrDefault(Visible) ?? assignments[0];
-            assignmentRow.Add(CompactAssignment(first), 0, 0);
-            if (varies || assignments.Count > 1)
-                body.Children.Add(Text(varies ? $"{assigned} of {spot.Times} assigned" : $"{assignments.Count} assignments", 11));
-        }
-        else assignmentRow.Add(Text("Unassigned", 12), 0, 0);
-        if (!_store.IsReadOnly)
-        {
-            if (assigned < spot.Times)
-                assignmentRow.Add(Link("+ Assign", () => EditAssignmentAsync(spot, null, day)), 1, 0);
-            else if (PendingCompletions(spot, day).Count > 0)
-                assignmentRow.Add(Link("Done ×1", () => CompleteNextAsync(spot, day)), 1, 0);
-        }
-        body.Children.Add(assignmentRow);
-        // A partially assigned spot can still have a next completion.
-        if (!_store.IsReadOnly && assigned < spot.Times && PendingCompletions(spot, day).Count > 0)
-            body.Children.Add(Link("Done ×1", () => CompleteNextAsync(spot, day)));
-        var expanded = new VerticalStackLayout { Spacing = 8, IsVisible = false };
-        body.Children.Add(expanded);
-        bool built = false;
-        void Toggle()
-        {
-            bool show = !expanded.IsVisible;
-            if (show && !built)
-            {
-                built = true;
-                for (int number = 1; number <= spot.Times; number++)
-                {
-                    int occurrence = number;
-                    var slot = new VerticalStackLayout { Spacing = 3 };
-                    slot.Children.Add(Text($"Occurrence {number} · {spot.Minutes} min", 12));
-                    var items = OccurrenceAssignments(spot, day, number);
-                    if (items.Count == 0) slot.Children.Add(Text("Unassigned", 12));
-                    foreach (var item in items) slot.Children.Add(AssignmentView(spot, item, day, false, occurrence: number));
-                    if (!_store.IsReadOnly) slot.Children.Add(Link("+ Assign here", () => EditAssignmentAsync(spot, null, day, occurrence)));
-                    expanded.Children.Add(slot);
-                }
-                expanded.Children.Add(Link(_store.IsReadOnly ? "Spot details" : "Edit spot / assignments", () => ShowSpotDayAsync(spot, day)));
-            }
-            expanded.IsVisible = show;
-            chevron.Text = show ? "▾" : "▸";
-            if (show) _expanded.Add((spot.Id, day)); else _expanded.Remove((spot.Id, day));
-        }
-        var card = Card(body); card.Padding = 7;
-        // Keep assignment reveal controls and action buttons out of the expand gesture.
-        var tap = new TapGestureRecognizer(); tap.Tapped += (_, _) => Toggle();
-        top.GestureRecognizers.Add(tap);
-        var detailTap = new TapGestureRecognizer(); detailTap.Tapped += (_, _) => Toggle();
-        details.GestureRecognizers.Add(detailTap);
-        SemanticProperties.SetHint(top, "Expand or collapse occurrences");
-        if (_expanded.Contains((spot.Id, day))) Toggle();
-        return card;
-    }
-
     private View CompactAssignment(InBetweenAssignment item)
     {
         var choice = Find(item);
         if (choice?.Activity is { } activity)
         {
-            var view = ActivityNameView.Create(this, activity, fontSize: 12, imageSize: 22,
-                rowHeight: 28, compactImageOnly: true);
+            var view = PageActivityName(activity, true);
             if (view is Label label)
             { label.MaxLines = 1; label.LineBreakMode = LineBreakMode.TailTruncation; ToolTipProperties.SetText(label, ActivityNameView.Text(activity)); }
             return view;
@@ -386,7 +560,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         ViewportPopupHandle? popup = null;
         foreach (var item in next)
         {
-            body.Children.Add(ActivityNameView.Create(this, item.Target));
+            body.Children.Add(PageActivityName(item.Target));
             body.Children.Add(Link($"Done · occurrence {item.Occurrence}", async () =>
             { popup?.Close(); await CompleteOccurrenceAsync(spot, item.Item, day, item.Occurrence, item.Target); }));
         }
@@ -415,12 +589,19 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         return button.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.Accent);
     }
+
+    private static Button Chip(string title, Func<Task> action)
+    {
+        var button = Link(title, action);
+        button.CornerRadius = 14; button.Padding = new Thickness(10, 4); button.Margin = new Thickness(0, 0, 5, 5);
+        return button.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface);
+    }
     private View AssignmentView(InBetweenSpot spot, InBetweenAssignment item, int day, bool manage,
         System.Action? refresh = null, int? occurrence = null)
     {
         var choice = Find(item);
         var row = new VerticalStackLayout { Spacing = 5 };
-        if (choice?.Activity is { } activity) row.Children.Add(ActivityNameView.Create(this, activity));
+        if (choice?.Activity is { } activity) row.Children.Add(PageActivityName(activity));
         else row.Children.Add(Text(item.Kind == "Text" ? Safe(item.Text) : choice?.Label ?? "🔒 Assignment hidden or unavailable", 14));
         if (manage) row.Children.Add(Text($"{item.Kind} · {DayNames(item.Days & spot.Days)} · " +
             (item.OccurrenceNumber.HasValue ? $"occurrence {item.OccurrenceNumber}" : "all occurrences"), 12));
@@ -565,7 +746,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         var selection = new ContentView(); body.Children.Add(selection);
         void ShowSelection()
         {
-            selection.Content = selected?.Activity is { } activity ? ActivityNameView.Create(this, activity)
+            selection.Content = selected?.Activity is { } activity ? PageActivityName(activity)
                 : Text(selected?.Label ?? "Choose an item below (or free text)");
         }
         void Search()
@@ -578,7 +759,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             foreach (var candidate in matches.Take(60))
             {
                 var row = new VerticalStackLayout();
-                if (candidate.Activity is { } activity) row.Children.Add(ActivityNameView.Create(this, activity));
+                if (candidate.Activity is { } activity) row.Children.Add(PageActivityName(activity));
                 else row.Children.Add(Text(candidate.Label));
                 row.Children.Add(Action($"Choose {candidate.Kind} #{candidate.Id}", () =>
                 { selected = candidate; ShowSelection(); return Task.CompletedTask; }));
