@@ -738,6 +738,9 @@ internal static class QuickAccessMenuButton
         else await NoticeAsync(page, "Unsupported action", $"Action type '{action.ActionType}' is not supported.");
     }
 
+    internal static Task ExecuteLinkedAsync(ModeThemedPage page, QuickAccessActionService service, QuickAccessAction action) =>
+        ExecuteAsync(page, service, action);
+
     private static async Task WrapAsync(ModeThemedPage page, QuickAccessAction action)
     {
         string key = $"prompt_wrap_last_input_{action.Username}_{action.Id}";

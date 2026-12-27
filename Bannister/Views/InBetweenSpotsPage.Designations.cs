@@ -1,0 +1,259 @@
+using Bannister.Models;
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public sealed partial class InBetweenSpotsPage
+{
+    private List<InBetweenDesignation> _designations = [];
+    private List<InBetweenDesignationException> _exceptions = [];
+    private List<InBetweenDesignationDay> _adherence = [];
+    private InBetweenDesignation? _activeDesignation;
+
+    private static string DateLabel(string day) => DateTime.TryParse(day, out var date)
+        ? date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) : day;
+
+    private (int Kept, int Deviated, int Unknown, int Current, int Longest, string CurrentStart) Stats(InBetweenDesignation designation)
+    {
+        var first = DateTime.ParseExact(designation.StartDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var last = DateTime.ParseExact(designation.ActualEndDay.Length > 0 ? designation.ActualEndDay : designation.EndDay,
+            "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        if (last >= DateTime.Today) last = DateTime.Today.AddDays(-1);
+        var records = _adherence.Where(d => d.DesignationId == designation.Id).ToDictionary(d => d.Day);
+        int kept = 0, deviated = 0, unknown = 0, run = 0, longest = 0;
+        string runStart = designation.StartDay;
+        for (var day = first; day <= last; day = day.AddDays(1))
+        {
+            if (!records.TryGetValue(DayKey(day), out var record)) unknown++;
+            else if (record.Kept) { if (run == 0) runStart = DayKey(day); kept++; run++; longest = Math.Max(longest, run); }
+            else { deviated++; run = 0; }
+        }
+        if (records.TryGetValue(DayKey(DateTime.Today), out var today) && today.Kept &&
+            InBetweenSpotService.Applies(designation, DayKey(DateTime.Today)))
+        { if (run == 0) runStart = DayKey(DateTime.Today); kept++; run++; longest = Math.Max(longest, run); }
+        else if (today != null && !today.Kept) { deviated++; run = 0; }
+        return (kept, deviated, unknown, run, longest, runStart);
+    }
+
+    private View DesignationHeader()
+    {
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add(PageText("Mode", 15));
+        var mode = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        mode.Children.Add(Chip("Per-spot assignments", () => _activeDesignation == null
+            ? Task.CompletedTask : EndDesignationDialogAsync(), _activeDesignation == null));
+        mode.Children.Add(Chip("Single designation", () => IsReadOnly
+            ? Task.CompletedTask : StartDesignationDialogAsync(), _activeDesignation != null));
+        body.Children.Add(mode);
+        if (_activeDesignation is { } active)
+        {
+            var stats = Stats(active);
+            body.Children.Add(PageText("All spots: " + Safe(active.Text) + " · until " + DateLabel(active.EndDay), 20));
+            int left = Math.Max(0, (DateTime.Parse(active.EndDay) - DateTime.Today).Days);
+            body.Children.Add(PageText($"🔥 {stats.Current} days kept · started {DateLabel(stats.CurrentStart)} · {left} days left", 17));
+            body.Children.Add(PageText($"Longest streak: {stats.Longest} days · {stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown", 13));
+            body.Children.Add(PageText("Per-spot assignments are paused except for chosen exceptions.", 13));
+            if (!IsReadOnly)
+            {
+                var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+                actions.Children.Add(Chip("I deviated", () => AdherenceDialogAsync(active, DayKey(DateTime.Today), false)));
+                actions.Children.Add(Chip("End early", EndDesignationDialogAsync));
+                actions.Children.Add(Chip("Replace", StartDesignationDialogAsync));
+                body.Children.Add(actions);
+            }
+        }
+        else if (_designations.FirstOrDefault() is { } latest && latest.ActualEndDay.Length == 0 && latest.EndDay.CompareTo(DayKey(DateTime.Today)) < 0)
+        {
+            var stats = Stats(latest);
+            body.Children.Add(PageText("Designation completed: " + Safe(latest.Text), 20));
+            body.Children.Add(PageText($"{stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown · longest streak {stats.Longest} days"));
+            if (!IsReadOnly)
+            {
+                body.Children.Add(Chip("Extend", () => ExtendDialogAsync(latest)));
+                body.Children.Add(Chip("Start new", StartDesignationDialogAsync));
+                body.Children.Add(PageText("Per-spot assignments are active again.", 13));
+            }
+        }
+        else if (!IsReadOnly) body.Children.Add(Chip("Start a designation", StartDesignationDialogAsync));
+        body.Children.Add(Link("Designation history", ShowDesignationHistoryAsync));
+        return Card(body);
+    }
+
+    private View DesignationAssignmentView(InBetweenAssignment item, bool compact)
+    {
+        var body = new VerticalStackLayout { Spacing = 3 };
+        body.Children.Add(Text(Safe(item.Text), compact ? 12 : 14));
+        var designation = _designations.FirstOrDefault(d => d.Id == -item.Id);
+        if (designation?.LinkKind == "Activity" && _allActivities.FirstOrDefault(a => a.Id == designation.LinkId) is { } activity)
+            body.Children.Add(PageActivityName(activity, compact));
+        else if (designation?.LinkKind == "Prompt" && _choices.FirstOrDefault(c => c.Kind == "Prompt" && c.Id == designation.LinkId) is { } prompt)
+            body.Children.Add(Text("Quick Access: " + prompt.Label, compact ? 11 : 13));
+        else if (designation?.LinkKind == "Ideas") body.Children.Add(Text("Linked to Ideas logger", compact ? 11 : 13));
+        return body;
+    }
+
+    private async Task StartDesignationDialogAsync()
+    {
+        if (IsReadOnly) return;
+        var body = new VerticalStackLayout { Spacing = 8 };
+        var text = Field(body, "What all spots are for", "");
+        body.Children.Add(Text("Start: " + DateLabel(DayKey(DateTime.Today))));
+        var durations = Picker(body, "End date", ["1 month", "3 months", "6 months", "1 year", "Custom"], 3);
+        var endDate = new DatePicker { Date = DateTime.Today.AddYears(1), MinimumDate = DateTime.Today };
+        body.Children.Add(endDate);
+        durations.SelectedIndexChanged += (_, _) =>
+        {
+            endDate.Date = durations.SelectedIndex switch { 0 => DateTime.Today.AddMonths(1), 1 => DateTime.Today.AddMonths(3),
+                2 => DateTime.Today.AddMonths(6), 3 => DateTime.Today.AddYears(1), _ => endDate.Date };
+        };
+        var linkChoices = new List<(string Label, string Kind, int Id)> { ("None", "", 0), ("Ideas logger", "Ideas", 0) };
+        linkChoices.AddRange(_choices.Where(c => c.Kind is "Activity" or "Prompt").Select(c =>
+            (c.Activity?.IsImageOnly == true ? "🔒 Private activity #" + c.Id : c.Label, c.Kind, c.Id)));
+        var link = Picker(body, "Optional link", linkChoices.Select(c => c.Label).ToArray(), 0);
+        var linkVisual = new ContentView(); body.Children.Add(linkVisual);
+        link.SelectedIndexChanged += (_, _) =>
+        {
+            var selected = linkChoices[Math.Max(0, link.SelectedIndex)];
+            linkVisual.Content = selected.Kind == "Activity" && _allActivities.FirstOrDefault(a => a.Id == selected.Id) is { } activity
+                ? PageActivityName(activity) : null;
+        };
+        body.Children.Add(Text("Exceptions: these spots keep their per-spot assignments"));
+        var exceptionBoxes = new List<(int Id, CheckBox Box)>();
+        foreach (var spot in VisibleSpots().OrderBy(s => s.Name))
+        {
+            var box = new CheckBox();
+            body.Children.Add(new HorizontalStackLayout { Children = { box, Text(Safe(spot.Name)) } });
+            exceptionBoxes.Add((spot.Id, box));
+        }
+        Editor? reason = null;
+        if (_activeDesignation != null) reason = Field(body, "Why replace the current designation?", "");
+        await EditorPopupAsync(body, "Single designation", async () =>
+        {
+            if (_activeDesignation != null && !await DisplayAlert("Replace designation",
+                "End the current designation and start this one?", "Replace", "Cancel"))
+                throw new InvalidOperationException("Replacement cancelled.");
+            var selected = linkChoices[Math.Max(0, link.SelectedIndex)];
+            await _store.StartDesignationAsync(new InBetweenDesignation { Username = _username, Text = text.Text ?? "",
+                StartDay = DayKey(DateTime.Today), EndDay = DayKey(endDate.Date), LinkKind = selected.Kind, LinkId = selected.Id },
+                exceptionBoxes.Where(x => x.Box.IsChecked).Select(x => x.Id).ToList(), reason?.Text ?? "");
+        });
+    }
+
+    private async Task EndDesignationDialogAsync()
+    {
+        if (_activeDesignation is not { } designation || IsReadOnly) return;
+        var body = new VerticalStackLayout { Spacing = 8 };
+        var reason = Field(body, "Why end this designation early?", "");
+        await EditorPopupAsync(body, "Return to per-spot assignments", async () =>
+        {
+            if (!await DisplayAlert("End designation", "End the current designation?", "End", "Cancel"))
+                throw new InvalidOperationException("Ending cancelled.");
+            await _store.EndDesignationAsync(designation, reason.Text ?? "");
+        });
+    }
+
+    private async Task ExtendDialogAsync(InBetweenDesignation designation)
+    {
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add(Text("Choose a new end date"));
+        var date = new DatePicker { Date = DateTime.Today.AddYears(1), MinimumDate = DateTime.Today.AddDays(1) };
+        body.Children.Add(date);
+        await EditorPopupAsync(body, "Extend designation", () => _store.ExtendDesignationAsync(designation, DayKey(date.Date)));
+    }
+
+    private Task PromptYesterdayAsync()
+    {
+        var designation = _activeDesignation!;
+        string yesterday = DayKey(DateTime.Today.AddDays(-1));
+        string key = $"in_between_prompt_{_username}_{designation.Id}";
+        if (!InBetweenSpotService.Applies(designation, yesterday) ||
+            _adherence.Any(d => d.DesignationId == designation.Id && d.Day == yesterday) ||
+            Preferences.Default.Get(key, "") == DayKey(DateTime.Today)) return Task.CompletedTask;
+        Preferences.Default.Set(key, DayKey(DateTime.Today));
+        return AdherenceDialogAsync(designation, yesterday, null);
+    }
+
+    private Task AdherenceDialogAsync(InBetweenDesignation designation, string day, bool? initial)
+    {
+        var body = new VerticalStackLayout { Spacing = 8 };
+        body.Children.Add(Text("Did you keep your in-between spots for " + Safe(designation.Text) +
+            (day == DayKey(DateTime.Today.AddDays(-1)) ? " yesterday?" : " on " + DateLabel(day) + "?"), 17));
+        var note = Field(body, "Optional note", _adherence.FirstOrDefault(d => d.DesignationId == designation.Id && d.Day == day)?.Note ?? "");
+        ViewportPopupHandle? popup = null;
+        async Task Save(bool kept)
+        {
+            await _store.SetAdherenceAsync(designation, day, kept, note.Text ?? "");
+            popup?.Close();
+            await LoadAsync();
+        }
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        actions.Children.Add(Action("Kept", () => Save(true)));
+        actions.Children.Add(Action("Deviated", () => Save(false)));
+        actions.Children.Add(Action("Later", () => { popup?.Close(); return Task.CompletedTask; }));
+        popup = ViewportPopup.Show(this, body, actions, Text(initial == false ? "Record deviation" : "Daily adherence", 20), 600, 600);
+        return Task.CompletedTask;
+    }
+
+    private Task ShowDesignationHistoryAsync()
+    {
+        var body = new VerticalStackLayout { Spacing = 12 };
+        ViewportPopupHandle? popup = null;
+        foreach (var designation in _designations)
+        {
+            var stats = Stats(designation);
+            var card = new VerticalStackLayout { Spacing = 5 };
+            card.Children.Add(Text(Safe(designation.Text), 17));
+            string actual = designation.ActualEndDay.Length > 0 ? designation.ActualEndDay :
+                designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? designation.EndDay : DayKey(DateTime.Today);
+            string outcome = designation.Outcome.Length > 0 ? designation.Outcome :
+                designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? "Completed" : "Active";
+            var plannedDays = Math.Max(0, (DateTime.Parse(designation.EndDay) - DateTime.Parse(designation.StartDay)).Days + 1);
+            var actualDays = Math.Max(0, (DateTime.Parse(actual) - DateTime.Parse(designation.StartDay)).Days + 1);
+            card.Children.Add(Text($"{DateLabel(designation.StartDay)} – {DateLabel(designation.EndDay)} planned ({plannedDays} days) · through {DateLabel(actual)} actual ({actualDays} days) · {outcome}"));
+            card.Children.Add(Text($"{stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown · longest streak {stats.Longest} days"));
+            if (designation.EndReason.Length > 0) card.Children.Add(Text("Reason: " + Safe(designation.EndReason)));
+            var first = DateTime.ParseExact(designation.StartDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            var last = DateTime.ParseExact(actual, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            if (last >= DateTime.Today && !_adherence.Any(d => d.DesignationId == designation.Id && d.Day == DayKey(DateTime.Today)))
+                last = DateTime.Today.AddDays(-1);
+            for (var date = first; date <= last; date = date.AddDays(1))
+            {
+                string day = DayKey(date);
+                var record = _adherence.FirstOrDefault(d => d.DesignationId == designation.Id && d.Day == day);
+                var row = new HorizontalStackLayout { Spacing = 8 };
+                row.Children.Add(Text(DateLabel(day) + " · " + (record == null ? "Unknown" : record.Kept ? "Kept" : "Deviated"), 12));
+                if (record?.Note.Length > 0) row.Children.Add(Text(Safe(record.Note), 12));
+                if (!IsReadOnly) row.Children.Add(Link(record == null ? "Answer" : "Edit", () =>
+                { popup?.Close(); return AdherenceDialogAsync(designation, day, null); }));
+                card.Children.Add(row);
+            }
+            body.Children.Add(Card(card));
+        }
+        if (_designations.Count == 0) body.Children.Add(Text("No designations yet."));
+        popup = ViewportPopup.Show(this, body, Action("Close", () => { popup?.Close(); return Task.CompletedTask; }),
+            Text("Designation history", 20), 800, 800);
+        return Task.CompletedTask;
+    }
+
+    private async Task LogDesignationIdeaAsync(InBetweenDesignation designation)
+    {
+        if (IsReadOnly) return;
+        var body = new VerticalStackLayout { Spacing = 8 };
+        var idea = Field(body, "Idea", "");
+        await EditorPopupAsync(body, "Log idea", async () =>
+        {
+            if (string.IsNullOrWhiteSpace(idea.Text)) throw new InvalidOperationException("Enter an idea.");
+            await Resolve<IdeaLoggerService>().LogIdeaAsync(new IdeaLogRequest { Username = _username,
+                Body = idea.Text, Title = idea.Text.Split('\n').First(line => !string.IsNullOrWhiteSpace(line)).Trim(),
+                Category = "In-between spots" }, IdeaLogMode.Silent);
+        });
+    }
+
+    private async Task OpenDesignationPromptAsync(InBetweenDesignation designation)
+    {
+        var prompt = (await _store.ReadAsync<QuickAccessAction>(_username))
+            .FirstOrDefault(action => action.Id == designation.LinkId);
+        if (prompt == null) { await DisplayAlert("Linked prompt", "This prompt is no longer available.", "OK"); return; }
+        await QuickAccessMenuButton.ExecuteLinkedAsync(this, Resolve<QuickAccessActionService>(), prompt);
+    }
+}

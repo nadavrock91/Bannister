@@ -44,3 +44,38 @@ public sealed class InBetweenCompletion
     public int OccurrenceNumber { get; set; }
     public string Day { get; set; } = "";
 }
+
+[Table("in_between_designations")]
+public sealed class InBetweenDesignation
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    public string Text { get; set; } = "";
+    public string StartDay { get; set; } = "";
+    public string EndDay { get; set; } = "";
+    public string ActualEndDay { get; set; } = "";
+    public string Outcome { get; set; } = "";
+    public string EndReason { get; set; } = "";
+    public string LinkKind { get; set; } = "";
+    public int LinkId { get; set; }
+}
+
+[Table("in_between_designation_exceptions")]
+public sealed class InBetweenDesignationException
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int DesignationId { get; set; }
+    public int SpotId { get; set; }
+}
+
+[Table("in_between_designation_days")]
+public sealed class InBetweenDesignationDay
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public string Username { get; set; } = "";
+    [Indexed] public int DesignationId { get; set; }
+    public string Day { get; set; } = "";
+    public bool Kept { get; set; }
+    public string Note { get; set; } = "";
+}

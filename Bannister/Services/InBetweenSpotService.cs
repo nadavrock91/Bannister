@@ -5,6 +5,78 @@ namespace Bannister.Services;
 
 public sealed class InBetweenSpotService(DatabaseService db)
 {
+    public static string DayKey(DateTime day) => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+    public static bool Applies(InBetweenDesignation designation, string day) =>
+        string.CompareOrdinal(day, designation.StartDay) >= 0 &&
+        string.CompareOrdinal(day, designation.ActualEndDay.Length > 0 ? designation.ActualEndDay : designation.EndDay) <= 0;
+
+    public async Task StartDesignationAsync(InBetweenDesignation designation, IReadOnlyCollection<int> exceptionSpotIds, string replacementReason)
+    {
+        Writable();
+        if (string.IsNullOrWhiteSpace(designation.Text) || designation.StartDay != DayKey(DateTime.Today) ||
+            !DateTime.TryParseExact(designation.EndDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var end) || end.Date < DateTime.Today)
+            throw new InvalidOperationException("Enter a designation and an end date on or after today.");
+        await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+        {
+            var previous = connection.Table<InBetweenDesignation>().Where(d => d.Username == designation.Username && d.ActualEndDay == "")
+                .ToList().FirstOrDefault(d => d.EndDay.CompareTo(designation.StartDay) >= 0);
+            if (previous != null)
+            {
+                if (string.IsNullOrWhiteSpace(replacementReason)) throw new InvalidOperationException("Give a reason for replacing the current designation.");
+                previous.ActualEndDay = DayKey(DateTime.Today.AddDays(-1));
+                previous.Outcome = "Replaced";
+                previous.EndReason = replacementReason;
+                connection.Update(previous);
+            }
+            connection.Insert(designation);
+            foreach (int spotId in exceptionSpotIds.Distinct())
+            {
+                var spot = connection.Find<InBetweenSpot>(spotId);
+                if (spot == null || spot.Username != designation.Username) throw new InvalidOperationException("An exception spot is unavailable.");
+                connection.Insert(new InBetweenDesignationException { Username = designation.Username,
+                    DesignationId = designation.Id, SpotId = spotId });
+            }
+        });
+    }
+
+    public async Task EndDesignationAsync(InBetweenDesignation designation, string reason)
+    {
+        Writable();
+        if (string.IsNullOrWhiteSpace(reason)) throw new InvalidOperationException("Enter why the designation ended early.");
+        designation.ActualEndDay = DayKey(DateTime.Today.AddDays(-1));
+        designation.Outcome = "Ended early";
+        designation.EndReason = reason;
+        await (await db.GetConnectionAsync()).UpdateAsync(designation);
+    }
+
+    public async Task ExtendDesignationAsync(InBetweenDesignation designation, string endDay)
+    {
+        Writable();
+        if (!DateTime.TryParseExact(endDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var end) || end.Date <= DateTime.Today)
+            throw new InvalidOperationException("Choose a future end date.");
+        designation.EndDay = endDay;
+        designation.ActualEndDay = "";
+        designation.Outcome = "";
+        await (await db.GetConnectionAsync()).UpdateAsync(designation);
+    }
+
+    public async Task SetAdherenceAsync(InBetweenDesignation designation, string day, bool kept, string note)
+    {
+        Writable();
+        if (!DateTime.TryParseExact(day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date) || date.Date > DateTime.Today ||
+            !Applies(designation, day)) throw new InvalidOperationException("Choose a past day within this designation.");
+        await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+        {
+            var existing = connection.Table<InBetweenDesignationDay>().FirstOrDefault(d =>
+                d.Username == designation.Username && d.DesignationId == designation.Id && d.Day == day);
+            if (existing == null) connection.Insert(new InBetweenDesignationDay { Username = designation.Username,
+                DesignationId = designation.Id, Day = day, Kept = kept, Note = note });
+            else { existing.Kept = kept; existing.Note = note; connection.Update(existing); }
+        });
+    }
     public static readonly string[] Capabilities = ["Hands free", "Eyes free", "Audio only", "Can use phone", "Can talk", "Can write"];
     public static int DayBit(DayOfWeek day) => 1 << (int)day;
     public bool IsReadOnly => db.IsReadOnly;
@@ -85,6 +157,19 @@ public sealed class InBetweenSpotService(DatabaseService db)
         {
             var spot = connection.Find<InBetweenSpot>(completion.SpotId);
             var item = connection.Find<InBetweenAssignment>(completion.AssignmentId);
+            if (completion.AssignmentId < 0)
+            {
+                var designation = connection.Find<InBetweenDesignation>(-completion.AssignmentId);
+                bool exception = designation != null && connection.Table<InBetweenDesignationException>().Any(e =>
+                    e.DesignationId == designation.Id && e.SpotId == completion.SpotId);
+                if (spot == null || designation == null || exception || designation.Username != completion.Username ||
+                    spot.Username != completion.Username || !Applies(designation, completion.Day) ||
+                    completion.OccurrenceNumber < 1 || completion.OccurrenceNumber > spot.Times ||
+                    (spot.Days & DayBit(date.DayOfWeek)) == 0)
+                    throw new InvalidOperationException("This designation is no longer scheduled for this occurrence.");
+                recorded = MarkCompletion(connection, completion);
+                return;
+            }
             if (spot == null || item == null || spot.Username != completion.Username || item.Username != completion.Username ||
                 item.SpotId != spot.Id || completion.OccurrenceNumber < 1 || completion.OccurrenceNumber > spot.Times ||
                 (spot.Days & item.Days & DayBit(date.DayOfWeek)) == 0 || !AppliesToOccurrence(item, completion.OccurrenceNumber))
