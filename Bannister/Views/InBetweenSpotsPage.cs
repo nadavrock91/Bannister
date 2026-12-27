@@ -118,18 +118,22 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             else if (Navigation.NavigationStack.Count > 1) await Navigation.PopAsync();
         });
         back.FontSize = 28;
+        back.WidthRequest = 40; back.HeightRequest = 44; back.VerticalOptions = LayoutOptions.Center;
         back.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.PageBackground);
+        back.ThemeColor(Button.TextColorProperty, ThemeKey.PageText1);
         SemanticProperties.SetDescription(back, "Back");
         header.Add(back, 0, 0);
         var title = PageText("In-between spots", 26); title.FontAttributes = FontAttributes.Bold;
+        title.VerticalOptions = LayoutOptions.Center;
         header.Add(title, 1, 0);
-        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
+        var actions = new HorizontalStackLayout { Spacing = 10, HorizontalOptions = LayoutOptions.End, VerticalOptions = LayoutOptions.Center };
         var edit = Action(_store.IsReadOnly ? "View spots" : "Edit spots", ShowManageAsync);
         edit.BorderWidth = 1;
         edit.ThemeColor(Button.BorderColorProperty, ThemeKey.Separator)
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.PageBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.PageText1);
         var add = Action("+ Add spot", () => EditSpotAsync(null));
+        edit.Margin = add.Margin = 0;
         add.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
         add.IsEnabled = !_store.IsReadOnly;
         actions.Children.Add(edit); actions.Children.Add(add);
@@ -153,7 +157,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             start.AddDays(6).ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture), 14));
         _host.Children.Add(section);
         _host.Children.Add(new HorizontalStackLayout { Spacing = 18, Children =
-            { Legend("Assigned", ThemeKey.ButtonPrimaryBackground), Legend("Unassigned", ThemeKey.SecondarySurface) } });
+            { Legend("Assigned", false), Legend("Unassigned", true) } });
         _host.Children.Add(DayTiles(visible));
         _host.Children.Add(SummaryStrip(visible));
         var selected = visible.Where(s => (s.Days & (1 << _selectedDay)) != 0)
@@ -163,8 +167,10 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         var breakdownTitle = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, JustifyContent = Microsoft.Maui.Layouts.FlexJustify.SpaceBetween };
         var titleLine = new HorizontalStackLayout { Spacing = 10, Children = { PageText($"{(DayOfWeek)_selectedDay} breakdown", 21) } };
         if (_selectedDay == (int)DateTime.Today.DayOfWeek)
-            titleLine.Children.Add(new Border { Content = Text("Today", 12), Padding = new Thickness(8, 3), StrokeThickness = 0 }
-                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface));
+        {
+            var badge = Text("Today", 12).ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryBackground);
+            titleLine.Children.Add(PrimaryTint(new ContentView { Content = badge, Padding = new Thickness(9, 4) }, 0.12, 12));
+        }
         breakdownTitle.Children.Add(titleLine);
         breakdownTitle.Children.Add(PageText($"{assigned:N0} of {available:N0} min assigned", 14));
         _host.Children.Add(breakdownTitle);
@@ -177,6 +183,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             Render(); return Task.CompletedTask;
         });
         reveal.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.PageBackground);
+        reveal.ThemeColor(Button.TextColorProperty, ThemeKey.PageText1);
         footer.Children.Add(reveal);
         footer.Children.Add(PageText("✓ Mark an activity done to earn XP", 13));
         _host.Children.Add(footer);
@@ -201,9 +208,26 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         return host;
     }
 
-    private static View Legend(string caption, ThemeKey color) => new HorizontalStackLayout { Spacing = 6,
-        Children = { new BoxView { WidthRequest = 10, HeightRequest = 10, VerticalOptions = LayoutOptions.Center }
-            .ThemeColor(VisualElement.BackgroundColorProperty, color), PageText(caption, 12) } };
+    // Compositing theme-bound layers keeps tints live without fixed color values.
+    private static Border PrimaryTint(View? content, double strength, double radius = 3, bool outlined = false)
+    {
+        var layers = new Grid().ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+        layers.Children.Add(new BoxView { Opacity = strength, InputTransparent = true }
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground));
+        if (content != null) layers.Children.Add(content);
+        return new Border { Content = layers, Padding = 0, StrokeThickness = outlined ? 1 : 0,
+            StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = radius } }
+            .ThemeColor(Border.StrokeProperty, ThemeKey.Separator);
+    }
+
+    private static View Legend(string caption, bool unassigned)
+    {
+        View swatch = unassigned ? PrimaryTint(null, 0.24, 2, true) :
+            new BoxView().ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+        swatch.WidthRequest = swatch.HeightRequest = 12;
+        swatch.VerticalOptions = LayoutOptions.Center;
+        return new HorizontalStackLayout { Spacing = 6, Children = { swatch, PageText(caption, 12) } };
+    }
 
     private View DayTiles(List<InBetweenSpot> visible)
     {
@@ -225,14 +249,19 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             content.Children.Add(name);
             var bar = new Grid { HeightRequest = 110, WidthRequest = 32, HorizontalOptions = LayoutOptions.Center };
             double height = 100.0 * available[day] / maximum;
-            var capacity = new BoxView { WidthRequest = 28, HeightRequest = Math.Max(available[day] == 0 ? 2 : 0, height), VerticalOptions = LayoutOptions.End }
-                .ThemeColor(VisualElement.BackgroundColorProperty, day == today ? ThemeKey.ButtonPrimaryText : ThemeKey.SecondarySurface);
-            capacity.Opacity = day == today ? 0.3 : 1;
+            var capacity = PrimaryTint(null, 0.24, 2, true);
+            capacity.WidthRequest = 28;
+            capacity.HeightRequest = available[day] == 0 ? 2 : height;
+            capacity.VerticalOptions = LayoutOptions.End;
             bar.Children.Add(capacity);
             if (assigned > 0) bar.Children.Add(new BoxView { WidthRequest = 28,
                 HeightRequest = 100.0 * assigned / maximum, VerticalOptions = LayoutOptions.End }
-                .ThemeColor(VisualElement.BackgroundColorProperty, day == today ? ThemeKey.ButtonPrimaryText : ThemeKey.ButtonPrimaryBackground));
-            content.Children.Add(bar);
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground));
+            // A card-colored plotting surface keeps the solid primary visible on today's primary tile.
+            content.Children.Add(new Border { Content = bar, Padding = 4, StrokeThickness = 0,
+                HorizontalOptions = LayoutOptions.Center,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 5 } }
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground));
             var amount = Text($"{assigned:N0} / {available[day]:N0} min", 12);
             amount.HorizontalTextAlignment = TextAlignment.Center;
             content.Children.Add(amount);
@@ -243,7 +272,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             }
             var tile = new Border { Content = content, StrokeThickness = day == _selectedDay ? 2 : 0,
                 StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 10 } }
-                .ThemeColor(Border.StrokeProperty, ThemeKey.Accent)
+                .ThemeColor(Border.StrokeProperty, ThemeKey.ButtonPrimaryBackground)
                 .ThemeColor(VisualElement.BackgroundColorProperty, day == today ? ThemeKey.ButtonPrimaryBackground : ThemeKey.CardBackground);
             var tap = new TapGestureRecognizer(); tap.Tapped += (_, _) => { _selectedDay = choice; Render(); };
             tile.GestureRecognizers.Add(tap);
@@ -323,7 +352,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         }, () => new VerticalStackLayout { Spacing = 18, Children = { Metrics(), Needs() } }, 800));
     }
 
-    private static Grid TableGrid() => new Grid { ColumnSpacing = 14, Padding = new Thickness(12, 10),
+    private static Grid TableGrid() => new Grid { ColumnSpacing = 14, Padding = new Thickness(14, 14),
         ColumnDefinitions = { new(new GridLength(2.1, GridUnitType.Star)), new(new GridLength(0.9, GridUnitType.Star)),
             new(new GridLength(1.3, GridUnitType.Star)), new(new GridLength(1.5, GridUnitType.Star)),
             new(new GridLength(2.2, GridUnitType.Star)), new(new GridLength(1.2, GridUnitType.Star)), new(new GridLength(0.5, GridUnitType.Star)) } };
@@ -347,24 +376,21 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
     private View BreakdownRow(InBetweenSpot spot, int day, bool narrow)
     {
         var container = new VerticalStackLayout { Spacing = 0 };
-        var spotCell = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) }, ColumnSpacing = 10 };
+        var spotCell = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) }, ColumnSpacing = 12, VerticalOptions = LayoutOptions.Center };
         string imagePath = Path.IsPathRooted(spot.ImagePath) ? spot.ImagePath : Path.Combine(FileSystem.AppDataDirectory, spot.ImagePath);
         View visual = spot.ImagePath.Length > 0 && File.Exists(imagePath)
-            ? new Image { Source = imagePath, WidthRequest = 28, HeightRequest = 28, Aspect = Aspect.AspectFit }
-            : Text(spot.Icon.Length > 0 ? Safe(spot.Icon) : "◷", 22);
-        spotCell.Add(new Border { Content = visual, Padding = 6, StrokeThickness = 0, VerticalOptions = LayoutOptions.Start,
-            StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 8 } }
+            ? new Image { Source = imagePath, WidthRequest = 32, HeightRequest = 32, Aspect = Aspect.AspectFit }
+            : Text(spot.Icon.Length > 0 ? Safe(spot.Icon) : "◷", 25);
+        visual.HorizontalOptions = visual.VerticalOptions = LayoutOptions.Center;
+        spotCell.Add(new Border { Content = visual, Padding = 8, WidthRequest = 52, HeightRequest = 52, StrokeThickness = 0, VerticalOptions = LayoutOptions.Center,
+            StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 10 } }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface), 0, 0);
         var spotName = Text(Safe(spot.Name), 15); spotName.FontAttributes = FontAttributes.Bold;
-        spotCell.Add(new VerticalStackLayout { Spacing = 3, Children = { spotName, Text(ShortDays(spot.Days), 12) } }, 1, 0);
+        spotCell.Add(new VerticalStackLayout { Spacing = 3, VerticalOptions = LayoutOptions.Center, Children = { spotName, Text(ShortDays(spot.Days), 12) } }, 1, 0);
         string time = spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime";
         var timeCell = Text(time, 13);
         var minutes = Text(spot.Times > 1 ? $"{spot.Times} × {spot.Minutes} = {spot.Times * spot.Minutes} min" : $"{spot.Minutes} min", 13);
-        var capability = new VerticalStackLayout { Spacing = 3 };
-        string[] icons = ["✋", "👁", "🎧", "📱", "🗣", "✍"];
-        for (int index = 0; index < icons.Length; index++) if ((spot.Allows & (1 << index)) != 0)
-            capability.Children.Add(Text(icons[index] + " " + InBetweenSpotService.Capabilities[index], 12));
-        if (spot.Allows == 0) capability.Children.Add(Text("—", 12));
+        var capability = CapabilityChips(spot.Allows);
         var items = DayAssignments(spot, 1 << day).ToList();
         var assignment = new VerticalStackLayout { Spacing = 5 };
         foreach (var item in items.Take(2)) assignment.Children.Add(CompactAssignment(item));
@@ -374,26 +400,31 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         var actions = new VerticalStackLayout { Spacing = 3 };
         if (!_store.IsReadOnly && day == (int)DateTime.Today.DayOfWeek)
         {
-            if (PendingCompletions(spot, day).Count > 0) actions.Children.Add(Chip("✓ Done", () => CompleteNextAsync(spot, day)));
+            if (PendingCompletions(spot, day).Count > 0) actions.Children.Add(Chip("✓ Done", () => CompleteNextAsync(spot, day), true));
             if (AssignedOccurrences(spot, day) < spot.Times) actions.Children.Add(Chip("+ Assign", () => EditAssignmentAsync(spot, null, day)));
             if (actions.Children.Count == 0 && items.Any(i => Find(i)?.Kind == "Activity")) actions.Children.Add(Text("✓ Done", 12));
         }
         var edit = Link("✎", () => ShowSpotDayAsync(spot, day));
+        edit.WidthRequest = edit.HeightRequest = 40;
+        edit.MinimumWidthRequest = edit.MinimumHeightRequest = 32;
+        edit.FontSize = 22; edit.Padding = 0; edit.VerticalOptions = LayoutOptions.Center;
         SemanticProperties.SetDescription(edit, _store.IsReadOnly ? "View spot" : "Edit spot");
         if (narrow)
         {
             var top = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto), new(GridLength.Auto) }, ColumnSpacing = 8 };
             top.Add(spotCell, 0, 0);
-            top.Add(new VerticalStackLayout { Children = { timeCell, minutes } }, 1, 0); top.Add(edit, 2, 0);
+            top.Add(new VerticalStackLayout { VerticalOptions = LayoutOptions.Center, Children = { timeCell, minutes } }, 1, 0); top.Add(edit, 2, 0);
             var bottom = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 10, Margin = new Thickness(0, 10, 0, 0) };
             bottom.Add(new VerticalStackLayout { Spacing = 7, Children = { capability, assignment } }, 0, 0);
+            actions.VerticalOptions = LayoutOptions.Center;
             bottom.Add(actions, 1, 0); container.Children.Add(top); container.Children.Add(bottom);
         }
         else
         {
             var row = TableGrid();
             View[] cells = [spotCell, timeCell, minutes, capability, assignment, actions, edit];
-            for (int index = 0; index < cells.Length; index++) row.Add(cells[index], index, 0);
+            for (int index = 0; index < cells.Length; index++)
+            { cells[index].VerticalOptions = LayoutOptions.Center; row.Add(cells[index], index, 0); }
             container.Children.Add(row);
         }
         var details = new VerticalStackLayout { Spacing = 10, Padding = 12, IsVisible = false };
@@ -540,6 +571,34 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         return row;
     }
 
+    private static View CapabilityChips(int mask)
+    {
+        string[] icons = ["✋", "👁", "🎧", "📱", "🗣", "✍"];
+        string[] labels = ["Hands free", "Eyes free", "Audio only", "Phone OK", "Talk", "Write"];
+        int count = Enumerable.Range(0, icons.Length).Count(index => (mask & (1 << index)) != 0);
+        var chips = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
+        for (int index = 0; index < icons.Length; index++)
+            if ((mask & (1 << index)) != 0)
+            {
+                string description = InBetweenSpotService.Capabilities[index];
+                var caption = Text(icons[index] + (count <= 2 ? " " + labels[index] : ""), count <= 2 ? 11 : 14);
+                var chip = new Border { Content = caption, Padding = new Thickness(5, 3), Margin = new Thickness(0, 0, 4, 4),
+                    StrokeThickness = 0, StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 7 } }
+                    .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface);
+                ToolTipProperties.SetText(chip, description);
+                SemanticProperties.SetDescription(chip, description);
+#if ANDROID
+                chip.Behaviors.Add(new TouchBehavior { LongPressDuration = 500,
+                    LongPressCommand = new Command(() => Android.Widget.Toast.MakeText(
+                        Android.App.Application.Context, description, Android.Widget.ToastLength.Short)?.Show()) });
+#endif
+                chips.Children.Add(chip);
+            }
+        if (count == 0) chips.Children.Add(Text("—", 12));
+        return chips;
+    }
+
     private List<(InBetweenAssignment Item, int Occurrence, Activity Target)> PendingCompletions(InBetweenSpot spot, int day)
     {
         var pending = new List<(InBetweenAssignment, int, Activity)>();
@@ -587,14 +646,27 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         button.FontSize = 12; button.MinimumHeightRequest = 32; button.MinimumWidthRequest = 0;
         button.Padding = new Thickness(2); button.Margin = 0; button.CornerRadius = 0;
         return button.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
-            .ThemeColor(Button.TextColorProperty, ThemeKey.Accent);
+            .ThemeColor(Button.TextColorProperty, ThemeKey.InfoText);
     }
 
-    private static Button Chip(string title, Func<Task> action)
+    private static View Chip(string title, Func<Task> action, bool primary = false)
     {
         var button = Link(title, action);
-        button.CornerRadius = 14; button.Padding = new Thickness(10, 4); button.Margin = new Thickness(0, 0, 5, 5);
-        return button.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface);
+        button.CornerRadius = 14; button.Padding = new Thickness(10, 4);
+        button.VerticalOptions = LayoutOptions.Center;
+        if (primary)
+        {
+            button.ThemeColor(VisualElement.BackgroundColorProperty, (ThemeKey?)null)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryBackground);
+            var tint = PrimaryTint(button, 0.12, 14);
+            tint.Margin = new Thickness(0, 0, 5, 5);
+            return tint;
+        }
+        button.Margin = new Thickness(0, 0, 5, 5);
+        button.BorderWidth = 1;
+        return button.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningBackground)
+            .ThemeColor(Button.BorderColorProperty, ThemeKey.WarningText)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
     }
     private View AssignmentView(InBetweenSpot spot, InBetweenAssignment item, int day, bool manage,
         System.Action? refresh = null, int? occurrence = null)
