@@ -118,7 +118,7 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
             if (GameDisplayRules.AllowsVisibility(task.IsPrivate ? 0 : 1, mode))
                 _choices.Add(new("Task", task.Id, Safe(task.Title), Assignable: !task.IsCompleted));
         foreach (var audio in await _store.ReadAsync<AudioItem>(_username))
-            _choices.Add(new("Audio", audio.Id, Safe(audio.Text)));
+            _choices.Add(new("Audio", audio.Id, Safe(InBetweenSpotService.AudioTitle(audio))));
         foreach (var prompt in await _store.ReadAsync<QuickAccessAction>(_username))
             if (prompt.ActionType is "prompt_wrap" or "copy_to_clipboard")
                 _choices.Add(new("Prompt", prompt.Id, Safe(prompt.Title)));
@@ -127,7 +127,12 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
     private string Safe(string value)
     {
         foreach (var activity in _allActivities.Where(a => a.IsImageOnly && !string.IsNullOrWhiteSpace(a.Name)).OrderByDescending(a => a.Name.Length))
+        {
             value = value.Replace(activity.Name, "🔒 Private activity", StringComparison.OrdinalIgnoreCase);
+            string normalized = activity.Name.Replace('_', ' ');
+            if (!string.Equals(normalized, activity.Name, StringComparison.Ordinal))
+                value = value.Replace(normalized, "🔒 Private activity", StringComparison.OrdinalIgnoreCase);
+        }
         return value;
     }
 
@@ -281,6 +286,32 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         OccurrenceAssignments(spot, day, number).Where(Visible).Any(item =>
             _weekCompleted.Contains((spot.Id, item.Id, number, DayKey(WeekStart.AddDays(day)))));
 
+    private static View WeekMark(string glyph, string kind, bool small = false)
+    {
+        var label = Text(glyph, small ? 17 : 24);
+        label.FontAttributes = FontAttributes.Bold;
+        label.HorizontalTextAlignment = TextAlignment.Center;
+        label.VerticalTextAlignment = TextAlignment.Center;
+        View mark;
+        if (kind == "done")
+        {
+            label.ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryBackground);
+            mark = PrimaryTint(label, 0.12, 9);
+        }
+        else
+        {
+            label.ThemeColor(Label.TextColorProperty, kind == "missed" ? ThemeKey.ErrorText :
+                kind == "unassigned" ? ThemeKey.CardText1 : kind == "unscheduled" ? ThemeKey.CardText3 : ThemeKey.CardText2);
+            mark = new Border { Content = label, Padding = 0, StrokeThickness = 0,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 9 } }
+                .ThemeColor(VisualElement.BackgroundColorProperty, kind == "missed" ? ThemeKey.ErrorBackground :
+                    kind == "unassigned" ? ThemeKey.WarningBackground : kind == "unscheduled" ? ThemeKey.CardBackground : ThemeKey.SecondarySurface);
+        }
+        mark.WidthRequest = small ? 28 : 40; mark.HeightRequest = small ? 28 : 36;
+        mark.HorizontalOptions = mark.VerticalOptions = LayoutOptions.Center;
+        return mark;
+    }
+
     private View WeekOverview(List<InBetweenSpot> spots)
     {
         int today = (int)DateTime.Today.DayOfWeek;
@@ -299,20 +330,39 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
         body.Children.Add(Text(_hasDoneHistory ? $"{used} of {assigned} used · {(assigned == 0 ? 0 : 100.0 * used / assigned):F0}% · {missed} missed" :
             "Done history is not available in this snapshot.", 16));
         body.Children.Add(Text("Through today; future days are excluded from the rate. A used occurrence has at least one assignment done.", 12));
-        body.Children.Add(Text("✓ done · + unassigned · · assigned, not done · – not scheduled. Past unfinished assigned occurrences are missed.", 12));
+        var legend = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        foreach (var entry in new[] { ("✓", "Done", "done"), ("+", "Unassigned", "unassigned"),
+            ("·", "Assigned, not done", "pending"), ("–", "Not scheduled", "unscheduled"), ("·", "Missed", "missed") })
+            legend.Children.Add(new HorizontalStackLayout { Spacing = 5, Margin = new Thickness(0, 0, 14, 4),
+                Children = { WeekMark(entry.Item1, entry.Item3, true), Text(entry.Item2, 12) } });
+        body.Children.Add(legend);
         View MakeGrid(bool narrow)
         {
-            var grid = new Grid { ColumnSpacing = 5, RowSpacing = 6 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition(narrow ? new GridLength(160) : new GridLength(2, GridUnitType.Star)));
+            const double spotWidth = 160;
+            const double gap = 4;
+            var grid = new Grid { ColumnSpacing = gap, RowSpacing = 0 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(spotWidth)));
             for (int day = 0; day < 7; day++) grid.ColumnDefinitions.Add(new ColumnDefinition(narrow ? new GridLength(78) : GridLength.Star));
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            grid.Add(Text("SPOT", 12), 0, 0);
-            for (int day = 0; day < 7; day++) grid.Add(Text(((DayOfWeek)day).ToString()[..3], 13), day + 1, 0);
+            var spotHeading = Text("SPOT", 12); spotHeading.Margin = new Thickness(8, 0); spotHeading.VerticalOptions = LayoutOptions.Center;
+            grid.Add(spotHeading, 0, 0);
+            for (int day = 0; day < 7; day++)
+            {
+                var heading = Text(((DayOfWeek)day).ToString()[..3] + (day == today ? "\nToday" : ""), 13);
+                heading.HorizontalTextAlignment = TextAlignment.Center;
+                heading.VerticalTextAlignment = TextAlignment.Center;
+                heading.FontAttributes = FontAttributes.Bold;
+                heading.HeightRequest = 44;
+                if (day == today) heading.ThemeColor(Label.TextColorProperty, ThemeKey.ButtonPrimaryBackground);
+                grid.Add(day == today ? PrimaryTint(heading, 0.10, 0) : heading, day + 1, 0);
+            }
             for (int row = 0; row < spots.Count; row++)
             {
                 var spot = spots[row];
                 grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                grid.Add(Text(Safe(spot.Name), 13), 0, row + 1);
+                var name = Text(Safe(spot.Name), 13);
+                name.Margin = new Thickness(8, 5); name.VerticalOptions = LayoutOptions.Center;
+                grid.Add(name, 0, row + 1);
                 for (int day = 0; day < 7; day++)
                 {
                     int selectedDay = day;
@@ -321,62 +371,105 @@ public sealed class InBetweenSpotsPage : ModeThemedPage
                     int done = scheduled && _hasDoneHistory ? Enumerable.Range(1, spot.Times).Count(n => UsedOccurrence(spot, day, n)) : 0;
                     int empty = scheduled ? spot.Times - allocated : 0;
                     int lost = _hasDoneHistory && day < today ? allocated - done : 0;
-                    string state = !scheduled ? "–" : allocated == 0 ? "+" : done == allocated ? "✓" : done > 0 ? $"✓ {done}/{allocated}" : "·";
-                    if (empty > 0 && allocated > 0) state += " +";
-                    var cell = Link(state, () => { _selectedDay = selectedDay; Render(); return Task.CompletedTask; });
-                    if (lost > 0) cell.ThemeColor(Button.TextColorProperty, ThemeKey.ErrorText);
+                    string state = !scheduled ? "–" : empty > 0 ? "+" : done == allocated && allocated > 0 ? "✓" : "·";
+                    string kind = !scheduled ? "unscheduled" : lost > 0 ? "missed" : empty > 0 ? "unassigned" : state == "✓" ? "done" : "pending";
+                    var cell = new Grid { MinimumHeightRequest = 48 };
+                    var mark = WeekMark(state, kind); mark.InputTransparent = true;
+                    cell.Children.Add(mark);
+                    var select = Link("", () => { _selectedDay = selectedDay; Render(); return Task.CompletedTask; });
+                    select.MinimumHeightRequest = 48; select.Padding = select.Margin = 0;
+                    select.HorizontalOptions = select.VerticalOptions = LayoutOptions.Fill;
+                    select.ThemeColor(VisualElement.BackgroundColorProperty, (ThemeKey?)null);
                     string hint = $"{Safe(spot.Name)}, {WeekStart.AddDays(day):ddd d MMM}: " +
                         (!scheduled ? "not scheduled" : $"{done} used, {allocated} assigned, {empty} unassigned, {lost} missed" + (!_hasDoneHistory ? "; done history unavailable" : ""));
-                    ToolTipProperties.SetText(cell, hint); SemanticProperties.SetDescription(cell, hint);
-                    grid.Add(cell, day + 1, row + 1);
+                    ToolTipProperties.SetText(select, hint); SemanticProperties.SetDescription(select, hint);
+                    cell.Children.Add(select);
+                    grid.Add(day == today ? PrimaryTint(cell, 0.06, 0) : cell, day + 1, row + 1);
                 }
             }
             if (!narrow) return grid;
-            grid.WidthRequest = 160 + 7 * 78 + 7 * 5;
+            grid.WidthRequest = spotWidth + 7 * 78 + 7 * gap;
             return new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = grid };
         }
-        body.Children.Add(Responsive(() => MakeGrid(false), () => MakeGrid(true), 850));
-        return Card(body);
+        body.Children.Add(Responsive(() => MakeGrid(false), () => MakeGrid(true), 720));        return Card(body);
+    }
+
+    private sealed record Suggestion(Choice Item, int Rank, int Requires, string Why);
+
+    private List<Suggestion> SuggestedItems(InBetweenSpot spot)
+    {
+        var candidates = new List<Suggestion>();
+        bool phone = (spot.Allows & 8) != 0;
+        bool write = (spot.Allows & 32) != 0;
+        foreach (var item in _choices.Where(c => c.Assignable))
+        {
+            if (phone && item.Kind == "Prompt")
+                candidates.Add(new(item, 0, 8, "Phone OK · prompt"));
+            else if (item.Kind == "Task")
+            {
+                bool writing = System.Text.RegularExpressions.Regex.IsMatch(item.Label,
+                    @"\b(write|writing|type|typing|journal|journaling)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                bool vocabulary = System.Text.RegularExpressions.Regex.IsMatch(item.Label,
+                    @"\b(vocab\w*|words?|flashcards?|language)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (phone && vocabulary && (!writing || write))
+                    candidates.Add(new(item, 1, 8 | (writing ? 32 : 0), "Phone OK · vocabulary"));
+                else if (write) candidates.Add(new(item, phone ? 1 : 0, 32, "Can write · task"));
+            }
+            else if (item.Kind == "Audio" && (spot.Allows & (1 | 4)) != 0)
+                candidates.Add(new(item, phone ? 2 : 0, 4, (spot.Allows & 4) != 0 ? "Audio only · audio" : "Hands free · audio"));
+        }
+        var ordered = candidates.Where(c => FitWarning(spot, c.Requires).Length == 0)
+            .OrderBy(c => c.Rank).ThenBy(c => c.Item.Label, StringComparer.OrdinalIgnoreCase).ToList();
+        // Offer variety while keeping phone-friendly choices ahead of audio when phone use is allowed.
+        var first = ordered.GroupBy(c => c.Item.Kind).Select(group => group.First()).Take(3).ToList();
+        return first.Concat(ordered.Where(candidate => !first.Contains(candidate))).Take(3).OrderBy(c => c.Rank).ToList();
     }
 
     private View? Suggestions(List<InBetweenSpot> spots)
     {
-        var body = new VerticalStackLayout { Spacing = 10 };
-        foreach (var spot in spots)
+        var unassigned = spots.DistinctBy(s => s.Id).Where(spot => Enumerable.Range(0, 7)
+            .Any(day => (spot.Days & (1 << day)) != 0 && AssignedOccurrences(spot, day) < spot.Times)).ToList();
+        if (unassigned.Count == 0) return null;
+        var cards = new VerticalStackLayout { Spacing = 10 };
+        foreach (var spot in unassigned)
         {
-            int? day = Enumerable.Range(0, 7).OrderBy(d => d == (int)DateTime.Today.DayOfWeek ? -1 : d)
-                .Where(d => (spot.Days & (1 << d)) != 0 && AssignedOccurrences(spot, d) < spot.Times).Select(d => (int?)d).FirstOrDefault();
-            if (!day.HasValue) continue;
-            string? kind = null; string? filter = null; int requires = 0; string why = "";
-            if ((spot.Allows & (1 | 4)) != 0) { kind = "Audio"; requires = 4; why = "Hands free / audio → Audio Library"; }
-            else if ((spot.Allows & 8) != 0)
+            var candidates = SuggestedItems(spot);
+            var body = new VerticalStackLayout { Spacing = 5 };
+            var title = PreviewText(Safe(spot.Name), 15); title.FontAttributes = FontAttributes.Bold;
+            body.Children.Add(title);
+            body.Children.Add(PreviewText(candidates.Count == 0 ? "Choose an item that fits this spot" :
+                string.Join(" · ", candidates.Select(c => c.Why).Distinct()), 12));
+            foreach (var suggestion in candidates)
             {
-                var vocabulary = _choices.FirstOrDefault(c => c.Assignable && c.Kind == "Task" &&
-                    c.Label.Contains("vocab", StringComparison.OrdinalIgnoreCase) &&
-                    ((spot.Allows & 32) != 0 || !System.Text.RegularExpressions.Regex.IsMatch(c.Label,
-                        @"\b(write|writing|type|typing|journal|journaling)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)));
-                kind = _choices.Any(c => c.Assignable && c.Kind == "Prompt") || vocabulary == null ? "Prompt" : "Task";
-                filter = kind == "Task" ? vocabulary!.Label : null;
-                requires = 8; why = "Phone OK → a prompt or vocabulary task";
+                var row = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 8 };
+                row.Add(PreviewText(suggestion.Item.Label, 13), 0, 0);
+                if (!_store.IsReadOnly)
+                    row.Add(Link("Assign", async () =>
+                    {
+                        int count = await _store.AssignSuggestedAsync(_username, spot.Id, suggestion.Item.Kind, suggestion.Item.Id, suggestion.Requires);
+                        if (count == 0) await DisplayAlert("No empty occurrences", "Existing assignments were kept. Use Browse more to review weekdays and occurrences.", "OK");
+                        await LoadAsync();
+                    }), 1, 0);
+                body.Children.Add(row);
             }
-            else if ((spot.Allows & 32) != 0) { kind = "Task"; requires = 32; why = "Can write → a task"; }
-            if (kind == null) continue;
-            if (body.Children.Count == 0) body.Children.Add(Text("Suggestions for unassigned spots", 20));
-            var row = new VerticalStackLayout { Spacing = 3 };
-            row.Children.Add(Text(Safe(spot.Name) + " · " + (DayOfWeek)day.Value, 15));
-            row.Children.Add(Text(why, 12));
-            var candidate = _choices.FirstOrDefault(c => c.Assignable && c.Kind == kind && (filter == null || c.Label.Contains(filter, StringComparison.OrdinalIgnoreCase)));
-            row.Children.Add(Text(candidate?.Label ?? "No matching items yet. Add one in its library, or choose another type in the picker.", 12));
-            string suggestedKind = kind; string? suggestedFilter = filter; int needed = requires;
-            int targetDay = day.Value;
-            int occurrence = Enumerable.Range(1, spot.Times).First(n => !OccurrenceAssignments(spot, targetDay, n).Any(Visible));
-            if (!_store.IsReadOnly) row.Children.Add(Chip("Assign", () => EditAssignmentAsync(spot, null, targetDay, occurrence,
-                suggestedKind, suggestedFilter, needed)));
-            body.Children.Add(row);
+            if (candidates.Count == 0) body.Children.Add(Text("No suitable items available yet.", 12));
+            if (!_store.IsReadOnly)
+            {
+                string kind = candidates.FirstOrDefault()?.Item.Kind ?? ((spot.Allows & 8) != 0 ? "Prompt" :
+                    (spot.Allows & (1 | 4)) != 0 ? "Audio" : (spot.Allows & 32) != 0 ? "Task" : "Text");
+                int requires = candidates.FirstOrDefault()?.Requires ?? 0;
+                body.Children.Add(Link("Browse more", () => EditAssignmentAsync(spot, null,
+                    suggestedKind: kind, suggestedRequires: requires)));
+            }
+            var card = Card(body); card.Padding = 10; cards.Children.Add(card);
         }
-        return body.Children.Count == 0 ? null : Card(body);
+        return new VerticalStackLayout { Spacing = 8, Children =
+        {
+            PageText("Suggestions for unassigned spots", 20),
+            PageText("Assign fills empty occurrences across the spot's scheduled weekdays and keeps existing assignments. Browse more lets you choose the scope.", 12),
+            new ScrollView { Content = cards, MaximumHeightRequest = 360, VerticalScrollBarVisibility = ScrollBarVisibility.Always }
+        } };
     }
-
     private View Timeline(List<InBetweenSpot> spots)
     {
         var body = new VerticalStackLayout { Spacing = 8 };
