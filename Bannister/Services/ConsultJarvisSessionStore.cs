@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace Bannister.Services;
 
-public sealed class DiscussSession
+public sealed class ConsultJarvisSession
 {
     public string Topic { get; set; } = "";
     public string Context { get; set; } = "";
@@ -19,17 +19,21 @@ public sealed class DiscussSession
     public bool DataSaved { get; set; }
 }
 
-public static class DiscussSessionStore
+public static class ConsultJarvisSessionStore
 {
     private static readonly SemaphoreSlim Writes = new(1, 1);
-    public static string PathFor(string username, string key) => Path.Combine(FileSystem.AppDataDirectory, "DiscussWithLlm",
+    // Read drafts written before the component was renamed; new saves use ConsultJarvis.
+    private const string LegacySessionFolder = "DiscussWithLlm";
+    public static string PathFor(string username, string key) => Path.Combine(FileSystem.AppDataDirectory, "ConsultJarvis",
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(username + "\n" + key))) + ".json");
-    public static async Task<DiscussSession?> ReadAsync(string username, string key)
+    public static async Task<ConsultJarvisSession?> ReadAsync(string username, string key)
     {
         string path = PathFor(username, key);
-        return File.Exists(path) ? JsonSerializer.Deserialize<DiscussSession>(await File.ReadAllTextAsync(path)) : null;
+        if (!File.Exists(path))
+            path = Path.Combine(FileSystem.AppDataDirectory, LegacySessionFolder, Path.GetFileName(path));
+        return File.Exists(path) ? JsonSerializer.Deserialize<ConsultJarvisSession>(await File.ReadAllTextAsync(path)) : null;
     }
-    public static async Task SaveAsync(string username, string key, DiscussSession value)
+    public static async Task SaveAsync(string username, string key, ConsultJarvisSession value)
     {
         await Writes.WaitAsync();
         try

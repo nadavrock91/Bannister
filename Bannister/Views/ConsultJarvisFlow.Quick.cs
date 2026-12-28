@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Bannister.Views;
 
-public static partial class DiscussWithLlmFlow
+public static partial class ConsultJarvisFlow
 {
     private static string Scope(Game target) => $"Game: {target.DisplayName}";
     private const string PasteConversation = "Paste Conversation";
@@ -145,8 +145,8 @@ public static partial class DiscussWithLlmFlow
                     point => point.GameId != null && sameVisibilityIds.Contains(point.GameId) &&
                         CompanionService.GetEffectiveVisibility(point, byId) == target.GameVisibility);
                 var expandedPrompt = await ExpandPromptAsync(services, service, persona, target, prompt.Prompt, focusText);
-                await DiscussSessionStore.SaveAsync(username, "context-interview-" + interview.Id,
-                    new DiscussSession { Topic = redact(Scope(target)), Context = redact(focusText),
+                await ConsultJarvisSessionStore.SaveAsync(username, "context-interview-" + interview.Id,
+                    new ConsultJarvisSession { Topic = redact(Scope(target)), Context = redact(focusText),
                         DiscussionPrompt = redact(expandedPrompt), InterviewId = interview.Id });
                 if (await ClipboardFeedback.CopyAsync(page, redact(expandedPrompt), "Interview prompt copied to clipboard."))
                     onPromptCopied?.Invoke("Interview prompt copied. Run it in your LLM, then click Continue interview to paste the conversation."
@@ -255,7 +255,7 @@ public static partial class DiscussWithLlmFlow
     {
         var response = await PasteAnswerAsync(page, interview.Username, interview);
         if (string.IsNullOrWhiteSpace(response)) return false;
-        var options = new DiscussReviewOptions
+        var options = new ConsultJarvisReviewOptions
         {
             ForceTarget = true, TargetGameId = target.GameId, UpdatesChecked = false, ReadOnly = service.IsReadOnly,
             PointScope = point => point.Status == "active" && point.GameId == target.GameId &&

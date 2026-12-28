@@ -3,7 +3,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-internal sealed class DiscussReviewOptions
+internal sealed class ConsultJarvisReviewOptions
 {
     public bool ChooseTarget { get; init; }
     public bool ForceTarget { get; init; }
@@ -19,13 +19,13 @@ internal sealed class DiscussReviewOptions
     public Func<string, string> Redact { get; set; } = text => text;
 }
 
-internal sealed class CompanionExtractionReviewPage : ModeThemedPage
+internal sealed class ConsultJarvisReviewPage : ModeThemedPage
 {
     private readonly TaskCompletionSource<CompanionApplyResult?> _completion = new();
-    private CompanionExtractionReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points,
+    private ConsultJarvisReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points,
         IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
         Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply,
-        DiscussReviewOptions? options)
+        ConsultJarvisReviewOptions? options)
     {
         Title = "Review Extraction";
         var stack = new VerticalStackLayout { Padding = 16, Spacing = 8 };
@@ -166,9 +166,9 @@ internal sealed class CompanionExtractionReviewPage : ModeThemedPage
     public static async Task<CompanionApplyResult?> ShowAsync(INavigation navigation, CompanionExtraction result,
         IReadOnlyList<CompanionDataPoint> points, IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
         Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply,
-        DiscussReviewOptions? options = null)
+        ConsultJarvisReviewOptions? options = null)
     {
-        var page = new CompanionExtractionReviewPage(result, points, games, flagged, apply, options);
+        var page = new ConsultJarvisReviewPage(result, points, games, flagged, apply, options);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }

@@ -47,7 +47,7 @@ public sealed partial class InBetweenSpotsPage
         mode.Children.Add(Chip("Single designation", () => IsReadOnly
             ? Task.CompletedTask : StartDesignationDialogAsync(), _activeDesignation != null));
         body.Children.Add(mode);
-        body.Children.Add(Chip("Discuss designation with LLM", DiscussDesignationAsync));
+        body.Children.Add(Chip("Consult Jarvis about designation", ConsultJarvisDesignationAsync));
         if (_activeDesignation is { } active)
         {
             var stats = Stats(active);
@@ -146,7 +146,7 @@ public sealed partial class InBetweenSpotsPage
         });
     }
 
-    private async Task DiscussDesignationAsync()
+    private async Task ConsultJarvisDesignationAsync()
     {
         var context = new StringBuilder("Help me choose a single productive designation for my in-between spots. Do not assume that past designations worked. Use the adherence stats and explain tradeoffs.\nVisible spots (stable IDs):\n");
         var visible = VisibleSpots();
@@ -185,7 +185,7 @@ public sealed partial class InBetweenSpotsPage
                 return "Return 1–10 nonempty reasons.";
             return null;
         }
-        await Navigation.PushAsync(new DiscussWithLlmPage(new DiscussWithLlmRequest(_username,
+        await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(_username,
             "in-between-designation", "What should I designate my in-between spots for?", Safe(context.ToString()),
             RecommendationSchema: "{\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
             ValidateRecommendation: Validate, ApplyRecommendation: async json =>

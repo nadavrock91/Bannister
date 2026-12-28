@@ -3,7 +3,7 @@ using Bannister.Services;
 namespace Bannister.Views;
 
 // Owns the Context Game round trip and the common review/save engine for all callers.
-internal sealed class DiscussInterviewEngine(
+internal sealed class ConsultJarvisEngine(
     ModeThemedPage page, string _username, CompanionService _service, PrivacyModeService _privacyMode,
     Func<Task<List<Game>>> getGames, Func<Task> refresh, Action<CompanionInterview>? select = null,
     Func<Task>? _afterApply = null)
@@ -18,7 +18,7 @@ internal sealed class DiscussInterviewEngine(
     private static string OmittedPointsNote(int omitted) => omitted > 0 ? $"\n\n{omitted} points omitted by visibility." : "";
     public async Task StartInterviewAsync(Companion companion, List<Game> games)
     {
-        _redact = await DiscussWithLlmFlow.RedactorAsync(page, _username);
+        _redact = await ConsultJarvisFlow.RedactorAsync(page, _username);
         var value = await CompanionTextInputPage.ShowAsync(Navigation,
             "Start Interview", companion.DefaultQuestionCount.ToString(), "Number of questions");
         if (value == null) return;
@@ -49,7 +49,7 @@ internal sealed class DiscussInterviewEngine(
         }
         try
         {
-            var response = await DiscussWithLlmFlow.PasteAnswerAsync(page, _username, interview);
+            var response = await ConsultJarvisFlow.PasteAnswerAsync(page, _username, interview);
             if (string.IsNullOrWhiteSpace(response)) return;
             await ReviewAndApplyExtractionAsync(companion, interview, scopeLabel, games, response);
         }
@@ -65,14 +65,14 @@ internal sealed class DiscussInterviewEngine(
         CompanionInterview? interview,
         string scopeLabel,
         List<Game> games,
-        string response, DiscussReviewOptions? options = null)
+        string response, ConsultJarvisReviewOptions? options = null)
     {
-        options ??= new DiscussReviewOptions { ReadOnly = _service.IsReadOnly };
-        _redact = await DiscussWithLlmFlow.RedactorAsync(page, _username);
+        options ??= new ConsultJarvisReviewOptions { ReadOnly = _service.IsReadOnly };
+        _redact = await ConsultJarvisFlow.RedactorAsync(page, _username);
         options.Redact = _redact;
         response = _redact(response);
         if (interview != null) await MirrorAsync(interview, scopeLabel, response);
-        var extraction = CompanionService.ParseExtraction(DiscussSessionStore.DataPointSection(response).ReplaceLineEndings("\n"));
+        var extraction = CompanionService.ParseExtraction(ConsultJarvisSessionStore.DataPointSection(response).ReplaceLineEndings("\n"));
         CompanionService.ResolveExtractionGames(extraction, games);
         for (int index = 0; index < extraction.Adds.Count; index++) extraction.Adds[index] = extraction.Adds[index] with
         { Text = _redact(extraction.Adds[index].Text), Category = extraction.Adds[index].Category is { } category ? _redact(category) : null,
@@ -106,7 +106,7 @@ internal sealed class DiscussInterviewEngine(
             extraction.Warnings.Add($"Skipped {hiddenChanges} changes to data points outside this interview's visibility.");
         var displayPoints = reviewPoints.Select(point => new CompanionDataPoint { Id = point.Id, Text = _redact(point.Text) }).ToList();
         var displayGames = games.Select(game => new Game { GameId = game.GameId, DisplayName = _redact(game.DisplayName), GameVisibility = game.GameVisibility }).ToList();
-        var applied = await CompanionExtractionReviewPage.ShowAsync(Navigation, extraction, displayPoints, displayGames, flagged, async (adds, priorities, archives, updates) =>
+        var applied = await ConsultJarvisReviewPage.ShowAsync(Navigation, extraction, displayPoints, displayGames, flagged, async (adds, priorities, archives, updates) =>
         {
             if (_service.IsReadOnly) throw new InvalidOperationException("Save data points on the primary device.");
             if (adds.Count + priorities.Count + archives.Count + updates.Count == 0)
@@ -216,7 +216,7 @@ internal sealed class DiscussInterviewEngine(
 
     public async Task CaptureConversationAsync(Companion companion, CompanionInterview interview, string scope, string transcript)
     {
-        _redact = await DiscussWithLlmFlow.RedactorAsync(page, _username);
+        _redact = await ConsultJarvisFlow.RedactorAsync(page, _username);
         if (string.IsNullOrWhiteSpace(interview.Transcript) && interview.VisibilityMode == null)
             interview.VisibilityMode = _privacyMode.GetDisplayMode(_username).ToString();
         interview.Transcript = _redact(transcript.Trim());
@@ -229,7 +229,7 @@ internal sealed class DiscussInterviewEngine(
     }
 
     private Task MirrorAsync(CompanionInterview interview, string topic, string answer, string prompt = "") =>
-        DiscussSessionStore.SaveAsync(_username, "context-interview-" + interview.Id, new DiscussSession
+        ConsultJarvisSessionStore.SaveAsync(_username, "context-interview-" + interview.Id, new ConsultJarvisSession
         { Topic = _redact(topic), Conversation = _redact(interview.Transcript), Answer = _redact(answer), DiscussionPrompt = prompt, InterviewId = interview.Id });
 
     private async Task TrySaveInterviewIdeaAsync(Companion companion, CompanionInterview interview, string scopeLabel)

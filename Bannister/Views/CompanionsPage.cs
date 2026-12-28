@@ -740,12 +740,12 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         };
     }
 
-    private DiscussInterviewEngine DiscussionFlow() => new(this, _auth.CurrentUsername, _service, _privacyMode,
+    private ConsultJarvisEngine CreateConsultJarvisEngine() => new(this, _auth.CurrentUsername, _service, _privacyMode,
         GetAllGamesAsync, RefreshAsync, interview => _selectedInterview = interview,
         async () => { if (_contextExpBar != null) await _contextExpBar.RefreshAnimatedAsync(); });
-    private Task StartInterviewAsync(Companion companion, List<Game> games) => DiscussionFlow().StartInterviewAsync(companion, games);
+    private Task StartInterviewAsync(Companion companion, List<Game> games) => CreateConsultJarvisEngine().StartInterviewAsync(companion, games);
     private Task ContinueInterviewAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>
-        DiscussionFlow().ContinueInterviewAsync(companion, interview, scope, games);
+        CreateConsultJarvisEngine().ContinueInterviewAsync(companion, interview, scope, games);
     private List<CompanionDataPoint> FilterCurrentlyDisplayedPoints(IEnumerable<CompanionDataPoint> points) =>
         points.Where(x =>
             (_pointGameFilterIsNoGame ? string.IsNullOrWhiteSpace(x.GameId) :
@@ -860,7 +860,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     }
 
     private static HashSet<int> FlaggedExtractionAdds(IReadOnlyList<CompanionAddProposal> adds, IReadOnlyList<Game> games,
-        ActivityDisplayMode? mode) => DiscussInterviewEngine.FlaggedExtractionAdds(adds, games, mode);
+        ActivityDisplayMode? mode) => ConsultJarvisEngine.FlaggedExtractionAdds(adds, games, mode);
     private async Task ShowVisibilityReportAsync(Companion companion)
     {
         var allGames = await GetAllGamesAsync();
@@ -922,7 +922,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     }
 
     private Task SaveConversationAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>
-        DiscussionFlow().SaveConversationAsync(companion, interview, scope, games);
+        CreateConsultJarvisEngine().SaveConversationAsync(companion, interview, scope, games);
     private static string VisibilityName(int visibility) => visibility switch { 0 => "Private", 1 => "Public", _ => "Both" };
     private static string AutoVisibilityText(
         CompanionDataPoint point,

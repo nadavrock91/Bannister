@@ -3,15 +3,15 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public static partial class DiscussWithLlmFlow
+public static partial class ConsultJarvisFlow
 {
     internal static async Task<string?> PasteAnswerAsync(ModeThemedPage page, string username, CompanionInterview interview)
     {
-        var saved = await DiscussSessionStore.ReadAsync(username, "context-interview-" + interview.Id);
+        var saved = await ConsultJarvisSessionStore.ReadAsync(username, "context-interview-" + interview.Id);
         var redact = await RedactorAsync(page, username);
         return await CompanionTextInputPage.ShowAsync(page.Navigation, "Paste Extraction Result", redact(saved?.Answer ?? ""), "Paste the structured extraction result...");
     }
-    internal static DiscussInterviewEngine Engine(ModeThemedPage page, string username) => new(page, username,
+    internal static ConsultJarvisEngine Engine(ModeThemedPage page, string username) => new(page, username,
         Resolve<CompanionService>(page), Resolve<PrivacyModeService>(page), () => GamesAsync(page, username), () => Task.CompletedTask);
     internal static T Resolve<T>(ModeThemedPage page) where T : notnull =>
         page.Handler!.MauiContext!.Services.GetRequiredService<T>();

@@ -5,17 +5,35 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public sealed record DiscussWithLlmRequest(string Username, string SessionKey, string Topic, string Context,
+/// <summary>
+/// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
+/// </summary>
+/// <example>
+/// <code>
+/// await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
+///     Username: username, SessionKey: "my-page", Topic: "Choose a plan", Context: pageContext)));
+/// </code>
+/// </example>
+public sealed record ConsultJarvisRequest(string Username, string SessionKey, string Topic, string Context,
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
     IReadOnlyList<int>? PointIds = null, string? EvidenceGameId = null, bool IncludeFocus = false);
 
-public sealed class DiscussWithLlmPage : ModeThemedPage
+/// <summary>
+/// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
+/// </summary>
+/// <example>
+/// <code>
+/// await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
+///     Username: username, SessionKey: "my-page", Topic: "Choose a plan", Context: pageContext)));
+/// </code>
+/// </example>
+public sealed class ConsultJarvisPage : ModeThemedPage
 {
-    private readonly DiscussWithLlmRequest _request;
+    private readonly ConsultJarvisRequest _request;
     private readonly VerticalStackLayout _body = new() { Padding = 18, Spacing = 12 };
     private readonly Label _status = PageText("");
-    private DiscussSession _draft = new();
+    private ConsultJarvisSession _draft = new();
     private Companion _persona = new();
     private CompanionInterview? _interview;
     private List<Game> _games = [];
@@ -25,13 +43,13 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
     private string _key = "";
     private bool _loading;
     private bool _initialized;
-    private bool ReadOnly => DiscussWithLlmFlow.Resolve<DatabaseService>(this).IsReadOnly;
-    private CompanionService Service => DiscussWithLlmFlow.Resolve<CompanionService>(this);
+    private bool ReadOnly => ConsultJarvisFlow.Resolve<DatabaseService>(this).IsReadOnly;
+    private CompanionService Service => ConsultJarvisFlow.Resolve<CompanionService>(this);
     private JsonElement? _apply;
 
-    public DiscussWithLlmPage(DiscussWithLlmRequest request)
+    public ConsultJarvisPage(ConsultJarvisRequest request)
     {
-        _request = request; Title = "Discuss with LLM";
+        _request = request; Title = "Consult Jarvis";
         Content = new ScrollView { Content = _body };
         _body.Children.Add(_status);
     }
@@ -40,7 +58,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
     {
         base.OnAppearing();
         if (_loading) return;
-        var mode = DiscussWithLlmFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username);
+        var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username);
         if (_initialized && mode == _mode) return;
         _loading = true;
         try
@@ -49,9 +67,9 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
             string key = _request.SessionKey + ":" + _mode;
             if (_key != key) { _interview = null; _apply = null; }
             _key = key;
-            _redact = await DiscussWithLlmFlow.RedactorAsync(this, _request.Username);
-            _draft = await DiscussSessionStore.ReadAsync(_request.Username, _key) ?? Fresh();
-            var allGames = await DiscussWithLlmFlow.GamesAsync(this, _request.Username);
+            _redact = await ConsultJarvisFlow.RedactorAsync(this, _request.Username);
+            _draft = await ConsultJarvisSessionStore.ReadAsync(_request.Username, _key) ?? Fresh();
+            var allGames = await ConsultJarvisFlow.GamesAsync(this, _request.Username);
             _games = GameDisplayRules.Apply(allGames, _mode);
             if (_draft.TargetGameId != null && !_games.Any(g => g.GameId == _draft.TargetGameId)) _draft.TargetGameId = null;
             try
@@ -72,12 +90,12 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
         finally { _loading = false; }
     }
 
-    private DiscussSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context),
+    private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context),
         TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.IncludeFocus,
         PointIds = _request.PointIds?.ToList() ?? [], EvidenceInitialized = _request.PointIds != null };
     private async Task SaveAsync()
     {
-        try { await DiscussSessionStore.SaveAsync(_request.Username, _key, _draft); }
+        try { await ConsultJarvisSessionStore.SaveAsync(_request.Username, _key, _draft); }
         catch (Exception ex) { _status.Text = "Draft could not be saved: " + _redact(ex.Message); }
     }
     private List<CompanionDataPoint> SelectedPoints() => _points.Where(p => _draft.PointIds.Contains(p.Id) &&
@@ -86,7 +104,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
     private void Render()
     {
         _body.Children.Clear();
-        _body.Children.Add(PageText("Discuss with LLM", 24)); _body.Children.Add(_status);
+        _body.Children.Add(PageText("Consult Jarvis", 24)); _body.Children.Add(_status);
         _body.Children.Add(PageText(ReadOnly ? "Copy prompts and keep a local draft here. Import points and apply recommendations on the primary device." :
             "Discussion → conversation → extraction → review. Drafts are saved in app data.", 14));
         Field("Topic", _draft.Topic, value => _draft.Topic = value);
@@ -128,7 +146,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
             if (!await DisplayAlert("New discussion", "Replace this device's current draft with a new discussion?", "Start new", "Cancel")) return;
             if (!ReadOnly || _persona.Id > 0)
             {
-                var gamesById = (await DiscussWithLlmFlow.GamesAsync(this, _request.Username)).ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
+                var gamesById = (await ConsultJarvisFlow.GamesAsync(this, _request.Username)).ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
                 _points = (await Service.GetPointsAsync(_request.Username, _persona.Id))
                     .Where(point => CompanionService.IsVisibleInDisplayMode(point, gamesById, _mode)).ToList();
             }
@@ -142,8 +160,8 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
 
     private async Task<bool> CheckModeAsync()
     {
-        if (DiscussWithLlmFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == _mode)
-        { _redact = await DiscussWithLlmFlow.RedactorAsync(this, _request.Username); return true; }
+        if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == _mode)
+        { _redact = await ConsultJarvisFlow.RedactorAsync(this, _request.Username); return true; }
         await DisplayAlert("Display mode changed", "Reopen this discussion to load the draft for the current display mode.", "OK"); return false;
     }
 
@@ -158,7 +176,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
         if (_draft.IncludeFocus)
         {
             text.AppendLine("Focus Context, current ordered strategy (context only; do not change it in this flow):");
-            foreach (var p in await DiscussWithLlmFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username))
+            foreach (var p in await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username))
                 text.AppendLine($"FC{p.Id}: {p.Text}");
         }
         text.AppendLine("References such as [PRIVATE_REF:123] identify private activities; never infer or supply their names.");
@@ -180,7 +198,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
         if (string.IsNullOrWhiteSpace(_draft.Conversation)) throw new InvalidOperationException("Paste the conversation first.");
         if (_draft.DataSaved) throw new InvalidOperationException("Start a new discussion before replacing a saved conversation.");
         var interview = await InterviewAsync();
-        await DiscussWithLlmFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _draft.Conversation);
+        await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _draft.Conversation);
         _draft.InterviewId = interview.Id;
         var prompt = CompanionService.BuildExtractionPrompt(_persona, interview, SelectedPoints(), _games);
         prompt += "\nDiscussion topic and page context:\n" + _draft.Topic + "\n" + _draft.Context;
@@ -194,7 +212,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
     {
         if (!await CheckModeAsync()) return;
         await SaveAsync(); _apply = null;
-        var options = new DiscussReviewOptions { ChooseTarget = true, TargetGameId = _draft.TargetGameId,
+        var options = new ConsultJarvisReviewOptions { ChooseTarget = true, TargetGameId = _draft.TargetGameId,
             TargetChanged = id => { _draft.TargetGameId = id; _ = SaveAsync(); }, ReadOnly = ReadOnly || _draft.DataSaved,
             AllowEmpty = _request.RecommendationSchema != null,
             PointScope = p => p.Status == "active" && SelectedPoints().Any(selected => selected.Id == p.Id),
@@ -210,9 +228,9 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
         {
             var card = new VerticalStackLayout { Spacing = 8 };
             card.Children.Add(CardText("Page recommendation", 18));
-            if (DiscussSessionStore.TryRecommendation(_draft.Answer, out var recommendation, out string error))
+            if (ConsultJarvisSessionStore.TryRecommendation(_draft.Answer, out var recommendation, out string error))
             {
-                recommendation = DiscussSessionStore.RedactRecommendation(recommendation, _redact);
+                recommendation = ConsultJarvisSessionStore.RedactRecommendation(recommendation, _redact);
                 string? validation;
                 try { validation = _request.ValidateRecommendation?.Invoke(recommendation); }
                 catch (Exception ex) { validation = "Recommendation validation failed: " + _redact(ex.Message); }
@@ -228,7 +246,7 @@ public sealed class DiscussWithLlmPage : ModeThemedPage
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
                 .ThemeColor(Border.StrokeProperty, ThemeKey.Separator);
         }
-        var result = await DiscussWithLlmFlow.Engine(this, _request.Username).ReviewAndApplyExtractionAsync(
+        var result = await ConsultJarvisFlow.Engine(this, _request.Username).ReviewAndApplyExtractionAsync(
             _persona, await InterviewAsync(), _draft.Topic, _games, _draft.Answer, options);
         if (result != null) { _draft.DataSaved = true; await SaveAsync(); Render(); }
         else if (_apply == null) Render();
