@@ -578,6 +578,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<InBetweenDesignation>();
             await _db!.CreateTableAsync<InBetweenDesignationException>();
             await _db!.CreateTableAsync<InBetweenDesignationDay>();
+            await _db!.ExecuteAsync("UPDATE in_between_spots SET Kind = 'In-between' WHERE Kind IS NULL OR Kind NOT IN ('In-between', 'Whilst')");
+            await _db!.ExecuteAsync("UPDATE in_between_designations SET Scope = 'All' WHERE Scope IS NULL OR Scope NOT IN ('All', 'In-between', 'Whilst')");
             await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_in_between_designation_day " +
                 "ON in_between_designation_days(Username, DesignationId, Day)");
             await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_in_between_completion " +
@@ -611,6 +613,7 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<QuickAccessCategory>();
             await _db!.CreateTableAsync<QuickAccessActionCategory>();
             await _db!.CreateTableAsync<HomeButtonVisibilitySetting>();
+            await _db!.ExecuteAsync("UPDATE home_button_visibility SET ButtonId = 'Spots' WHERE ButtonId = 'In-between spots' AND NOT EXISTS (SELECT 1 FROM home_button_visibility newer WHERE newer.Username = home_button_visibility.Username AND newer.ButtonId = 'Spots')");
             await _db!.CreateTableAsync<DoNotItem>();
             await _db!.CreateTableAsync<OpeningClipImageSessionItem>();
             await _db!.CreateTableAsync<OpeningClipPromptGeneration>();

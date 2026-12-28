@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Bannister.Views;
 
-public sealed partial class InBetweenSpotsPage
+public sealed partial class SpotsPage
 {
     private List<InBetweenDesignation> _designations = [];
     private List<InBetweenDesignationException> _exceptions = [];
@@ -37,21 +37,21 @@ public sealed partial class InBetweenSpotsPage
         return (kept, deviated, unknown, run, longest, runStart);
     }
 
-    private View DesignationHeader()
+    private View SingleDesignationHeader(InBetweenDesignation? selected)
     {
         var body = new VerticalStackLayout { Spacing = 8 };
         body.Children.Add(PageText("Mode", 15));
         var mode = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        mode.Children.Add(Chip("Per-spot assignments", () => _activeDesignation == null
-            ? Task.CompletedTask : EndDesignationDialogAsync(), _activeDesignation == null));
+        mode.Children.Add(Chip("Per-spot assignments", () => selected == null
+            ? Task.CompletedTask : EndDesignationDialogAsync(selected), selected == null));
         mode.Children.Add(Chip("Single designation", () => IsReadOnly
-            ? Task.CompletedTask : StartDesignationDialogAsync(), _activeDesignation != null));
+            ? Task.CompletedTask : StartDesignationDialogAsync(), selected != null));
         body.Children.Add(mode);
         body.Children.Add(Chip("Consult Jarvis about designation", ConsultJarvisDesignationAsync));
-        if (_activeDesignation is { } active)
+        if (selected is { } active)
         {
             var stats = Stats(active);
-            body.Children.Add(PageText("All spots: " + Safe(active.Text) + " · until " + DateLabel(active.EndDay), 20));
+            body.Children.Add(PageText((active.Scope + " spots: ") + Safe(active.Text) + " · until " + DateLabel(active.EndDay), 20));
             int left = Math.Max(0, (DateTime.Parse(active.EndDay) - DateTime.Today).Days);
             body.Children.Add(PageText($"🔥 {stats.Current} days kept · started {DateLabel(stats.CurrentStart)} · {left} days left", 17));
             body.Children.Add(PageText($"Longest streak: {stats.Longest} days · {stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown", 13));
@@ -60,7 +60,7 @@ public sealed partial class InBetweenSpotsPage
             {
                 var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
                 actions.Children.Add(Chip("I deviated", () => AdherenceDialogAsync(active, DayKey(DateTime.Today), false)));
-                actions.Children.Add(Chip("End early", EndDesignationDialogAsync));
+                actions.Children.Add(Chip("End early", () => EndDesignationDialogAsync(selected)));
                 actions.Children.Add(Chip("Replace", StartDesignationDialogAsync));
                 body.Children.Add(actions);
             }
@@ -101,7 +101,8 @@ public sealed partial class InBetweenSpotsPage
     {
         if (IsReadOnly) return;
         var body = new VerticalStackLayout { Spacing = 8 };
-        var text = Field(body, "What all spots are for", recommendation.HasValue ? Safe(recommendation.Value.GetProperty("designation").GetString()!) : "");
+        var scope = Picker(body, "Applies to", ["All", "In-between", "Whilst"], recommendation.HasValue && recommendation.Value.TryGetProperty("scope", out var recommendedScope) ? Math.Max(0, Array.IndexOf(new[] { "All", "In-between", "Whilst" }, recommendedScope.GetString())) : 0);
+        var text = Field(body, "What these spots are for", recommendation.HasValue ? Safe(recommendation.Value.GetProperty("designation").GetString()!) : "");
         body.Children.Add(Text("Start: " + DateLabel(DayKey(DateTime.Today))));
         var durations = Picker(body, "End date", ["1 month", "3 months", "6 months", "1 year", "Custom"], recommendation.HasValue ? 4 : 3);
         var endDate = new DatePicker { Date = recommendation.HasValue ? DateTime.Today.AddDays(recommendation.Value.GetProperty("durationDays").GetInt32() - 1) : DateTime.Today.AddYears(1), MinimumDate = DateTime.Today };
@@ -124,23 +125,23 @@ public sealed partial class InBetweenSpotsPage
         };
         body.Children.Add(Text("Exceptions: these spots keep their per-spot assignments"));
         var exceptionBoxes = new List<(int Id, CheckBox Box)>();
-        foreach (var spot in VisibleSpots().OrderBy(s => s.Name))
+        foreach (var spot in AllVisibleSpots().OrderBy(s => s.Name))
         {
             var box = new CheckBox { IsChecked = recommendation.HasValue && recommendation.Value.GetProperty("exemptSpotIds").EnumerateArray().Any(id => id.GetInt32() == spot.Id) };
             body.Children.Add(new HorizontalStackLayout { Children = { box, Text(Safe(spot.Name)) } });
             exceptionBoxes.Add((spot.Id, box));
         }
         Editor? reason = null;
-        if (_activeDesignation != null) reason = Field(body, "Why replace the current designation?", "");
+        reason = Field(body, "Reason if replacing an overlapping designation", "");
         if (recommendation.HasValue)
             body.Children.Add(Text("Suggested reasons (review before confirming):\n" + string.Join("\n", recommendation.Value.GetProperty("reasons").EnumerateArray().Select(r => Safe(r.GetString()!)))));
         await EditorPopupAsync(body, "Single designation", async () =>
         {
-            if (_activeDesignation != null && !await DisplayAlert("Replace designation",
+            if (ActiveDesignations.Any(d => Overlaps(d.Scope, scope.SelectedItem?.ToString() ?? "All")) && !await DisplayAlert("Replace designation",
                 "End the current designation and start this one?", "Replace", "Cancel"))
                 throw new InvalidOperationException("Replacement cancelled.");
             var selected = linkChoices[Math.Max(0, link.SelectedIndex)];
-            await _store.StartDesignationAsync(new InBetweenDesignation { Username = _username, Text = text.Text ?? "",
+            await _store.StartDesignationAsync(new InBetweenDesignation { Username = _username, Scope = scope.SelectedItem?.ToString() ?? "All", Text = text.Text ?? "",
                 StartDay = DayKey(DateTime.Today), EndDay = DayKey(endDate.Date), LinkKind = selected.Kind, LinkId = selected.Id },
                 exceptionBoxes.Where(x => x.Box.IsChecked).Select(x => x.Id).ToList(), reason?.Text ?? "");
         });
@@ -149,19 +150,19 @@ public sealed partial class InBetweenSpotsPage
     private async Task ConsultJarvisDesignationAsync()
     {
         using var opening = new ConsultJarvisTiming("designation navigation");
-        var visible = VisibleSpots();
+        var visible = AllVisibleSpots();
         var assignments = _assignments.ToList(); var choices = _choices.ToList();
         var designations = _designations.ToList(); var exceptions = _exceptions.ToList(); var adherence = _adherence.ToList();
         var privateNames = _allActivities.Where(a => a.IsImageOnly).Select(a => (a.Id, a.Name)).ToArray();
-        var activeId = _activeDesignation?.Id;
+        var activeIds = ActiveDesignations.Select(d => d.Id).ToHashSet();
         string BuildContext()
         {
             var redact = ConsultJarvisRedactor.Create(privateNames);
-            var context = new StringBuilder("Help me choose a single productive designation for my in-between spots. Do not assume that past designations worked. Use the adherence stats and explain tradeoffs.\nVisible spots (stable IDs):\n");
+            var context = new StringBuilder("Help me choose a productive designations for my spots; recommend a scope of All, In-between, or Whilst. Do not assume that past designations worked. Use the adherence stats and explain tradeoffs.\nVisible spots (stable IDs):\n");
             foreach (var spot in visible)
             {
                 long weekly = Enumerable.Range(0, 7).Count(day => (spot.Days & (1 << day)) != 0) * (long)spot.Times * spot.Minutes;
-                context.AppendLine($"SPOT {spot.Id}: {redact(spot.Name)} | {DayNames(spot.Days)} | {spot.Times} times/day | {spot.Minutes} productive minutes each | {weekly} minutes/week | {(spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime")} | {CapabilityNames(spot.Allows)} | {redact(spot.Notes)}");
+                context.AppendLine($"SPOT {spot.Id} ({spot.Kind}): {redact(spot.Name)} | {DayNames(spot.Days)} | {spot.Times} times/day | {spot.Minutes} productive minutes each | {weekly} minutes/week | {(spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime")} | {CapabilityNames(spot.Allows)} | {redact(spot.Notes)}");
                 foreach (var assignment in assignments.Where(a => a.SpotId == spot.Id))
                 {
                     var choice = choices.FirstOrDefault(c => c.Kind == assignment.Kind && c.Id == assignment.ReferenceId);
@@ -173,7 +174,7 @@ public sealed partial class InBetweenSpotsPage
             foreach (var designation in designations)
             {
                 var stats = Stats(designation, adherence);
-                context.AppendLine($"Designation #{designation.Id} {(activeId == designation.Id ? "CURRENT" : "PAST")}: {redact(designation.Text)} | {designation.StartDay} to {designation.EndDay} planned | ended {designation.ActualEndDay} | {stats.Kept} kept, {stats.Deviated} deviated, {stats.Unknown} unknown | current streak {stats.Current}, longest {stats.Longest} | outcome {redact(designation.Outcome)} | end reason {redact(designation.EndReason)}");
+                context.AppendLine($"Designation #{designation.Id} ({designation.Scope}) {(activeIds.Contains(designation.Id) ? "CURRENT" : "PAST")}: {redact(designation.Text)} | {designation.StartDay} to {designation.EndDay} planned | ended {designation.ActualEndDay} | {stats.Kept} kept, {stats.Deviated} deviated, {stats.Unknown} unknown | current streak {stats.Current}, longest {stats.Longest} | outcome {redact(designation.Outcome)} | end reason {redact(designation.EndReason)}");
                 context.AppendLine("Exempt spot IDs: " + string.Join(",", exceptions.Where(e => e.DesignationId == designation.Id && visible.Any(s => s.Id == e.SpotId)).Select(e => e.SpotId)));
                 foreach (var day in adherence.Where(a => a.DesignationId == designation.Id).OrderBy(a => a.Day))
                     context.AppendLine($"  {day.Day}: {(day.Kept ? "kept" : "deviated")} | {redact(day.Note)}");
@@ -183,6 +184,7 @@ public sealed partial class InBetweenSpotsPage
         var ids = visible.Select(s => s.Id).ToHashSet();
         string? Validate(JsonElement json)
         {
+            if (!json.TryGetProperty("scope", out var scopeValue) || scopeValue.ValueKind != JsonValueKind.String || scopeValue.GetString() is not ("All" or "In-between" or "Whilst")) return "scope must be All, In-between or Whilst.";
             if (!json.TryGetProperty("designation", out var text) || text.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(text.GetString()))
                 return "A designation string is required.";
             if (!json.TryGetProperty("durationDays", out var duration) || duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out int days) || days is < 1 or > 3650)
@@ -196,16 +198,16 @@ public sealed partial class InBetweenSpotsPage
             return null;
         }
         await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(_username,
-            "in-between-designation", "What should I designate my in-between spots for?", "",
-            RecommendationSchema: "{\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
+            "in-between-designation", "What should I designate my spots for?", "",
+            RecommendationSchema: "{\"scope\":\"All\",\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
             ValidateRecommendation: Validate, ApplyRecommendation: async json =>
             { if (IsReadOnly) return; await LoadAsync(); await StartDesignationDialogAsync(json); },
             LoadContext: () => Task.Run(BuildContext))));
     }
 
-    private async Task EndDesignationDialogAsync()
+    private async Task EndDesignationDialogAsync(InBetweenDesignation? selected = null)
     {
-        if (_activeDesignation is not { } designation || IsReadOnly) return;
+        if ((selected ?? _activeDesignation) is not { } designation || IsReadOnly) return;
         var body = new VerticalStackLayout { Spacing = 8 };
         var reason = Field(body, "Why end this designation early?", "");
         await EditorPopupAsync(body, "Return to per-spot assignments", async () =>
@@ -225,9 +227,9 @@ public sealed partial class InBetweenSpotsPage
         await EditorPopupAsync(body, "Extend designation", () => _store.ExtendDesignationAsync(designation, DayKey(date.Date)));
     }
 
-    private Task PromptYesterdayAsync()
+    private Task PromptYesterdayAsync(InBetweenDesignation? selected = null)
     {
-        var designation = _activeDesignation!;
+        var designation = selected ?? _activeDesignation!;
         string yesterday = DayKey(DateTime.Today.AddDays(-1));
         string key = $"in_between_prompt_{_username}_{designation.Id}";
         if (!InBetweenSpotService.Applies(designation, yesterday) ||
@@ -240,7 +242,7 @@ public sealed partial class InBetweenSpotsPage
     private Task AdherenceDialogAsync(InBetweenDesignation designation, string day, bool? initial)
     {
         var body = new VerticalStackLayout { Spacing = 8 };
-        body.Children.Add(Text("Did you keep your in-between spots for " + Safe(designation.Text) +
+        body.Children.Add(Text("Did you keep your spots for " + Safe(designation.Text) +
             (day == DayKey(DateTime.Today.AddDays(-1)) ? " yesterday?" : " on " + DateLabel(day) + "?"), 17));
         var note = Field(body, "Optional note", _adherence.FirstOrDefault(d => d.DesignationId == designation.Id && d.Day == day)?.Note ?? "");
         ViewportPopupHandle? popup = null;
@@ -266,7 +268,7 @@ public sealed partial class InBetweenSpotsPage
         {
             var stats = Stats(designation);
             var card = new VerticalStackLayout { Spacing = 5 };
-            card.Children.Add(Text(Safe(designation.Text), 17));
+            card.Children.Add(Text(designation.Scope + ": " + Safe(designation.Text), 17));
             string actual = designation.ActualEndDay.Length > 0 ? designation.ActualEndDay :
                 designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? designation.EndDay : DayKey(DateTime.Today);
             string outcome = designation.Outcome.Length > 0 ? designation.Outcome :
@@ -309,7 +311,7 @@ public sealed partial class InBetweenSpotsPage
             if (string.IsNullOrWhiteSpace(idea.Text)) throw new InvalidOperationException("Enter an idea.");
             await Resolve<IdeaLoggerService>().LogIdeaAsync(new IdeaLogRequest { Username = _username,
                 Body = idea.Text, Title = idea.Text.Split('\n').First(line => !string.IsNullOrWhiteSpace(line)).Trim(),
-                Category = "In-between spots" }, IdeaLogMode.Silent);
+                Category = "Spots" }, IdeaLogMode.Silent);
         });
     }
 

@@ -53,6 +53,7 @@ public class HomeButtonVisibilityService
                     .ToListAsync();
             }
 
+            foreach (var row in rows.Where(r => r.ButtonId == "In-between spots")) row.ButtonId = "Spots";
             var existingIds = rows
                 .Select(r => r.ButtonId)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -107,7 +108,8 @@ public class HomeButtonVisibilityService
                 .ToListAsync();
         }
 
-        var existingIds = rows
+        foreach (var row in rows.Where(r => r.ButtonId == "In-between spots")) row.ButtonId = "Spots";
+            var existingIds = rows
             .Select(r => r.ButtonId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var id in allButtonIds)

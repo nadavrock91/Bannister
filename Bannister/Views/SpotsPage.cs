@@ -4,7 +4,7 @@ using CommunityToolkit.Maui.Behaviors;
 
 namespace Bannister.Views;
 
-public sealed partial class InBetweenSpotsPage : ModeThemedPage
+public sealed partial class SpotsPage : ModeThemedPage
 {
     private readonly string _username;
     private readonly InBetweenSpotService _store;
@@ -36,14 +36,15 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
     private sealed record Choice(string Kind, int Id, string Label, Activity? Activity = null, bool Assignable = true);
     private static T Resolve<T>() where T : notnull => Application.Current!.Handler!.MauiContext!.Services.GetRequiredService<T>();
 
-    public InBetweenSpotsPage(string username)
+    public SpotsPage(string username)
     {
         _username = username;
+        _kindFilter = Preferences.Default.Get("spots_kind_" + username, "All");
         _store = Resolve<InBetweenSpotService>();
         _privacy = Resolve<PrivacyModeService>();
         string saved = Preferences.Default.Get(ViewPreference, "Breakdown");
         _breakdownView = new[] { "Breakdown", "Timeline", "By capability" }.Contains(saved) ? saved : "Breakdown";
-        Title = "In-between spots";
+        Title = "Spots";
         Shell.SetNavBarIsVisible(this, false);
         NavigationPage.SetHasNavigationBar(this, false);
         _status.Text = "Loading spots…";
@@ -56,6 +57,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         base.OnAppearing();
         _pageVisible = true;
         await LoadAsync();
+        await ReclassifyAsync();
         if (!_pageVisible) return;
         if (_clock == null)
         {
@@ -101,7 +103,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
             await LoadChoicesAsync();
             _loadedDate = DateTime.Today;
             Render();
-            if (_activeDesignation != null && !IsReadOnly) await PromptYesterdayAsync();
+            if (!IsReadOnly) foreach (var designation in ActiveDesignations) await PromptYesterdayAsync(designation);
         }
         catch (Exception ex) { _status.Text = "Could not load spots: " + ex.Message; }
         finally { _loading = false; }
@@ -144,10 +146,10 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
 
     private Choice? Find(InBetweenAssignment assignment) => _choices.FirstOrDefault(choice =>
         choice.Kind == assignment.Kind && choice.Id == assignment.ReferenceId);
-    private bool Visible(InBetweenAssignment assignment) => assignment.Kind == "Text" || Find(assignment) != null;
+    private bool Visible(InBetweenAssignment assignment) => assignment.Kind is "Text" or "Designation" || Find(assignment) != null;
 
     private List<InBetweenSpot> VisibleSpots() => _spots.Where(spot =>
-        GameDisplayRules.AllowsVisibility(spot.Visibility, _privacy.GetDisplayMode(_username))).ToList();
+        GameDisplayRules.AllowsVisibility(spot.Visibility, _privacy.GetDisplayMode(_username)) && (_kindFilter == "All" || spot.Kind == _kindFilter)).ToList();
 
     private void Render()
     {
@@ -166,7 +168,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         back.ThemeColor(Button.TextColorProperty, ThemeKey.PageText1);
         SemanticProperties.SetDescription(back, "Back");
         header.Add(back, 0, 0);
-        var title = PageText("In-between spots", 26); title.FontAttributes = FontAttributes.Bold;
+        var title = PageText("Spots", 26); title.FontAttributes = FontAttributes.Bold;
         title.VerticalOptions = LayoutOptions.Center;
         header.Add(title, 1, 0);
         var actions = new HorizontalStackLayout { Spacing = 10, HorizontalOptions = LayoutOptions.End, VerticalOptions = LayoutOptions.Center };
@@ -193,6 +195,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         _status.Text = IsReadOnly ? "View only on this phone or secondary device." : "";
         _status.IsVisible = IsReadOnly;
         _host.Children.Add(_status);
+        _host.Children.Add(KindFilter());
         _host.Children.Add(DesignationHeader());
         _nextHost.Content = NextSpotCard(visible);
         _host.Children.Add(_nextHost);
@@ -286,9 +289,9 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
                     () => CompleteOccurrenceAsync(next.Spot, assignment, today, next.Number, activity), true));
             }
             if (next.Items.Count == 0) actions.Children.Add(Chip("+ Assign", () => EditAssignmentAsync(next.Spot, null, today, next.Number)));
-            if (_activeDesignation is { LinkKind: "Ideas" } ideaDesignation)
+            if (ActiveDesignations.FirstOrDefault(d => Covers(d, next.Spot)) is { LinkKind: "Ideas" } ideaDesignation)
                 actions.Children.Add(Chip("Log idea", () => LogDesignationIdeaAsync(ideaDesignation)));
-            if (_activeDesignation is { LinkKind: "Prompt" } promptDesignation)
+            if (ActiveDesignations.FirstOrDefault(d => Covers(d, next.Spot)) is { LinkKind: "Prompt" } promptDesignation)
                 actions.Children.Add(Chip("Open linked prompt", () => OpenDesignationPromptAsync(promptDesignation)));
         }
         actions.Children.Add(Link(IsReadOnly ? "View spot" : "Edit spot", () => ShowSpotDayAsync(next.Spot, today)));
@@ -375,7 +378,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
             {
                 var spot = spots[row];
                 grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                var name = Text(Safe(spot.Name), 13);
+                var name = Text(Safe(spot.Name) + (_kindFilter == "All" ? " · " + spot.Kind : ""), 13);
                 name.Margin = new Thickness(8, 5); name.VerticalOptions = LayoutOptions.Center;
                 grid.Add(name, 0, row + 1);
                 for (int day = 0; day < 7; day++)
@@ -419,7 +422,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         foreach (var item in _choices.Where(c => c.Assignable))
         {
             if (phone && item.Kind == "Prompt")
-                candidates.Add(new(item, 0, 8, "Phone OK · prompt"));
+                candidates.Add(new(item, spot.Kind == "Whilst" ? 4 : 0, 8, "Phone OK · prompt"));
             else if (item.Kind == "Task")
             {
                 bool writing = System.Text.RegularExpressions.Regex.IsMatch(item.Label,
@@ -431,7 +434,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
                 else if (write) candidates.Add(new(item, phone ? 1 : 0, 32, "Can write · task"));
             }
             else if (item.Kind == "Audio" && (spot.Allows & (1 | 4)) != 0)
-                candidates.Add(new(item, phone ? 2 : 0, 4, (spot.Allows & 4) != 0 ? "Audio only · audio" : "Hands free · audio"));
+                candidates.Add(new(item, spot.Kind == "Whilst" ? -1 : phone ? 2 : 0, 4, (spot.Allows & 4) != 0 ? "Audio only · audio" : "Hands free · audio"));
         }
         var ordered = candidates.Where(c => FitWarning(spot, c.Requires).Length == 0)
             .OrderBy(c => c.Rank).ThenBy(c => c.Item.Label, StringComparer.OrdinalIgnoreCase).ToList();
@@ -711,7 +714,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         spotCell.Add(new Border { Content = visual, Padding = 8, WidthRequest = 52, HeightRequest = 52, StrokeThickness = 0, VerticalOptions = LayoutOptions.Center,
             StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 10 } }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondarySurface), 0, 0);
-        var spotName = Text(Safe(spot.Name), 15); spotName.FontAttributes = FontAttributes.Bold;
+        var spotName = Text(Safe(spot.Name) + (_kindFilter == "All" ? " · " + spot.Kind : ""), 15); spotName.FontAttributes = FontAttributes.Bold;
         spotCell.Add(new VerticalStackLayout { Spacing = 3, VerticalOptions = LayoutOptions.Center, Children = { spotName, Text(ShortDays(spot.Days), 12) } }, 1, 0);
         string time = spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime";
         var timeCell = Text(time, 13);
@@ -834,7 +837,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
     {
         int weekday = Enumerable.Range(0, 7).First(i => (day & (1 << i)) != 0);
         string date = DayKey(WeekStart.AddDays(weekday));
-        var designation = _designations.FirstOrDefault(d => InBetweenSpotService.Applies(d, date));
+        var designation = _designations.FirstOrDefault(d => InBetweenSpotService.Applies(d, date) && Covers(d, spot));
         if (designation != null && !_exceptions.Any(e => e.DesignationId == designation.Id && e.SpotId == spot.Id))
             return [new InBetweenAssignment { Id = -designation.Id, Username = _username, SpotId = spot.Id,
                 Kind = "Designation", Text = designation.Text, Days = spot.Days }];
@@ -857,7 +860,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         if (!string.IsNullOrWhiteSpace(spot.ImagePath) && File.Exists(imagePath))
             row.Add(new Image { Source = imagePath, WidthRequest = 44, HeightRequest = 44, Aspect = Aspect.AspectFit }, 0, 0);
         else if (!string.IsNullOrWhiteSpace(spot.Icon)) row.Add(Text(Safe(spot.Icon), 24), 0, 0);
-        var name = Text(Safe(spot.Name), compact ? 16 : 18);
+        var name = Text(Safe(spot.Name) + (_kindFilter == "All" ? " · " + spot.Kind : ""), compact ? 16 : 18);
         name.FontAttributes = FontAttributes.Bold;
         row.Add(name, 1, 0);
         return row;
@@ -1062,7 +1065,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         body.Children.Add(Text($"{DayNames(spot.Days)} · {spot.Times} × {spot.Minutes} min"));
         body.Children.Add(CapabilityIcons(spot.Allows));
         if (spot.Notes.Length > 0) body.Children.Add(Text(Safe(spot.Notes)));
-        if (_activeDesignation is { } current && !_exceptions.Any(e => e.DesignationId == current.Id && e.SpotId == spot.Id))
+        if (ActiveDesignations.FirstOrDefault(d => Covers(d, spot)) is { } current && !_exceptions.Any(e => e.DesignationId == current.Id && e.SpotId == spot.Id))
             body.Children.Add(Text("Per-spot assignments paused for this designation.", 12));
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         actions.Children.Add(Action(IsReadOnly ? "View details" : "Edit", () => IsReadOnly
@@ -1097,6 +1100,8 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
     {
         var body = new VerticalStackLayout { Spacing = 8 };
         if (day.HasValue) body.Children.Add(Text($"{(DayOfWeek)day.Value} · recurring spot settings apply to all scheduled days."));
+        var kind = Picker(body, "Kind", ["In-between", "Whilst"], existing?.Kind == "Whilst" ? 1 : 0);
+        body.Children.Add(Text(KindHints, 12));
         var name = Field(body, "Name", existing?.Name ?? "");
         var icon = Field(body, "Icon (optional emoji)", existing?.Icon ?? "");
         string imagePath = existing?.ImagePath ?? "";
@@ -1128,7 +1133,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
         var visibility = Picker(body, "Visibility", ["Private", "Public", "Both"], existing?.Visibility ?? 0);
         if (existing != null)
         {
-            if (_activeDesignation is { } current && !_exceptions.Any(e => e.DesignationId == current.Id && e.SpotId == existing.Id))
+            if (ActiveDesignations.FirstOrDefault(d => Covers(d, existing)) is { } current && !_exceptions.Any(e => e.DesignationId == current.Id && e.SpotId == existing.Id))
                 body.Children.Add(Text("These per-spot assignments are paused while the single designation is active.", 13));
             body.Children.Add(Text("Assignments for " + (day.HasValue ? ((DayOfWeek)day.Value).ToString() : "all days"), 18));
             body.Children.Add(Text("Assignments save independently of the recurring spot settings.", 12));
@@ -1151,7 +1156,7 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
             if (!int.TryParse(times.Text, out int count) || !int.TryParse(minutes.Text, out int duration))
                 throw new InvalidOperationException("Times and minutes must be whole numbers.");
             await _store.SaveAsync(new InBetweenSpot { Id = existing?.Id ?? 0, Username = _username,
-                Name = name.Text?.Trim() ?? "", Icon = icon.Text?.Trim() ?? "", ImagePath = imagePath,
+                Kind = kind.SelectedIndex == 1 ? "Whilst" : "In-between", Name = name.Text?.Trim() ?? "", Icon = icon.Text?.Trim() ?? "", ImagePath = imagePath,
                 Days = days(), Times = count, Minutes = duration,
                 MinuteOfDay = useTime.IsChecked ? (int)time.Time.TotalMinutes : null,
                 Allows = allows(), Notes = notes.Text ?? "", Visibility = visibility.SelectedIndex });
@@ -1322,8 +1327,8 @@ public sealed partial class InBetweenSpotsPage : ModeThemedPage
             if (!button.IsEnabled) return;
             button.IsEnabled = false;
             try { await action(); }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"In-between spots: {ex}");
-                if (Application.Current?.MainPage is { } page) await page.DisplayAlert("In-between spots", "The action could not be completed. Please try again.", "OK"); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Spots: {ex}");
+                if (Application.Current?.MainPage is { } page) await page.DisplayAlert("Spots", "The action could not be completed. Please try again.", "OK"); }
             finally { button.IsEnabled = true; }
         };
         return button;

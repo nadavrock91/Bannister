@@ -423,11 +423,11 @@ internal static class QuickAccessMenuButton
         void ShowTopLevel()
         {
             list.Children.Clear();
-            var spots = Button("In-between spots");
+            var spots = Button("Spots");
             spots.Clicked += async (_, _) =>
             {
                 if (popup != null) await popup.CloseAsync();
-                done.TrySetResult(() => page.Navigation.PushAsync(new InBetweenSpotsPage(username)));
+                done.TrySetResult(() => page.Navigation.PushAsync(new SpotsPage(username)));
             };
             list.Children.Add(spots);
             AddAction(list, "➕ Add new quick access action", () => AddAsync(page, service, username));

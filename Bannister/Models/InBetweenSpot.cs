@@ -7,6 +7,7 @@ public sealed class InBetweenSpot
 {
     [PrimaryKey, AutoIncrement] public int Id { get; set; }
     [Indexed] public string Username { get; set; } = "";
+    public string Kind { get; set; } = "In-between";
     public string Name { get; set; } = "";
     public string ImagePath { get; set; } = "";
     public string Icon { get; set; } = "";
@@ -56,6 +57,7 @@ public sealed class InBetweenDesignation
     public string ActualEndDay { get; set; } = "";
     public string Outcome { get; set; } = "";
     public string EndReason { get; set; } = "";
+    public string Scope { get; set; } = "All";
     public string LinkKind { get; set; } = "";
     public int LinkId { get; set; }
 }

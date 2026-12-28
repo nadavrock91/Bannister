@@ -13,15 +13,16 @@ public sealed class InBetweenSpotService(DatabaseService db)
     public async Task StartDesignationAsync(InBetweenDesignation designation, IReadOnlyCollection<int> exceptionSpotIds, string replacementReason)
     {
         Writable();
+        if (designation.Scope is not ("All" or "In-between" or "Whilst")) throw new InvalidOperationException("Choose a designation scope.");
         if (string.IsNullOrWhiteSpace(designation.Text) || designation.StartDay != DayKey(DateTime.Today) ||
             !DateTime.TryParseExact(designation.EndDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var end) || end.Date < DateTime.Today)
             throw new InvalidOperationException("Enter a designation and an end date on or after today.");
         await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
         {
-            var previous = connection.Table<InBetweenDesignation>().Where(d => d.Username == designation.Username && d.ActualEndDay == "")
-                .ToList().FirstOrDefault(d => d.EndDay.CompareTo(designation.StartDay) >= 0);
-            if (previous != null)
+            var overlapping = connection.Table<InBetweenDesignation>().Where(d => d.Username == designation.Username && d.ActualEndDay == "")
+                .ToList().Where(d => d.EndDay.CompareTo(designation.StartDay) >= 0 && (d.Scope == "All" || designation.Scope == "All" || d.Scope == designation.Scope)).ToList();
+            foreach (var previous in overlapping)
             {
                 if (string.IsNullOrWhiteSpace(replacementReason)) throw new InvalidOperationException("Give a reason for replacing the current designation.");
                 previous.ActualEndDay = DayKey(DateTime.Today.AddDays(-1));
@@ -56,6 +57,8 @@ public sealed class InBetweenSpotService(DatabaseService db)
         if (!DateTime.TryParseExact(endDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var end) || end.Date <= DateTime.Today)
             throw new InvalidOperationException("Choose a future end date.");
+        var others = await ReadAsync<InBetweenDesignation>(designation.Username);
+        if (others.Any(d => d.Id != designation.Id && d.ActualEndDay.Length == 0 && d.EndDay.CompareTo(designation.StartDay) >= 0 && (d.Scope == "All" || designation.Scope == "All" || d.Scope == designation.Scope))) throw new InvalidOperationException("Another designation already covers these spots.");
         designation.EndDay = endDay;
         designation.ActualEndDay = "";
         designation.Outcome = "";
@@ -163,7 +166,7 @@ public sealed class InBetweenSpotService(DatabaseService db)
                 bool exception = designation != null && connection.Table<InBetweenDesignationException>().Any(e =>
                     e.DesignationId == designation.Id && e.SpotId == completion.SpotId);
                 if (spot == null || designation == null || exception || designation.Username != completion.Username ||
-                    spot.Username != completion.Username || !Applies(designation, completion.Day) ||
+                    spot.Username != completion.Username || (designation.Scope != "All" && designation.Scope != spot.Kind) || !Applies(designation, completion.Day) ||
                     completion.OccurrenceNumber < 1 || completion.OccurrenceNumber > spot.Times ||
                     (spot.Days & DayBit(date.DayOfWeek)) == 0)
                     throw new InvalidOperationException("This designation is no longer scheduled for this occurrence.");
@@ -196,6 +199,7 @@ public sealed class InBetweenSpotService(DatabaseService db)
     public async Task SaveAsync(InBetweenSpot spot)
     {
         Writable();
+        if (spot.Kind is not ("In-between" or "Whilst")) throw new InvalidOperationException("Choose a spot kind.");
         if (string.IsNullOrWhiteSpace(spot.Name) || spot.Days is < 1 or > 127 || spot.Times is < 1 or > 100 || spot.Minutes is < 1 or > 1440)
             throw new InvalidOperationException("Enter a name, at least one weekday, 1–100 occurrences and 1–1440 minutes.");
         var connection = await db.GetConnectionAsync();
