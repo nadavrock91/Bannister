@@ -729,14 +729,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
                 await DisplayAlert("Mode changed", "Choose a game visible in the current mode.", "OK");
                 return;
             }
-            if (await ContextGameQuickInterview.ShowAsync(this, game))
-            {
-                _pointGameFilter = game.GameId;
-                _pointGameFilterIsNoGame = false;
-                _pointCategoryFilter = null;
-                _pointCategoryFilterIsNoCategory = false;
-                await RefreshAsync();
-            }
+            await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
+                _auth.CurrentUsername, "context-game-interview:" + game.GameId,
+                "Interview about this system", "Ask questions about my abilities, limitations and next steps in the selected system.",
+                TargetGameId: game.GameId, EvidenceGameId: game.GameId)));
         };
     }
 
@@ -753,7 +749,10 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         }
     }
     private Task StartInterviewAsync(Companion companion, List<Game> games) =>
-        RunConsultJarvisAsync(() => CreateConsultJarvisEngine().StartInterviewAsync(companion, games));
+        Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
+            _auth.CurrentUsername, "context-game-interview", "Discuss my development and next steps",
+            "Interview me about my demonstrated abilities, limitations and next steps. Use the selected evidence and ask useful questions.",
+            TargetGameId: _pointGameFilter, EvidenceGameId: _pointGameFilterIsNoGame ? "" : _pointGameFilter)));
     private Task ContinueInterviewAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>
         RunConsultJarvisAsync(() => CreateConsultJarvisEngine().ContinueInterviewAsync(companion, interview, scope, games));
     private List<CompanionDataPoint> FilterCurrentlyDisplayedPoints(IEnumerable<CompanionDataPoint> points) =>

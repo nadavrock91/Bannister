@@ -40,28 +40,27 @@ public static partial class ConsultJarvisFlow
         .DistinctBy(g => g.GameId, StringComparer.OrdinalIgnoreCase).ToList();
     internal static async Task<Func<string, string>> RedactorAsync(ModeThemedPage page, string username)
     {
-        var activities = await Resolve<ActivityService>(page).GetActivitiesIncludingInactiveAsync(username);
-        var hidden = activities.Where(a => a.IsImageOnly && !string.IsNullOrWhiteSpace(a.Name)).OrderByDescending(a => a.Name.Length).ToList();
-        return text =>
+        using var timing = new ConsultJarvisTiming("privacy snapshot");
+        var db = Resolve<DatabaseService>(page);
+        var hidden = await timing.MeasureAsync("query image-only IDs/names (no images)", () => Task.Run(async () =>
         {
-            foreach (var activity in hidden)
-            {
-                string replacement = $"[PRIVATE_REF:{activity.Id}]";
-                var parts = System.Text.RegularExpressions.Regex.Split(text,
-                    "(\\[PRIVATE_REF:\\d+\\]|\\b(?:addPoint|addPriority|addGame|addCategory|setPriority|archivePoint|updatePoint)\\s*\\[\\s*\\d+\\s*\\]\\s*=|\"(?:[^\"\\\\]|\\\\.)*\"\\s*:|BEGIN RECOMMENDATION|END RECOMMENDATION|\\b\\d+\\b)",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                for (int index = 0; index < parts.Length; index += 2)
-                {
-                    string normalized = activity.Name.Replace('_', ' ');
-                    foreach (string variant in new[] { activity.Name, normalized,
-                        System.Text.Json.JsonSerializer.Serialize(activity.Name)[1..^1], System.Text.Json.JsonSerializer.Serialize(normalized)[1..^1],
-                        activity.Name.Replace("\\", "\\\\").Replace("\"", "\\\""), normalized.Replace("\\", "\\\\").Replace("\"", "\\\"") }
-                        .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct().OrderByDescending(name => name.Length))
-                        parts[index] = parts[index].Replace(variant, replacement, StringComparison.OrdinalIgnoreCase);
-                }
-                text = string.Concat(parts);
-            }
-            return text;
-        };
+            var conn = await db.GetConnectionAsync();
+            var columns = await conn.GetTableInfoAsync("game_activities");
+            if (columns.Count == 0)
+                throw new ConsultJarvisServiceException("Consult Jarvis needs activity privacy data. Please sync from your primary device and retry.");
+            // A legacy snapshot without the privacy flag is treated conservatively: redact all names.
+            bool hasFlag = columns.Any(c => c.Name.Equals("IsImageOnly", StringComparison.OrdinalIgnoreCase));
+            return await conn.QueryAsync<JarvisPrivateName>("SELECT Id, Name FROM game_activities WHERE Username = ?" +
+                (hasFlag ? " AND IsImageOnly = 1" : ""), username);
+        }));
+        timing.Info($"private names={hidden.Count}; image/thumbnail loads=0");
+        return await timing.MeasureAsync("prepare privacy matcher", () => Task.Run(() =>
+            ConsultJarvisRedactor.Create(hidden.Select(a => (a.Id, a.Name)))));
+    }
+
+    public sealed class JarvisPrivateName
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = "";
     }
 }

@@ -14,9 +14,20 @@ public sealed class ConsultJarvisSession
     public string SourceGame { get; set; } = "*";
     public bool IncludeFocus { get; set; }
     public bool EvidenceInitialized { get; set; }
+    public bool SelectAllEvidence { get; set; }
+    public bool ExpandEvidence { get; set; }
+    public List<int> ExcludedPointIds { get; set; } = [];
     public List<int> PointIds { get; set; } = [];
     public int InterviewId { get; set; }
     public bool DataSaved { get; set; }
+
+    public ConsultJarvisSession Snapshot()
+    {
+        var copy = (ConsultJarvisSession)MemberwiseClone();
+        copy.PointIds = PointIds.ToList();
+        copy.ExcludedPointIds = ExcludedPointIds.ToList();
+        return copy;
+    }
 }
 
 public static class ConsultJarvisSessionStore

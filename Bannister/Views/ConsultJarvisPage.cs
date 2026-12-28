@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Diagnostics;
 using Bannister.Models;
 using Bannister.Services;
 
@@ -17,7 +18,8 @@ namespace Bannister.Views;
 public sealed record ConsultJarvisRequest(string Username, string SessionKey, string Topic, string Context,
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
-    IReadOnlyList<int>? PointIds = null, string? EvidenceGameId = null, bool IncludeFocus = false);
+    IReadOnlyList<int>? PointIds = null, string? EvidenceGameId = null, bool IncludeFocus = false,
+    Func<Task<string>>? LoadContext = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -33,6 +35,19 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     private readonly ConsultJarvisRequest _request;
     private readonly VerticalStackLayout _body = new() { Padding = 18, Spacing = 12 };
     private readonly Label _status = PageText("");
+    private readonly Label _loadingStep = PageText("Loading session...", 16);
+    private readonly ProgressBar _progress = new();
+    private readonly ActivityIndicator _spinner = new() { IsRunning = true };
+    private readonly VerticalStackLayout _loadingPanel = new() { Spacing = 10 };
+    private Button _retry = null!;
+    private const int EvidencePageSize = 30;
+    private int _evidencePage = 1;
+    private int _evidenceTotal;
+    private Dictionary<int, string> _evidenceText = [];
+    private CancellationTokenSource? _saveDelay;
+    private readonly SemaphoreSlim _draftWrites = new(1, 1);
+    private readonly Stopwatch _shellWatch = Stopwatch.StartNew();
+    private bool _reportedShell;
     private ConsultJarvisSession _draft = new();
     private Companion _persona = new();
     private CompanionInterview? _interview;
@@ -49,95 +64,234 @@ public sealed class ConsultJarvisPage : ModeThemedPage
 
     public ConsultJarvisPage(ConsultJarvisRequest request)
     {
+        using var timing = new ConsultJarvisTiming("page constructor");
         _request = request; Title = "Consult Jarvis";
-        Content = new ScrollView { Content = _body };
-        _body.Children.Add(_status);
+        _progress.ThemeColor(ProgressBar.ProgressColorProperty, ThemeKey.ButtonPrimaryBackground);
+        _spinner.ThemeColor(ActivityIndicator.ColorProperty, ThemeKey.PageText1);
+        _retry = Action("Retry", InitializeAsync); _retry.IsVisible = false;
+        _loadingPanel.Children.Add(_loadingStep); _loadingPanel.Children.Add(_progress);
+        _loadingPanel.Children.Add(_spinner); _loadingPanel.Children.Add(_retry);
+        _body.IsVisible = false;
+        Content = new ScrollView { Content = new VerticalStackLayout { Padding = 16, Spacing = 12,
+            Children = { PageText("Consult Jarvis", 24), _status, _loadingPanel, _body } } };
+        _loadingStep.Loaded += (_, _) =>
+        {
+            if (_reportedShell) return;
+            _reportedShell = true;
+            Debug.WriteLine($"[Consult Jarvis timing] loading shell Loaded: {_shellWatch.Elapsed.TotalMilliseconds:F1} ms since construction");
+        };
+        timing.Info("shell constructed; no database, prompt or image loading in constructor");
     }
 
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        await InitializeAsync();
+    }
+
+    protected override async void OnDisappearing()
+    {
+        base.OnDisappearing();
+        _saveDelay?.Cancel();
+        if (_initialized) await SaveAsync();
+    }
+
+    private void Loading(string step, double progress)
+    {
+        _body.IsVisible = false; _loadingPanel.IsVisible = true; _retry.IsVisible = false;
+        _spinner.IsRunning = true; _spinner.IsVisible = true;
+        _progress.IsVisible = true; _progress.Progress = progress;
+        _loadingStep.Text = $"Step {Math.Clamp((int)Math.Round(progress * 6) + 1, 1, 6)} of 6: {step}";
+    }
+
+    private void LoadError(Exception ex)
+    {
+        System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Loading failed: {ex.GetType().Name}");
+        _body.IsVisible = false; _loadingPanel.IsVisible = true;
+        _spinner.IsRunning = false; _spinner.IsVisible = false; _progress.IsVisible = false;
+        _loadingStep.Text = "Consult Jarvis could not finish loading. Please retry.";
+        _status.Text = ex is ConsultJarvisServiceException ? ex.Message : "Loading failed. Your saved draft has been kept.";
+        _retry.IsVisible = true;
+    }
+
+    private async Task InitializeAsync()
+    {
         if (_loading) return;
         _loading = true;
+        using var timing = new ConsultJarvisTiming(_request.SessionKey == "in-between-designation" ? "designation open" :
+            _request.SessionKey.StartsWith("context-game-interview", StringComparison.Ordinal) ? "Context interview open" : "page open");
         try
         {
             var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username);
             if (_initialized && mode == _mode) return;
+            Loading("Loading session...", 0);
+            // Yield one frame before dispatching any I/O or CPU work.
+            await Task.Delay(16);
             _mode = mode;
             string key = _request.SessionKey + ":" + _mode;
             if (_key != key) { _interview = null; _apply = null; }
             _key = key;
-            _redact = await ConsultJarvisFlow.RedactorAsync(this, _request.Username);
-            _draft = await ConsultJarvisSessionStore.ReadAsync(_request.Username, _key) ?? Fresh();
-            var allGames = await ConsultJarvisFlow.GamesAsync(this, _request.Username);
+            var saved = await timing.MeasureAsync("session draft load", () => Task.Run(() =>
+                ConsultJarvisSessionStore.ReadAsync(_request.Username, _key)));
+            _draft = saved ?? Fresh();
+            Loading("Preparing privacy...", 0.15);
+            _redact = await timing.MeasureAsync("privacy snapshot", () => ConsultJarvisFlow.RedactorAsync(this, _request.Username));
+            if (saved == null && _request.LoadContext != null)
+            {
+                Loading("Preparing page context...", 0.25);
+                _draft.Context = await timing.MeasureAsync("page context generation", _request.LoadContext);
+            }
+            await timing.MeasureAsync("redact saved fields", () => Task.Run(() =>
+            {
+                _draft.Topic = _redact(_draft.Topic); _draft.Context = _redact(_draft.Context);
+                _draft.Conversation = _redact(_draft.Conversation); _draft.Answer = _redact(_draft.Answer);
+                return true;
+            }));
+            Loading("Loading systems...", 0.35);
+            var allGames = await timing.MeasureAsync("game metadata query", () => Task.Run(() => ConsultJarvisFlow.GamesAsync(this, _request.Username)));
             _games = GameDisplayRules.Apply(allGames, _mode);
+            if (_draft.SourceGame is not ("*" or "") && !_games.Any(g => g.GameId == _draft.SourceGame))
+                _draft.SourceGame = "*";
+            timing.Info($"game metadata={allGames.Count}; visible={_games.Count}; image/thumbnail decodes=0; Focus Context deferred until Copy");
             if (_draft.TargetGameId != null && !_games.Any(g => g.GameId == _draft.TargetGameId)) _draft.TargetGameId = null;
+            Loading("Loading Context Game...", 0.5);
             try
             {
-                _persona = (await Service.EnsureSinglePersonaAsync(_request.Username)).Persona;
-                var byId = allGames.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
-                _points = (await Service.GetPointsAsync(_request.Username, _persona.Id))
-                    .Where(p => CompanionService.IsVisibleInDisplayMode(p, byId, _mode)).ToList();
+                _persona = (await timing.MeasureAsync("Context Game persona", () => Task.Run(() => Service.EnsureSinglePersonaAsync(_request.Username)))).Persona;
+                timing.Info($"persona avatar bytes read={_persona.AvatarImage?.Length ?? 0}; avatar not decoded or displayed");
             }
             catch (Exception ex) when (ex is not ConsultJarvisServiceException && ReadOnly)
-            { _persona = new Companion { Nickname = "Context assistant" }; _points = []; }
+            { _persona = new Companion { Nickname = "Context assistant" }; }
             if (!_draft.EvidenceInitialized)
-            { _draft.PointIds = _points.Select(p => p.Id).ToList(); _draft.EvidenceInitialized = true; }
-            Render();
-            _initialized = true;
+            { _draft.SelectAllEvidence = _request.PointIds == null; _draft.EvidenceInitialized = true; }
+            await FetchEvidenceAsync(1, timing);
+            if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) != _mode)
+                throw new InvalidOperationException("Display mode changed during loading.");
+            timing.Measure("build controls and evidence rows", Render);
+            _initialized = true; _status.Text = "";
         }
-        catch (Exception ex)
+        catch (Exception ex) { _initialized = false; LoadError(ex); }
+        finally { _loading = false; }
+    }
+
+    private IReadOnlyList<int>? RequestedEvidenceIds => _draft.ExpandEvidence ? null : _request.PointIds;
+
+    private async Task FetchEvidenceAsync(int page, ConsultJarvisTiming timing)
+    {
+        Loading("Loading data points...", 0.65);
+        var result = _persona.Id == 0 ? (Points: new List<CompanionDataPoint>(), Total: 0) :
+            await timing.MeasureAsync("scoped evidence query", () => Task.Run(() => Service.GetConsultEvidencePageAsync(
+                _request.Username, _persona.Id, _mode, _draft.SourceGame, page, EvidencePageSize, RequestedEvidenceIds)));
+        _points = result.Points; _evidenceTotal = result.Total;
+        _evidencePage = Math.Clamp(page, 1, Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize));
+        timing.Info($"points fetched={_points.Count}; matching={_evidenceTotal}; systems in page={_points.Select(p => p.GameId).Distinct().Count()}; scoped={_draft.SourceGame != "*"}; restricted IDs={RequestedEvidenceIds?.Count ?? -1}");
+        Loading($"Preparing evidence ({_points.Count} of {_evidenceTotal})...", 0.85);
+        _evidenceText = await timing.MeasureAsync("visibility-filtered evidence redaction", () => Task.Run(() =>
+            _points.ToDictionary(p => p.Id, p => _redact($"DP{p.Id} / P{p.Priority}: {p.Text}"))));
+    }
+
+    private async Task LoadEvidenceAsync(int page)
+    {
+        if (_loading) return;
+        _loading = true;
+        using var timing = new ConsultJarvisTiming("evidence page/filter");
+        try
         {
-            System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Page initialization failed: {ex}");
-            _status.Text = _redact(ex.Message);
+            await FetchEvidenceAsync(page, timing);
+            if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) != _mode)
+                throw new InvalidOperationException("Display mode changed during loading.");
+            timing.Measure("build evidence UI", Render);
         }
+        catch (Exception ex) { _initialized = false; LoadError(ex); }
         finally { _loading = false; }
     }
 
     private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context),
         TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.IncludeFocus,
-        PointIds = _request.PointIds?.ToList() ?? [], EvidenceInitialized = _request.PointIds != null };
+        PointIds = _request.PointIds?.ToList() ?? [], SelectAllEvidence = _request.PointIds == null, EvidenceInitialized = true };
     private async Task SaveAsync()
     {
-        try { await ConsultJarvisSessionStore.SaveAsync(_request.Username, _key, _draft); }
+        var snapshot = _draft.Snapshot(); var key = _key;
+        await _draftWrites.WaitAsync();
+        try { await Task.Run(() => ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot)); }
         catch (Exception ex) { _status.Text = "Draft could not be saved: " + _redact(ex.Message); }
+        finally { _draftWrites.Release(); }
     }
-    private List<CompanionDataPoint> SelectedPoints() => _points.Where(p => _draft.PointIds.Contains(p.Id) &&
-        (_draft.SourceGame == "*" || (_draft.SourceGame.Length == 0 ? string.IsNullOrEmpty(p.GameId) : p.GameId == _draft.SourceGame))).ToList();
+    private async Task<List<CompanionDataPoint>> SelectedPointsAsync(ConsultJarvisTiming timing)
+    {
+        var selected = new List<CompanionDataPoint>();
+        IReadOnlyList<int>? ids = _draft.SelectAllEvidence ? RequestedEvidenceIds :
+            (RequestedEvidenceIds == null ? _draft.PointIds.ToArray() : _draft.PointIds.Intersect(RequestedEvidenceIds).ToArray());
+        var excluded = _draft.ExcludedPointIds.ToHashSet();
+        int page = 1, total;
+        do
+        {
+            var result = await timing.MeasureAsync("selected evidence prompt batch", () => Task.Run(() =>
+                Service.GetConsultEvidencePageAsync(_request.Username, _persona.Id, _mode, _draft.SourceGame, page, 200, ids)));
+            total = result.Total;
+            selected.AddRange(result.Points.Where(p => !_draft.SelectAllEvidence || !excluded.Contains(p.Id)));
+            page++;
+        } while ((page - 1) * 200 < total);
+        timing.Info($"prompt points={selected.Count}; systems={selected.Select(p => p.GameId).Distinct().Count()}");
+        return selected;
+    }
 
     private void Render()
     {
         _body.Children.Clear();
-        _body.Children.Add(PageText("Consult Jarvis", 24)); _body.Children.Add(_status);
+        _body.IsVisible = true; _loadingPanel.IsVisible = false; _spinner.IsRunning = false;
         _body.Children.Add(PageText(ReadOnly ? "Copy prompts and keep a local draft here. Import points and apply recommendations on the primary device." :
             "Discussion → conversation → extraction → review. Drafts are saved in app data.", 14));
         Field("Topic", _draft.Topic, value => _draft.Topic = value);
         Field("Page context", _draft.Context, value => _draft.Context = value);
-        _body.Children.Add(Action("Refresh page context", async () => { _draft.Context = _redact(_request.Context); await SaveAsync(); Render(); }));
+        _body.Children.Add(Action("Refresh page context", async () =>
+        {
+            using var timing = new ConsultJarvisTiming("refresh page context");
+            string context = _request.LoadContext == null ? _request.Context : await timing.MeasureAsync("page context generation", _request.LoadContext);
+            _draft.Context = await Task.Run(() => _redact(context)); await SaveAsync(); Render();
+        }));
         var sourceIds = new[] { "*", "" }.Concat(_games.Select(g => g.GameId)).ToList();
         var source = Pick("Include data points from", new[] { "All visible systems", "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
             Math.Max(0, sourceIds.IndexOf(_draft.SourceGame)));
-        source.SelectedIndexChanged += async (_, _) => { _draft.SourceGame = sourceIds[Math.Max(0, source.SelectedIndex)]; await SaveAsync(); Render(); };
+        source.SelectedIndexChanged += async (_, _) => { _draft.SourceGame = sourceIds[Math.Max(0, source.SelectedIndex)]; await SaveAsync(); await LoadEvidenceAsync(1); };
         var target = Pick("Import data points to", new[] { "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
             Math.Max(0, _games.FindIndex(g => g.GameId == _draft.TargetGameId) + 1));
         target.SelectedIndexChanged += async (_, _) => { _draft.TargetGameId = target.SelectedIndex > 0 ? _games[target.SelectedIndex - 1].GameId : null; await SaveAsync(); };
         var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
         focus.CheckedChanged += async (_, args) => { _draft.IncludeFocus = args.Value; await SaveAsync(); };
         _body.Children.Add(new HorizontalStackLayout { Children = { focus, PageText("Include active Focus Context (no per-point visibility)", 13) } });
-        _body.Children.Add(PageText("Evidence checklist", 18));
-        var all = Action("Check all visible points", async () =>
-        { foreach (var p in ScopedPoints()) if (!_draft.PointIds.Contains(p.Id)) _draft.PointIds.Add(p.Id); await SaveAsync(); Render(); });
-        var none = Action("Uncheck all", async () => { _draft.PointIds.Clear(); await SaveAsync(); Render(); });
-        _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { all, none } });
-        foreach (var point in ScopedPoints())
+        _body.Children.Add(PageText($"Evidence checklist / {_evidenceTotal} matching points", 18));
+        if (_request.PointIds != null)
         {
-            var check = new CheckBox { IsChecked = _draft.PointIds.Contains(point.Id) };
+            var expand = new CheckBox { IsChecked = _draft.ExpandEvidence };
+            expand.CheckedChanged += async (_, args) => { _draft.ExpandEvidence = args.Value; await SaveAsync(); await LoadEvidenceAsync(1); };
+            _body.Children.Add(new HorizontalStackLayout { Children = { expand, PageText("Show all points in the chosen system", 14) } });
+        }
+        var all = Action("Check all matching points", async () =>
+        { _draft.SelectAllEvidence = true; _draft.ExcludedPointIds.Clear(); _draft.PointIds.Clear(); await SaveAsync(); Render(); });
+        var none = Action("Uncheck all", async () =>
+        { _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear(); await SaveAsync(); Render(); });
+        _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { all, none } });
+        var checkedIds = _draft.PointIds.ToHashSet(); var excludedIds = _draft.ExcludedPointIds.ToHashSet();
+        foreach (var point in _points)
+        {
+            var check = new CheckBox { IsChecked = _draft.SelectAllEvidence ? !excludedIds.Contains(point.Id) : checkedIds.Contains(point.Id) };
             check.CheckedChanged += async (_, args) =>
-            { _draft.PointIds.Remove(point.Id); if (args.Value) _draft.PointIds.Add(point.Id); await SaveAsync(); };
+            {
+                _draft.PointIds.Remove(point.Id); _draft.ExcludedPointIds.Remove(point.Id);
+                if (_draft.SelectAllEvidence && !args.Value) _draft.ExcludedPointIds.Add(point.Id);
+                else if (!_draft.SelectAllEvidence && args.Value) _draft.PointIds.Add(point.Id);
+                await SaveAsync();
+            };
             var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
-            row.Add(check, 0, 0); row.Add(PageText(_redact($"DP{point.Id} · P{point.Priority} · {point.Text}"), 14), 1, 0);
+            row.Add(check, 0, 0); row.Add(PageText(_evidenceText[point.Id], 14), 1, 0);
             _body.Children.Add(row);
         }
+        var paging = new HorizontalStackLayout { Spacing = 8 };
+        var previous = Action("Previous", () => LoadEvidenceAsync(_evidencePage - 1)); previous.IsEnabled = _evidencePage > 1;
+        var next = Action("Next", () => LoadEvidenceAsync(_evidencePage + 1)); next.IsEnabled = _evidencePage * EvidencePageSize < _evidenceTotal;
+        paging.Children.Add(previous); paging.Children.Add(PageText($"Page {_evidencePage} of {Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize)}")); paging.Children.Add(next);
+        _body.Children.Add(paging);
         _body.Children.Add(Action("Step 1 · Copy discussion prompt", CopyDiscussionAsync));
         Field("Step 2 · Paste the complete conversation", _draft.Conversation, value => _draft.Conversation = value, 160);
         _body.Children.Add(Action("Copy extraction prompt", CopyExtractionAsync));
@@ -148,19 +302,10 @@ public sealed class ConsultJarvisPage : ModeThemedPage
         {
             if (!await CheckModeAsync()) return;
             if (!await DisplayAlert("New discussion", "Replace this device's current draft with a new discussion?", "Start new", "Cancel")) return;
-            if (!ReadOnly || _persona.Id > 0)
-            {
-                var gamesById = (await ConsultJarvisFlow.GamesAsync(this, _request.Username)).ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
-                _points = (await Service.GetPointsAsync(_request.Username, _persona.Id))
-                    .Where(point => CompanionService.IsVisibleInDisplayMode(point, gamesById, _mode)).ToList();
-            }
-            _draft = Fresh(); _draft.PointIds = _request.PointIds?.Where(id => _points.Any(p => p.Id == id)).ToList() ?? _points.Select(p => p.Id).ToList(); _draft.EvidenceInitialized = true;
-            _interview = null; await SaveAsync(); Render();
+            _draft = Fresh(); _interview = null;
+            await SaveAsync(); await LoadEvidenceAsync(1);
         }));
     }
-
-    private IEnumerable<CompanionDataPoint> ScopedPoints() => _points.Where(p => _draft.SourceGame == "*" ||
-        (_draft.SourceGame.Length == 0 ? string.IsNullOrEmpty(p.GameId) : p.GameId == _draft.SourceGame));
 
     private async Task<bool> CheckModeAsync()
     {
@@ -172,19 +317,29 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     private async Task CopyDiscussionAsync()
     {
         if (!await CheckModeAsync()) return;
+        var copyMode = _mode;
+        using var timing = new ConsultJarvisTiming("copy discussion");
+        var points = await SelectedPointsAsync(timing);
+        var focusPoints = _draft.IncludeFocus
+            ? await timing.MeasureAsync("Focus Context load", () => Task.Run(() => ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username)))
+            : [];
+        _draft.DiscussionPrompt = await timing.MeasureAsync("prompt text generation and privacy", () => Task.Run(() =>
+        {
         var text = new StringBuilder();
         text.AppendLine($"Discuss this topic with me: {_draft.Topic}\n{_draft.Context}");
         text.AppendLine("Ask me useful questions one at a time, then discuss alternatives, constraints and tradeoffs with me. Do not assume facts without evidence. Do not repeat facts already stated below.");
         text.AppendLine("Existing Context Game data points:");
-        foreach (var p in SelectedPoints()) text.AppendLine($"DP{p.Id} [priority {p.Priority}]: {p.Text}");
+        foreach (var p in points) text.AppendLine($"DP{p.Id} [priority {p.Priority}]: {p.Text}");
         if (_draft.IncludeFocus)
         {
             text.AppendLine("Focus Context, current ordered strategy (context only; do not change it in this flow):");
-            foreach (var p in await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username))
+            foreach (var p in focusPoints)
                 text.AppendLine($"FC{p.Id}: {p.Text}");
         }
         text.AppendLine("References such as [PRIVATE_REF:123] identify private activities; never infer or supply their names.");
-        _draft.DiscussionPrompt = _redact(text.ToString());
+        return _redact(text.ToString());
+        }));
+        if (!await ConfirmCopyModeAsync(copyMode)) return;
         await SaveAsync(); await ClipboardFeedback.CopyAsync(this, _draft.DiscussionPrompt, "Discussion prompt copied.");
     }
 
@@ -199,27 +354,41 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     private async Task CopyExtractionAsync()
     {
         if (!await CheckModeAsync()) return;
+        var copyMode = _mode;
         if (string.IsNullOrWhiteSpace(_draft.Conversation)) throw new InvalidOperationException("Paste the conversation first.");
         if (_draft.DataSaved) throw new InvalidOperationException("Start a new discussion before replacing a saved conversation.");
         var interview = await InterviewAsync();
         await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _draft.Conversation);
         _draft.InterviewId = interview.Id;
-        var prompt = CompanionService.BuildExtractionPrompt(_persona, interview, SelectedPoints(), _games);
+        using var timing = new ConsultJarvisTiming("copy extraction");
+        var selected = await SelectedPointsAsync(timing);
+        var prompt = await timing.MeasureAsync("extraction prompt generation", () => Task.Run(() => CompanionService.BuildExtractionPrompt(_persona, interview, selected, _games)));
         prompt += "\nDiscussion topic and page context:\n" + _draft.Topic + "\n" + _draft.Context;
         if (_request.RecommendationSchema != null)
             prompt += "\nAdditional page recommendation requirements and example:\n" + _request.RecommendationSchema +
                 "\nAfter the data-point lines, return the recommendation in exactly this section, replacing the placeholder with one valid JSON object:\nBEGIN RECOMMENDATION\n<JSON object matching the requirements above>\nEND RECOMMENDATION\nUse double quotes, JSON arrays and numbers; no comments or trailing commas. Do not put explanations or data-point changes in the JSON block.";
-        await SaveAsync(); await ClipboardFeedback.CopyAsync(this, _redact(prompt), "Extraction prompt copied.");
+        var safePrompt = await timing.MeasureAsync("extraction prompt privacy", () => Task.Run(() => _redact(prompt)));
+        if (!await ConfirmCopyModeAsync(copyMode)) return;
+        await SaveAsync(); await ClipboardFeedback.CopyAsync(this, safePrompt, "Extraction prompt copied.");
+    }
+
+    private async Task<bool> ConfirmCopyModeAsync(ActivityDisplayMode expected)
+    {
+        if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == expected) return true;
+        await DisplayAlert("Display mode changed", "Nothing was copied. Reopen Consult Jarvis to load evidence for the current mode.", "OK");
+        return false;
     }
 
     private async Task ReviewAsync()
     {
         if (!await CheckModeAsync()) return;
         await SaveAsync(); _apply = null;
+        using var timing = new ConsultJarvisTiming("review answer");
+        var selectedIds = (await SelectedPointsAsync(timing)).Select(p => p.Id).ToHashSet();
         var options = new ConsultJarvisReviewOptions { ChooseTarget = true, TargetGameId = _draft.TargetGameId,
             TargetChanged = id => { _draft.TargetGameId = id; _ = SaveAsync(); }, ReadOnly = ReadOnly || _draft.DataSaved,
             AllowEmpty = _request.RecommendationSchema != null,
-            PointScope = p => p.Status == "active" && SelectedPoints().Any(selected => selected.Id == p.Id),
+            PointScope = p => p.Status == "active" && selectedIds.Contains(p.Id),
             BeforeApply = async () =>
             {
                 if (_draft.DataSaved) throw new InvalidOperationException("This session was already imported.");
@@ -264,14 +433,19 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     private void Field(string title, string value, Action<string> changed, double height = 65)
     {
         _body.Children.Add(PageText(title, 15));
-        var editor = new Editor { Text = _redact(value), AutoSize = EditorAutoSizeOption.TextChanges, MinimumHeightRequest = height }
+        var editor = new Editor { Text = _redact(value), AutoSize = EditorAutoSizeOption.Disabled, HeightRequest = height, MinimumHeightRequest = height }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
         editor.TextChanged += async (_, _) =>
         {
             string text = _redact(editor.Text ?? "");
             if (text != editor.Text) { editor.Text = text; return; }
-            changed(text); await SaveAsync();
+            changed(text);
+            _saveDelay?.Cancel();
+            var pending = _saveDelay = new CancellationTokenSource();
+            try { await Task.Delay(350, pending.Token); await SaveAsync(); }
+            catch (OperationCanceledException) { }
+            finally { if (_saveDelay == pending) _saveDelay = null; pending.Dispose(); }
         };
         _body.Children.Add(editor);
     }
@@ -288,7 +462,13 @@ public sealed class ConsultJarvisPage : ModeThemedPage
         var button = new Button { Text = title, MinimumHeightRequest = 44 }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        button.Clicked += async (_, _) => { button.IsEnabled = false; try { await work(); } catch (Exception ex) { _status.Text = _redact(ex.Message); } finally { button.IsEnabled = true; } };
+        button.Clicked += async (_, _) =>
+        {
+            button.IsEnabled = false; _body.IsEnabled = false;
+            try { await work(); }
+            catch (Exception ex) { _status.Text = _redact(ex.Message); }
+            finally { button.IsEnabled = true; _body.IsEnabled = true; }
+        };
         return button;
     }
     private static Label PageText(string text, double size = 14) => new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap }

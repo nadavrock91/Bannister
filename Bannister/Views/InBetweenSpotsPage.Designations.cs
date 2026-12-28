@@ -15,13 +15,13 @@ public sealed partial class InBetweenSpotsPage
     private static string DateLabel(string day) => DateTime.TryParse(day, out var date)
         ? date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) : day;
 
-    private (int Kept, int Deviated, int Unknown, int Current, int Longest, string CurrentStart) Stats(InBetweenDesignation designation)
+    private (int Kept, int Deviated, int Unknown, int Current, int Longest, string CurrentStart) Stats(InBetweenDesignation designation, IReadOnlyList<InBetweenDesignationDay>? history = null)
     {
         var first = DateTime.ParseExact(designation.StartDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         var last = DateTime.ParseExact(designation.ActualEndDay.Length > 0 ? designation.ActualEndDay : designation.EndDay,
             "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         if (last >= DateTime.Today) last = DateTime.Today.AddDays(-1);
-        var records = _adherence.Where(d => d.DesignationId == designation.Id).ToDictionary(d => d.Day);
+        var records = (history ?? _adherence).Where(d => d.DesignationId == designation.Id).ToDictionary(d => d.Day);
         int kept = 0, deviated = 0, unknown = 0, run = 0, longest = 0;
         string runStart = designation.StartDay;
         for (var day = first; day <= last; day = day.AddDays(1))
@@ -148,27 +148,37 @@ public sealed partial class InBetweenSpotsPage
 
     private async Task ConsultJarvisDesignationAsync()
     {
-        var context = new StringBuilder("Help me choose a single productive designation for my in-between spots. Do not assume that past designations worked. Use the adherence stats and explain tradeoffs.\nVisible spots (stable IDs):\n");
+        using var opening = new ConsultJarvisTiming("designation navigation");
         var visible = VisibleSpots();
-        foreach (var spot in visible)
+        var assignments = _assignments.ToList(); var choices = _choices.ToList();
+        var designations = _designations.ToList(); var exceptions = _exceptions.ToList(); var adherence = _adherence.ToList();
+        var privateNames = _allActivities.Where(a => a.IsImageOnly).Select(a => (a.Id, a.Name)).ToArray();
+        var activeId = _activeDesignation?.Id;
+        string BuildContext()
         {
-            long weekly = Enumerable.Range(0, 7).Count(day => (spot.Days & (1 << day)) != 0) * (long)spot.Times * spot.Minutes;
-            context.AppendLine($"SPOT {spot.Id}: {Safe(spot.Name)} | {DayNames(spot.Days)} | {spot.Times} times/day | {spot.Minutes} productive minutes each | {weekly} minutes/week | {(spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime")} | {CapabilityNames(spot.Allows)} | {Safe(spot.Notes)}");
-            foreach (var assignment in _assignments.Where(a => a.SpotId == spot.Id))
+            var redact = ConsultJarvisRedactor.Create(privateNames);
+            var context = new StringBuilder("Help me choose a single productive designation for my in-between spots. Do not assume that past designations worked. Use the adherence stats and explain tradeoffs.\nVisible spots (stable IDs):\n");
+            foreach (var spot in visible)
             {
-                var choice = Find(assignment);
-                string label = assignment.Kind == "Text" ? Safe(assignment.Text) : choice?.Label ?? "Hidden or unavailable assignment";
-                context.AppendLine($"  Assignment: {assignment.Kind} | {Safe(label)} | {DayNames(assignment.Days)} | occurrence {assignment.OccurrenceNumber?.ToString() ?? "all"}");
+                long weekly = Enumerable.Range(0, 7).Count(day => (spot.Days & (1 << day)) != 0) * (long)spot.Times * spot.Minutes;
+                context.AppendLine($"SPOT {spot.Id}: {redact(spot.Name)} | {DayNames(spot.Days)} | {spot.Times} times/day | {spot.Minutes} productive minutes each | {weekly} minutes/week | {(spot.MinuteOfDay.HasValue ? TimeSpan.FromMinutes(spot.MinuteOfDay.Value).ToString(@"hh\:mm") : "Anytime")} | {CapabilityNames(spot.Allows)} | {redact(spot.Notes)}");
+                foreach (var assignment in assignments.Where(a => a.SpotId == spot.Id))
+                {
+                    var choice = choices.FirstOrDefault(c => c.Kind == assignment.Kind && c.Id == assignment.ReferenceId);
+                    string label = assignment.Kind == "Text" ? redact(assignment.Text) : choice?.Label ?? "Hidden or unavailable assignment";
+                    context.AppendLine($"  Assignment: {assignment.Kind} | {redact(label)} | {DayNames(assignment.Days)} | occurrence {assignment.OccurrenceNumber?.ToString() ?? "all"}");
+                }
             }
-        }
-        context.AppendLine("Current and past designations; unknown days are not evidence of success:");
-        foreach (var designation in _designations)
-        {
-            var stats = Stats(designation);
-            context.AppendLine($"Designation #{designation.Id} {(_activeDesignation?.Id == designation.Id ? "CURRENT" : "PAST")}: {Safe(designation.Text)} | {designation.StartDay} to {designation.EndDay} planned | ended {designation.ActualEndDay} | {stats.Kept} kept, {stats.Deviated} deviated, {stats.Unknown} unknown | current streak {stats.Current}, longest {stats.Longest} | outcome {Safe(designation.Outcome)} | end reason {Safe(designation.EndReason)}");
-            context.AppendLine("Exempt spot IDs: " + string.Join(",", _exceptions.Where(e => e.DesignationId == designation.Id && visible.Any(s => s.Id == e.SpotId)).Select(e => e.SpotId)));
-            foreach (var day in _adherence.Where(a => a.DesignationId == designation.Id).OrderBy(a => a.Day))
-                context.AppendLine($"  {day.Day}: {(day.Kept ? "kept" : "deviated")} | {Safe(day.Note)}");
+            context.AppendLine("Current and past designations; unknown days are not evidence of success:");
+            foreach (var designation in designations)
+            {
+                var stats = Stats(designation, adherence);
+                context.AppendLine($"Designation #{designation.Id} {(activeId == designation.Id ? "CURRENT" : "PAST")}: {redact(designation.Text)} | {designation.StartDay} to {designation.EndDay} planned | ended {designation.ActualEndDay} | {stats.Kept} kept, {stats.Deviated} deviated, {stats.Unknown} unknown | current streak {stats.Current}, longest {stats.Longest} | outcome {redact(designation.Outcome)} | end reason {redact(designation.EndReason)}");
+                context.AppendLine("Exempt spot IDs: " + string.Join(",", exceptions.Where(e => e.DesignationId == designation.Id && visible.Any(s => s.Id == e.SpotId)).Select(e => e.SpotId)));
+                foreach (var day in adherence.Where(a => a.DesignationId == designation.Id).OrderBy(a => a.Day))
+                    context.AppendLine($"  {day.Day}: {(day.Kept ? "kept" : "deviated")} | {redact(day.Note)}");
+            }
+            return redact(context.ToString());
         }
         var ids = visible.Select(s => s.Id).ToHashSet();
         string? Validate(JsonElement json)
@@ -186,10 +196,11 @@ public sealed partial class InBetweenSpotsPage
             return null;
         }
         await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(_username,
-            "in-between-designation", "What should I designate my in-between spots for?", Safe(context.ToString()),
+            "in-between-designation", "What should I designate my in-between spots for?", "",
             RecommendationSchema: "{\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
             ValidateRecommendation: Validate, ApplyRecommendation: async json =>
-            { if (IsReadOnly) return; await LoadAsync(); await StartDesignationDialogAsync(json); })));
+            { if (IsReadOnly) return; await LoadAsync(); await StartDesignationDialogAsync(json); },
+            LoadContext: () => Task.Run(BuildContext))));
     }
 
     private async Task EndDesignationDialogAsync()
