@@ -11,6 +11,9 @@ namespace Bannister;
 
 public static class MauiProgram
 {
+    // The built container is available before pages acquire native handlers.
+    internal static IServiceProvider? AppServices { get; private set; }
+
     public static MauiApp CreateMauiApp()
     {
         Microsoft.Maui.Handlers.EditorHandler.Mapper.AppendToMapping(nameof(Editor.TextColor),
@@ -346,6 +349,8 @@ public static class MauiProgram
         builder.Logging.AddDebug();
 #endif
 
-        return builder.Build();
+        var app = builder.Build();
+        AppServices = app.Services;
+        return app;
     }
 }

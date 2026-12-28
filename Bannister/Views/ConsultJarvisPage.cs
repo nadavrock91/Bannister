@@ -58,11 +58,11 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     {
         base.OnAppearing();
         if (_loading) return;
-        var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username);
-        if (_initialized && mode == _mode) return;
         _loading = true;
         try
         {
+            var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username);
+            if (_initialized && mode == _mode) return;
             _mode = mode;
             string key = _request.SessionKey + ":" + _mode;
             if (_key != key) { _interview = null; _apply = null; }
@@ -79,14 +79,18 @@ public sealed class ConsultJarvisPage : ModeThemedPage
                 _points = (await Service.GetPointsAsync(_request.Username, _persona.Id))
                     .Where(p => CompanionService.IsVisibleInDisplayMode(p, byId, _mode)).ToList();
             }
-            catch (Exception) when (ReadOnly)
+            catch (Exception ex) when (ex is not ConsultJarvisServiceException && ReadOnly)
             { _persona = new Companion { Nickname = "Context assistant" }; _points = []; }
             if (!_draft.EvidenceInitialized)
             { _draft.PointIds = _points.Select(p => p.Id).ToList(); _draft.EvidenceInitialized = true; }
             Render();
             _initialized = true;
         }
-        catch (Exception ex) { _status.Text = _redact(ex.Message); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Page initialization failed: {ex}");
+            _status.Text = _redact(ex.Message);
+        }
         finally { _loading = false; }
     }
 

@@ -58,8 +58,7 @@ public static partial class ConsultJarvisFlow
     private static async Task<bool> RunStepAsync(ModeThemedPage page, string username, string gameId,
         Action<string>? onPromptCopied)
     {
-        var services = page.Handler?.MauiContext?.Services
-            ?? throw new InvalidOperationException("Open the interview from an active page.");
+        var services = Services(page);
         var service = services.GetRequiredService<CompanionService>();
         var redact = await RedactorAsync(page, username);
         var games = services.GetRequiredService<GameService>();
@@ -275,8 +274,8 @@ public static partial class ConsultJarvisFlow
     }
     private static void EnsureWritable(ModeThemedPage page)
     {
-        var database = page.Handler?.MauiContext?.Services.GetRequiredService<DatabaseService>();
-        if (database?.IsReadOnly != false)
+        var database = Resolve<DatabaseService>(page);
+        if (database.IsReadOnly)
             throw new ReadOnlyDatabaseException("Quick interviews are available on the primary device only.");
     }
 

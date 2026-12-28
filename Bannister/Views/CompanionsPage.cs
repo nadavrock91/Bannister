@@ -743,9 +743,19 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     private ConsultJarvisEngine CreateConsultJarvisEngine() => new(this, _auth.CurrentUsername, _service, _privacyMode,
         GetAllGamesAsync, RefreshAsync, interview => _selectedInterview = interview,
         async () => { if (_contextExpBar != null) await _contextExpBar.RefreshAnimatedAsync(); });
-    private Task StartInterviewAsync(Companion companion, List<Game> games) => CreateConsultJarvisEngine().StartInterviewAsync(companion, games);
+    private async Task RunConsultJarvisAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (ConsultJarvisServiceException ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Interview initialization failed: {ex}");
+            await DisplayAlert("Consult Jarvis unavailable", ex.Message, "OK");
+        }
+    }
+    private Task StartInterviewAsync(Companion companion, List<Game> games) =>
+        RunConsultJarvisAsync(() => CreateConsultJarvisEngine().StartInterviewAsync(companion, games));
     private Task ContinueInterviewAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>
-        CreateConsultJarvisEngine().ContinueInterviewAsync(companion, interview, scope, games);
+        RunConsultJarvisAsync(() => CreateConsultJarvisEngine().ContinueInterviewAsync(companion, interview, scope, games));
     private List<CompanionDataPoint> FilterCurrentlyDisplayedPoints(IEnumerable<CompanionDataPoint> points) =>
         points.Where(x =>
             (_pointGameFilterIsNoGame ? string.IsNullOrWhiteSpace(x.GameId) :
@@ -922,7 +932,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     }
 
     private Task SaveConversationAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>
-        CreateConsultJarvisEngine().SaveConversationAsync(companion, interview, scope, games);
+        RunConsultJarvisAsync(() => CreateConsultJarvisEngine().SaveConversationAsync(companion, interview, scope, games));
     private static string VisibilityName(int visibility) => visibility switch { 0 => "Private", 1 => "Public", _ => "Both" };
     private static string AutoVisibilityText(
         CompanionDataPoint point,

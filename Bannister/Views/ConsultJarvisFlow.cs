@@ -3,6 +3,9 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
+internal sealed class ConsultJarvisServiceException(string message, Exception? inner = null)
+    : InvalidOperationException(message, inner);
+
 public static partial class ConsultJarvisFlow
 {
     internal static async Task<string?> PasteAnswerAsync(ModeThemedPage page, string username, CompanionInterview interview)
@@ -13,8 +16,25 @@ public static partial class ConsultJarvisFlow
     }
     internal static ConsultJarvisEngine Engine(ModeThemedPage page, string username) => new(page, username,
         Resolve<CompanionService>(page), Resolve<PrivacyModeService>(page), () => GamesAsync(page, username), () => Task.CompletedTask);
-    internal static T Resolve<T>(ModeThemedPage page) where T : notnull =>
-        page.Handler!.MauiContext!.Services.GetRequiredService<T>();
+    internal static IServiceProvider Services(ModeThemedPage page) =>
+        MauiProgram.AppServices ?? page.Handler?.MauiContext?.Services
+        ?? Application.Current?.Handler?.MauiContext?.Services
+        ?? throw new ConsultJarvisServiceException("Consult Jarvis could not access the application's services. Please reopen the page after the app has started.");
+
+    internal static T Resolve<T>(ModeThemedPage page) where T : notnull
+    {
+        try
+        {
+            return Services(page).GetService<T>()
+                ?? throw new ConsultJarvisServiceException($"Consult Jarvis needs {typeof(T).Name}, but it is not registered. Please restart or update Bannister.");
+        }
+        catch (ConsultJarvisServiceException) { throw; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Could not resolve {typeof(T).Name}: {ex}");
+            throw new ConsultJarvisServiceException($"Consult Jarvis could not start {typeof(T).Name}. Please restart Bannister and try again.", ex);
+        }
+    }
     internal static async Task<List<Game>> GamesAsync(ModeThemedPage page, string username) =>
         (await Resolve<GameService>(page).GetGamesAsync(username)).Concat(await Resolve<GameService>(page).GetInactiveGamesAsync(username))
         .DistinctBy(g => g.GameId, StringComparer.OrdinalIgnoreCase).ToList();
