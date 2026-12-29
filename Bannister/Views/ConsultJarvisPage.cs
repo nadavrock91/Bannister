@@ -19,7 +19,8 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
     IReadOnlyList<int>? PointIds = null, string? EvidenceGameId = null, bool IncludeFocus = false,
-    Func<Task<string>>? LoadContext = null);
+    Func<Task<string>>? LoadContext = null,
+    Func<JsonElement, IReadOnlyList<string>>? FormatRecommendation = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -453,14 +454,14 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 string? validation;
                 try { validation = _request.ValidateRecommendation?.Invoke(recommendation); }
                 catch (Exception ex) { LogFailure("Validate recommendation", ex); validation = "Recommendation validation failed: " + SafeError(ex); }
-                card.Children.Add(CardText(_redact(JsonSerializer.Serialize(recommendation, new JsonSerializerOptions { WriteIndented = true })), 14));
+                card.Children.Add(ConsultJarvisReviewPage.RecommendationDetails(recommendation, _request.FormatRecommendation, _redact));
                 if (validation != null) card.Children.Add(CardText(validation, 14));
                 var apply = Action("Apply recommendation · review in the page form", async () =>
                 { _apply = recommendation; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
                 apply.IsEnabled = !ReadOnly && validation == null && _request.ApplyRecommendation != null;
                 card.Children.Add(apply);
             }
-            else card.Children.Add(CardText(error, 14));
+            else card.Children.Add(CardText(_redact(error), 14));
             options.Recommendation = new Border { Content = card, Padding = 12 }
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
                 .ThemeColor(Border.StrokeProperty, ThemeKey.Separator);

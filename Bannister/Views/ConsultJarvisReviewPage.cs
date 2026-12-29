@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using System.Text.Json;
 
 namespace Bannister.Views;
 
@@ -21,6 +22,35 @@ internal sealed class ConsultJarvisReviewOptions
 
 internal sealed class ConsultJarvisReviewPage : ModeThemedPage
 {
+    // Shared presentation for every request. Redact both formatter output and diagnostic JSON.
+    internal static View RecommendationDetails(JsonElement recommendation,
+        Func<JsonElement, IReadOnlyList<string>>? formatter, Func<string, string> redact)
+    {
+        var body = new VerticalStackLayout { Spacing = 6 };
+        Label Line(string text) => new Label { Text = redact(text), FontSize = 14,
+            LineBreakMode = LineBreakMode.WordWrap }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var raw = Line(JsonSerializer.Serialize(recommendation, new JsonSerializerOptions { WriteIndented = true }));
+        if (formatter == null) { body.Children.Add(raw); return body; }
+        try
+        {
+            foreach (string line in formatter(recommendation)) body.Children.Add(Line(line));
+        }
+        catch (Exception)
+        {
+            body.Children.Add(Line("The recommendation could not be formatted. Use Show raw JSON to inspect it."));
+        }
+        raw.IsVisible = false;
+        var toggle = new Button { Text = "Show raw JSON", FontSize = 12, Padding = new Thickness(6, 2),
+            MinimumHeightRequest = 32, HorizontalOptions = LayoutOptions.Start }
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.CardText2);
+        toggle.Clicked += (_, _) =>
+        { raw.IsVisible = !raw.IsVisible; toggle.Text = raw.IsVisible ? "Hide raw JSON" : "Show raw JSON"; };
+        body.Children.Add(toggle);
+        body.Children.Add(raw);
+        return body;
+    }
+
     private readonly TaskCompletionSource<CompanionApplyResult?> _completion = new();
     private ConsultJarvisReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points,
         IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
@@ -33,12 +63,14 @@ internal sealed class ConsultJarvisReviewPage : ModeThemedPage
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         var byId = games.ToDictionary(game => game.GameId, StringComparer.OrdinalIgnoreCase);
         if (options != null) options.CloseAsync = () => CloseAsync(null);
-        var target = new Picker { Title = "Import data points to", ItemsSource = new[] { "No game" }
+        bool showTarget = options?.ChooseTarget == true && result.Adds.Count > 0;
+        var target = new Picker { ItemsSource = new[] { "No game" }
             .Concat(games.Select(g => options?.Redact(g.DisplayName) ?? g.DisplayName)).ToArray(),
             SelectedIndex = Math.Max(0, games.ToList().FindIndex(g => g.GameId == options?.TargetGameId) + 1) }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
-        if (options?.ChooseTarget == true)
+        SemanticProperties.SetDescription(target, "Import data points to");
+        if (showTarget)
         {
             stack.Children.Add(new Label { Text = "Import data points to:" }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
             stack.Children.Add(target);
@@ -77,11 +109,13 @@ internal sealed class ConsultJarvisReviewPage : ModeThemedPage
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
         checkAll.Clicked += (_, _) => { foreach (var check in checks) check.IsChecked = true; };
         uncheckAll.Clicked += (_, _) => { foreach (var check in checks) check.IsChecked = false; };
-        int bulkIndex = 1 + (options?.ChooseTarget == true ? 2 : 0) + (options?.Recommendation != null ? 1 : 0);
-        stack.Children.Insert(bulkIndex, new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { checkAll, uncheckAll } });
+        int bulkIndex = 1 + (showTarget ? 2 : 0) + (options?.Recommendation != null ? 1 : 0);
+        if (checks.Count > 0)
+            stack.Children.Insert(bulkIndex, new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { checkAll, uncheckAll } });
         if (result.Warnings.Count > 0) { stack.Children.Add((new Label { Text = $"Warnings ({result.Warnings.Count})", FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1)); foreach (var warning in result.Warnings) stack.Children.Add((new Label { Text = warning, FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText3)); }
         if (result.SkippedLines.Count > 0) { stack.Children.Add((new Label { Text = $"Skipped invalid lines ({result.SkippedLines.Count})", FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1)); foreach (var line in result.SkippedLines) stack.Children.Add((new Label { Text = line, FontSize = 11 }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText3)); }
         var applyButton = (new Button { Text = "Apply Selected" }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SuccessButtonBackground).ThemeColor(Microsoft.Maui.Controls.Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        applyButton.IsVisible = checks.Count > 0;
         applyButton.IsEnabled = options?.ReadOnly != true;
         applyButton.Clicked += async (_, _) =>
         {

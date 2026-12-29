@@ -181,7 +181,28 @@ public sealed partial class SpotsPage
             }
             return redact(context.ToString());
         }
-        var ids = visible.Select(s => s.Id).ToHashSet();
+        IReadOnlyList<string> Format(JsonElement json)
+        {
+            string Value(string key) => json.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() ?? "" : "Not supplied";
+            var lines = new List<string> { "Scope: " + Value("scope"), "Designation: " + Value("designation") };
+            if (json.TryGetProperty("durationDays", out var duration) && duration.ValueKind == JsonValueKind.Number && duration.TryGetInt32(out int days) && days is >= 1 and <= 3650)
+                lines.Add($"Duration: {days} {(days == 1 ? "day" : "days")} (ends {DateLabel(DayKey(DateTime.Today.AddDays(days - 1)))})");
+            else lines.Add("Duration: Not supplied or invalid");
+            var names = new List<string>();
+            if (json.TryGetProperty("exemptSpotIds", out var exemptions) && exemptions.ValueKind == JsonValueKind.Array)
+                foreach (var id in exemptions.EnumerateArray())
+                    if (id.ValueKind == JsonValueKind.Number && id.TryGetInt32(out int spotId))
+                        names.Add(visible.FirstOrDefault(s => s.Id == spotId) is { } spot ? spot.Name : $"Unknown spot #{spotId}");
+            lines.Add("Exempt spots: " + (names.Count == 0 ? "None" : string.Join(", ", names)));
+            if (json.TryGetProperty("reasons", out var reasons) && reasons.ValueKind == JsonValueKind.Array)
+            {
+                lines.Add("Reasons:");
+                foreach (var reason in reasons.EnumerateArray())
+                    if (reason.ValueKind == JsonValueKind.String) lines.Add("• " + reason.GetString());
+            }
+            return lines;
+        }
         string? Validate(JsonElement json)
         {
             if (!json.TryGetProperty("scope", out var scopeValue) || scopeValue.ValueKind != JsonValueKind.String || scopeValue.GetString() is not ("All" or "In-between" or "Whilst")) return "scope must be All, In-between or Whilst.";
@@ -190,8 +211,8 @@ public sealed partial class SpotsPage
             if (!json.TryGetProperty("durationDays", out var duration) || duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out int days) || days is < 1 or > 3650)
                 return "durationDays must be an integer from 1 to 3650.";
             if (!json.TryGetProperty("exemptSpotIds", out var exemptions) || exemptions.ValueKind != JsonValueKind.Array ||
-                exemptions.EnumerateArray().Any(id => id.ValueKind != JsonValueKind.Number || !id.TryGetInt32(out int value) || !ids.Contains(value)))
-                return "exemptSpotIds must contain only visible SPOT IDs from this discussion.";
+                exemptions.EnumerateArray().Any(id => id.ValueKind != JsonValueKind.Number || !id.TryGetInt32(out int value) || value <= 0))
+                return "exemptSpotIds must contain positive integer SPOT IDs.";
             if (!json.TryGetProperty("reasons", out var reasons) || reasons.ValueKind != JsonValueKind.Array || reasons.GetArrayLength() is < 1 or > 10 ||
                 reasons.EnumerateArray().Any(reason => reason.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(reason.GetString())))
                 return "Return 1–10 nonempty reasons.";
@@ -202,7 +223,7 @@ public sealed partial class SpotsPage
             RecommendationSchema: "{\"scope\":\"All\",\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
             ValidateRecommendation: Validate, ApplyRecommendation: async json =>
             { if (IsReadOnly) return; await LoadAsync(); await StartDesignationDialogAsync(json); },
-            LoadContext: () => Task.Run(BuildContext))));
+            LoadContext: () => Task.Run(BuildContext), FormatRecommendation: Format)));
     }
 
     private async Task EndDesignationDialogAsync(InBetweenDesignation? selected = null)

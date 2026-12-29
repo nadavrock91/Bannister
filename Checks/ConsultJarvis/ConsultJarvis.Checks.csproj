@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Bannister/Services/ConsultJarvisSessionStore.cs" Link="ConsultJarvisSessionStore.cs" />
+    <Compile Include="../../Bannister/Services/ConsultJarvisRecommendationParser.cs" Link="ConsultJarvisRecommendationParser.cs" />
+    <Compile Include="../../Bannister/Services/ConsultJarvisRedactor.cs" Link="ConsultJarvisRedactor.cs" />
+    <None Update="exact-paste.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
