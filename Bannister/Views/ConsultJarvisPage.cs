@@ -35,6 +35,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     private readonly ConsultJarvisRequest _request;
     private readonly VerticalStackLayout _body = new() { Padding = 18, Spacing = 12 };
     private readonly Label _status = PageText("");
+    private readonly Grid _popupHost = new();
+    private readonly Label _actionProgress = PageText("");
+    private readonly ActivityIndicator _actionSpinner = new() { WidthRequest = 22, HeightRequest = 22, IsVisible = false };
+    private bool _actionRunning;
+    private string _actionStage = "idle";
     private readonly Label _loadingStep = PageText("Loading session...", 16);
     private readonly ProgressBar _progress = new();
     private readonly ActivityIndicator _spinner = new() { IsRunning = true };
@@ -72,8 +77,18 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         _loadingPanel.Children.Add(_loadingStep); _loadingPanel.Children.Add(_progress);
         _loadingPanel.Children.Add(_spinner); _loadingPanel.Children.Add(_retry);
         _body.IsVisible = false;
-        Content = new ScrollView { Content = new VerticalStackLayout { Padding = 16, Spacing = 12,
-            Children = { PageText("Consult Jarvis", 24), _status, _loadingPanel, _body } } };
+        // Keep an overlay host from construction. Opening a confirmation or toast must
+        // never detach and reattach the editors or cancel the pending privacy choice.
+        var layout = new Grid { Padding = 16, RowSpacing = 10,
+            RowDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) } };
+        layout.Add(PageText("Consult Jarvis", 24), 0, 0);
+        layout.Add(new ScrollView { Content = new VerticalStackLayout { Spacing = 12,
+            Children = { _loadingPanel, _body } } }, 0, 1);
+        _actionSpinner.ThemeColor(ActivityIndicator.ColorProperty, ThemeKey.PageText1);
+        var activity = new HorizontalStackLayout { Spacing = 8, Children = { _actionSpinner, _actionProgress } };
+        layout.Add(new VerticalStackLayout { Spacing = 4, Children = { activity, _status } }, 0, 2);
+        _popupHost.Children.Add(layout);
+        Content = _popupHost;
         _loadingStep.Loaded += (_, _) =>
         {
             if (_reportedShell) return;
@@ -107,7 +122,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private void LoadError(Exception ex)
     {
-        System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Loading failed: {ex.GetType().Name}");
+        LogFailure("Loading", ex);
         _body.IsVisible = false; _loadingPanel.IsVisible = true;
         _spinner.IsRunning = false; _spinner.IsVisible = false; _progress.IsVisible = false;
         _loadingStep.Text = "Consult Jarvis could not finish loading. Please retry.";
@@ -162,7 +177,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 timing.Info($"persona avatar bytes read={_persona.AvatarImage?.Length ?? 0}; avatar not decoded or displayed");
             }
             catch (Exception ex) when (ex is not ConsultJarvisServiceException && ReadOnly)
-            { _persona = new Companion { Nickname = "Context assistant" }; }
+            { LogFailure("Read-only Context Game data", ex); _persona = new Companion { Nickname = "Context assistant" }; }
             if (!_draft.EvidenceInitialized)
             { _draft.SelectAllEvidence = _request.PointIds == null; _draft.EvidenceInitialized = true; }
             await FetchEvidenceAsync(1, timing);
@@ -194,7 +209,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private async Task LoadEvidenceAsync(int page)
     {
-        if (_loading) return;
+        if (_loading) { Notice("Evidence is still loading. Please wait before changing pages."); return; }
         _loading = true;
         using var timing = new ConsultJarvisTiming("evidence page/filter");
         try
@@ -211,12 +226,12 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context),
         TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.IncludeFocus,
         PointIds = _request.PointIds?.ToList() ?? [], SelectAllEvidence = _request.PointIds == null, EvidenceInitialized = true };
-    private async Task SaveAsync()
+    private async Task<bool> SaveAsync()
     {
         var snapshot = _draft.Snapshot(); var key = _key;
         await _draftWrites.WaitAsync();
-        try { await Task.Run(() => ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot)); }
-        catch (Exception ex) { _status.Text = "Draft could not be saved: " + _redact(ex.Message); }
+        try { await Task.Run(() => ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot)); return true; }
+        catch (Exception ex) { LogFailure("Save draft", ex); _status.Text = "Draft could not be saved: " + SafeError(ex); return false; }
         finally { _draftWrites.Release(); }
     }
     private async Task<List<CompanionDataPoint>> SelectedPointsAsync(ConsultJarvisTiming timing)
@@ -298,9 +313,15 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             _body.Children.Add(row);
         }
         var paging = new HorizontalStackLayout { Spacing = 8 };
-        var previous = Action("Previous", () => LoadEvidenceAsync(_evidencePage - 1)); previous.IsEnabled = _evidencePage > 1;
-        var next = Action("Next", () => LoadEvidenceAsync(_evidencePage + 1)); next.IsEnabled = _evidencePage * EvidencePageSize < _evidenceTotal;
-        paging.Children.Add(previous); paging.Children.Add(PageText($"Page {_evidencePage} of {Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize)}")); paging.Children.Add(next);
+        // Native disabled buttons override text colors on Windows. Keep the themed
+        // controls and explain boundary taps instead of presenting unreadable text.
+        var previous = Action("Previous", () => NavigateEvidenceAsync(-1));
+        var next = Action("Next", () => NavigateEvidenceAsync(1));
+        previous.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+        next.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+        var pageNumber = PageText($"Page {_evidencePage} of {Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize)}", 15);
+        pageNumber.VerticalOptions = LayoutOptions.Center;
+        paging.Children.Add(previous); paging.Children.Add(pageNumber); paging.Children.Add(next);
         _body.Children.Add(paging);
         _body.Children.Add(Action("Step 1 · Copy discussion prompt", CopyDiscussionAsync));
         Field("Step 2 · Paste the complete conversation", _draft.Conversation, value => _draft.Conversation = value, 160);
@@ -321,11 +342,13 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     {
         if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == _mode)
         { _redact = await ConsultJarvisFlow.RedactorAsync(this, _request.Username); return true; }
-        await DisplayAlert("Display mode changed", "Reopen this discussion to load the draft for the current display mode.", "OK"); return false;
+        Notice("Display mode changed. Reopen this discussion to load the draft for the current mode.");
+        await DisplayAlert("Display mode changed", _status.Text, "OK"); return false;
     }
 
     private async Task CopyDiscussionAsync()
     {
+        TraceAction("Checking discussion prerequisites");
         if (!await CheckModeAsync()) return;
         if (!await ConfirmEvidencePrivacyAsync(extraction: false)) return;
         var copyMode = _mode;
@@ -351,7 +374,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         return _redact(text.ToString());
         }));
         if (!await ConfirmCopyModeAsync(copyMode)) return;
-        await SaveAsync(); await ClipboardFeedback.CopyAsync(this, _draft.DiscussionPrompt, "Discussion prompt copied.");
+        bool saved = await SaveAsync();
+        await CopyPreparedPromptAsync(_draft.DiscussionPrompt, "Discussion prompt", saved);
     }
 
     private async Task<CompanionInterview> InterviewAsync()
@@ -364,16 +388,21 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private async Task CopyExtractionAsync()
     {
+        TraceAction("Checking the conversation");
+        Debug.WriteLine($"[Consult Jarvis] Extraction state: conversation chars={_draft.Conversation?.Length ?? 0}, imported={_draft.DataSaved}");
         if (!await CheckModeAsync()) return;
         var copyMode = _mode;
-        if (string.IsNullOrWhiteSpace(_draft.Conversation)) throw new InvalidOperationException("Paste the conversation first.");
-        if (_draft.DataSaved) throw new InvalidOperationException("Start a new discussion before replacing a saved conversation.");
+        if (string.IsNullOrWhiteSpace(_draft.Conversation)) throw new InvalidOperationException("Paste the complete conversation into Step 2 before copying the extraction prompt.");
+        if (_draft.DataSaved) throw new InvalidOperationException("This discussion's data points have already been saved. Use Start a new discussion before copying another extraction prompt.");
         if (!await ConfirmEvidencePrivacyAsync(extraction: true)) return;
+        TraceAction("Preparing the conversation and interview");
         var interview = await InterviewAsync();
         await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _draft.Conversation);
         _draft.InterviewId = interview.Id;
         using var timing = new ConsultJarvisTiming("copy extraction");
+        TraceAction("Loading the selected evidence");
         var selected = await SelectedPointsAsync(timing);
+        TraceAction("Building the extraction prompt");
         var prompt = await timing.MeasureAsync("extraction prompt generation", () => Task.Run(() => CompanionService.BuildExtractionPrompt(_persona, interview, selected, _games)));
         prompt += "\nDiscussion topic and page context:\n" + _draft.Topic + "\n" + _draft.Context;
         if (_request.RecommendationSchema != null)
@@ -381,18 +410,23 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 "\nAfter the data-point lines, return the recommendation in exactly this section, replacing the placeholder with one valid JSON object:\nBEGIN RECOMMENDATION\n<JSON object matching the requirements above>\nEND RECOMMENDATION\nUse double quotes, JSON arrays and numbers; no comments or trailing commas. Do not put explanations or data-point changes in the JSON block.";
         var safePrompt = await timing.MeasureAsync("extraction prompt privacy", () => Task.Run(() => _redact(prompt)));
         if (!await ConfirmCopyModeAsync(copyMode)) return;
-        await SaveAsync(); await ClipboardFeedback.CopyAsync(this, safePrompt, "Extraction prompt copied.");
+        bool saved = await SaveAsync();
+        await CopyPreparedPromptAsync(safePrompt, "Extraction prompt", saved);
     }
 
     private async Task<bool> ConfirmCopyModeAsync(ActivityDisplayMode expected)
     {
         if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == expected) return true;
-        await DisplayAlert("Display mode changed", "Nothing was copied. Reopen Consult Jarvis to load evidence for the current mode.", "OK");
+        Notice("Nothing was copied. Reopen Consult Jarvis to load evidence for the current mode.");
+        await DisplayAlert("Display mode changed", _status.Text, "OK");
         return false;
     }
 
     private async Task ReviewAsync()
     {
+        TraceAction("Checking the extraction answer");
+        if (string.IsNullOrWhiteSpace(_draft.Answer))
+            throw new InvalidOperationException("Paste the extraction answer into Paste extraction answer before opening Review answer.");
         if (!await CheckModeAsync()) return;
         await SaveAsync(); _apply = null;
         using var timing = new ConsultJarvisTiming("review answer");
@@ -418,11 +452,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 recommendation = ConsultJarvisSessionStore.RedactRecommendation(recommendation, _redact);
                 string? validation;
                 try { validation = _request.ValidateRecommendation?.Invoke(recommendation); }
-                catch (Exception ex) { validation = "Recommendation validation failed: " + _redact(ex.Message); }
+                catch (Exception ex) { LogFailure("Validate recommendation", ex); validation = "Recommendation validation failed: " + SafeError(ex); }
                 card.Children.Add(CardText(_redact(JsonSerializer.Serialize(recommendation, new JsonSerializerOptions { WriteIndented = true })), 14));
                 if (validation != null) card.Children.Add(CardText(validation, 14));
                 var apply = Action("Apply recommendation · review in the page form", async () =>
-                { _apply = recommendation; if (options.CloseAsync != null) await options.CloseAsync(); });
+                { _apply = recommendation; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
                 apply.IsEnabled = !ReadOnly && validation == null && _request.ApplyRecommendation != null;
                 card.Children.Add(apply);
             }
@@ -434,7 +468,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var result = await ConsultJarvisFlow.Engine(this, _request.Username).ReviewAndApplyExtractionAsync(
             _persona, await InterviewAsync(), _draft.Topic, _games, _draft.Answer, options);
         if (result != null) { _draft.DataSaved = true; await SaveAsync(); Render(); }
-        else if (_apply == null) Render();
+        else if (_apply == null) { Notice("Review closed. No data points were saved."); Render(); }
         if (_apply is { } chosen && _request.ApplyRecommendation != null)
         {
             await Navigation.PopAsync();
@@ -450,14 +484,20 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
         editor.TextChanged += async (_, _) =>
         {
-            string text = _redact(editor.Text ?? "");
-            if (text != editor.Text) { editor.Text = text; return; }
-            changed(text);
-            _saveDelay?.Cancel();
-            var pending = _saveDelay = new CancellationTokenSource();
-            try { await Task.Delay(350, pending.Token); await SaveAsync(); }
-            catch (OperationCanceledException) { }
-            finally { if (_saveDelay == pending) _saveDelay = null; pending.Dispose(); }
+            try
+            {
+                string text = _redact(editor.Text ?? "");
+                // Commit the model even when sanitizing the paste causes a nested or
+                // delayed native TextChanged event. The button reads the model.
+                changed(text);
+                if (text != editor.Text) editor.Text = text;
+                _saveDelay?.Cancel();
+                var pending = _saveDelay = new CancellationTokenSource();
+                try { await Task.Delay(350, pending.Token); await SaveAsync(); }
+                catch (OperationCanceledException) { }
+                finally { if (_saveDelay == pending) _saveDelay = null; pending.Dispose(); }
+            }
+            catch (Exception ex) { await ReportFailureAsync("Editing " + title, ex); }
         };
         _body.Children.Add(editor);
     }
@@ -472,19 +512,105 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         SemanticProperties.SetDescription(picker, title);
         _body.Children.Add(picker); return picker;
     }
-    private Button Action(string title, Func<Task> work)
+    private Button Action(string title, Func<Task> work, bool allowDuringReview = false)
     {
         var button = new Button { Text = title, MinimumHeightRequest = 44 }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
             .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
-        button.Clicked += async (_, _) =>
-        {
-            button.IsEnabled = false; _body.IsEnabled = false;
-            try { await work(); }
-            catch (Exception ex) { _status.Text = _redact(ex.Message); }
-            finally { button.IsEnabled = true; _body.IsEnabled = true; }
-        };
+        button.Clicked += async (_, _) => await RunActionAsync(title, work, allowDuringReview);
         return button;
+    }
+
+    private async Task NavigateEvidenceAsync(int direction)
+    {
+        int target = _evidencePage + direction;
+        int last = Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize);
+        if (target < 1 || target > last)
+        {
+            Notice(direction < 0 ? "Already on the first evidence page." : "Already on the last evidence page.");
+            return;
+        }
+        TraceAction($"Loading evidence page {target}");
+        await LoadEvidenceAsync(target);
+        if (_initialized) Notice($"Evidence page {_evidencePage} of {last} loaded.");
+    }
+
+    private async Task CopyPreparedPromptAsync(string prompt, string kind, bool draftSaved = true)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) throw new InvalidOperationException("The generated prompt is empty. Please retry.");
+        TraceAction($"Copying {kind.ToLowerInvariant()} to the clipboard");
+        if (!await ClipboardFeedback.CopyAsync(this, prompt, "Copied"))
+            throw new InvalidOperationException("The clipboard copy failed. Please try again. Your conversation has been kept.");
+        Notice($"Copied · {kind}." + (draftSaved ? "" : " The draft could not be saved; keep this page open and retry saving."));
+    }
+
+    private void TraceAction(string stage)
+    {
+        _actionStage = stage;
+        _actionProgress.Text = stage;
+        Debug.WriteLine($"[Consult Jarvis] {stage}");
+    }
+
+    private void Notice(string message)
+    {
+        _status.Text = message;
+        Debug.WriteLine($"[Consult Jarvis] {message}");
+    }
+
+    private string SafeError(Exception ex)
+    {
+        try { return _redact(ex.Message); }
+        catch { return "Private text could not be prepared. Please retry."; }
+    }
+
+    private void LogFailure(string action, Exception ex) =>
+        Debug.WriteLine($"[Consult Jarvis] {action} failed at '{_actionStage}': {ex.GetType().Name}: {SafeError(ex)}\n{ex.StackTrace}");
+
+    private async Task ReportFailureAsync(string action, Exception ex)
+    {
+        LogFailure(action, ex);
+        string message = $"{action}: {SafeError(ex)}";
+        _status.Text = message;
+        try
+        {
+            var visible = Navigation.ModalStack.LastOrDefault() ?? this;
+            await visible.DisplayAlert("Consult Jarvis", message, "OK");
+        }
+        catch (Exception alertError)
+        {
+            Debug.WriteLine($"[Consult Jarvis] Could not show the error dialog: {alertError.GetType().Name}. The message remains in the fixed page status.");
+        }
+    }
+
+    private async Task RunActionAsync(string title, Func<Task> work, bool allowDuringReview = false)
+    {
+        bool ownsAction = !_actionRunning;
+        if (!ownsAction && !allowDuringReview)
+        { Notice($"Please finish the current action first: {_actionStage}."); return; }
+        if (ownsAction)
+        {
+            _actionRunning = true; _body.IsEnabled = false;
+            _actionSpinner.IsVisible = true; _actionSpinner.IsRunning = true;
+            _status.Text = "";
+        }
+        TraceAction(title + " started");
+        try
+        {
+            await Task.Yield();
+            await work();
+            if (string.IsNullOrEmpty(_status.Text)) Notice(title + " finished.");
+            Debug.WriteLine($"[Consult Jarvis] {title} handler completed");
+        }
+        catch (Exception ex) { await ReportFailureAsync(title, ex); }
+        finally
+        {
+            if (ownsAction)
+            {
+                _actionRunning = false; _body.IsEnabled = true;
+                _actionSpinner.IsRunning = false; _actionSpinner.IsVisible = false;
+                _actionProgress.Text = ""; _actionStage = "idle";
+            }
+        }
     }
     private static Label PageText(string text, double size = 14) => new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap }
         .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);

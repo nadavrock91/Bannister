@@ -1,4 +1,5 @@
 using Bannister.Services;
+using System.Diagnostics;
 
 namespace Bannister.Views;
 
@@ -22,6 +23,7 @@ public sealed partial class ConsultJarvisPage
 
     private async Task<bool> ConfirmEvidencePrivacyAsync(bool extraction)
     {
+        TraceAction("Checking evidence visibility before copying");
         using var timing = new ConsultJarvisTiming(extraction ? "extraction privacy notice" : "discussion privacy notice");
         await RefreshEvidencePrivacyAsync(timing);
         if (!await ConfirmCopyModeAsync(_mode)) return false;
@@ -35,7 +37,9 @@ public sealed partial class ConsultJarvisPage
         string? choice = await PrivacyChoiceAsync(extraction ? "Copy extraction prompt?" : "Copy discussion prompt?",
             message, _visibility.Hidden > 0 ? [copy, "Switch mode"] : [copy]);
         if (choice == "Switch mode") { await SwitchPrivacyModeAsync(); return false; }
-        return choice == copy;
+        if (choice == copy) { TraceAction("Privacy confirmation accepted"); return true; }
+        Notice("Copy canceled. Nothing was copied.");
+        return false;
     }
 
     private async Task SwitchPrivacyModeAsync()
@@ -48,10 +52,10 @@ public sealed partial class ConsultJarvisPage
         };
         string? choice = await PrivacyChoiceAsync("Switch display mode",
             "Each mode has its own saved draft. Nothing is copied automatically. Review the evidence and press Copy again after switching.", modes);
-        if (choice == null) return;
+        if (choice == null) { Notice("Mode switch canceled. Nothing was copied."); return; }
         var next = choice switch { "Public" => ActivityDisplayMode.PublicOnly, "Private" => ActivityDisplayMode.PrivateOnly, _ => ActivityDisplayMode.All };
         _saveDelay?.Cancel();
-        await SaveAsync();
+        if (!await SaveAsync()) return;
         var privacy = ConsultJarvisFlow.Resolve<PrivacyModeService>(this);
         privacy.SetDisplayMode(_request.Username, next);
         if (privacy.GetDisplayMode(_request.Username) != next)
@@ -76,12 +80,16 @@ public sealed partial class ConsultJarvisPage
             button.Clicked += (_, _) => ClosePrivacyChoice(choice);
             footer.Children.Add(button);
         }
-        _privacyPopup = ViewportPopup.Show(this, body, footer, CardText(title, 20), 650, 480);
+        TraceAction("Waiting for " + title.ToLowerInvariant());
+        try { _privacyPopup = ViewportPopup.Show(this, body, footer, CardText(title, 20), 650, 480); }
+        catch { ClosePrivacyChoice(null); throw; }
+        Debug.WriteLine("[Consult Jarvis] Privacy confirmation displayed in the permanent page overlay host");
         return completion.Task;
     }
 
     private void ClosePrivacyChoice(string? result)
     {
+        if (_privacyChoice != null) Debug.WriteLine($"[Consult Jarvis] Privacy choice: {result ?? "canceled/dismissed"}");
         _privacyPopup?.Close(); _privacyPopup = null;
         var completion = _privacyChoice; _privacyChoice = null;
         completion?.TrySetResult(result);
