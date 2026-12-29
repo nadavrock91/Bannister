@@ -1,0 +1,89 @@
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public sealed partial class ConsultJarvisPage
+{
+    private ConsultJarvisVisibilitySummary _visibility = new(0, 0, 0, 0);
+    private readonly Label _evidencePrivacyNotice = PageText("All points visible in this mode.");
+    private readonly Label _focusPrivacyNotice = PageText("Focus Context has no privacy filter.");
+    private ViewportPopupHandle? _privacyPopup;
+    private TaskCompletionSource<string?>? _privacyChoice;
+
+    private async Task RefreshEvidencePrivacyAsync(ConsultJarvisTiming timing)
+    {
+        _visibility = _persona.Id == 0 ? new(0, 0, 0, 0) :
+            await timing.MeasureAsync("scoped visibility counts (no hidden text)", () => Task.Run(() =>
+                Service.GetConsultEvidenceVisibilityAsync(_request.Username, _persona.Id, _mode,
+                    _draft.SourceGame, RequestedEvidenceIds)));
+        _evidencePrivacyNotice.Text = _visibility.EvidenceNotice(_mode);
+        timing.Info($"visible points={_visibility.Visible}; points hidden by mode={_visibility.Hidden}");
+    }
+
+    private async Task<bool> ConfirmEvidencePrivacyAsync(bool extraction)
+    {
+        using var timing = new ConsultJarvisTiming(extraction ? "extraction privacy notice" : "discussion privacy notice");
+        await RefreshEvidencePrivacyAsync(timing);
+        if (!await ConfirmCopyModeAsync(_mode)) return false;
+        if (_visibility.Hidden == 0 && !_draft.IncludeFocus) return true;
+        string message = _visibility.CopyNotice(_mode);
+        if (_draft.IncludeFocus)
+            message += "\n\nFocus Context has no privacy filter. " + (extraction
+                ? "It was enabled for the discussion, so your pasted conversation may contain Focus Context text."
+                : "Active Focus Context points will be included.");
+        string copy = _visibility.Hidden > 0 ? "Copy anyway" : "Copy prompt";
+        string? choice = await PrivacyChoiceAsync(extraction ? "Copy extraction prompt?" : "Copy discussion prompt?",
+            message, _visibility.Hidden > 0 ? [copy, "Switch mode"] : [copy]);
+        if (choice == "Switch mode") { await SwitchPrivacyModeAsync(); return false; }
+        return choice == copy;
+    }
+
+    private async Task SwitchPrivacyModeAsync()
+    {
+        string[] modes = _mode switch
+        {
+            ActivityDisplayMode.PublicOnly => ["Private", "All"],
+            ActivityDisplayMode.PrivateOnly => ["Public", "All"],
+            _ => ["Public", "Private"]
+        };
+        string? choice = await PrivacyChoiceAsync("Switch display mode",
+            "Each mode has its own saved draft. Nothing is copied automatically. Review the evidence and press Copy again after switching.", modes);
+        if (choice == null) return;
+        var next = choice switch { "Public" => ActivityDisplayMode.PublicOnly, "Private" => ActivityDisplayMode.PrivateOnly, _ => ActivityDisplayMode.All };
+        _saveDelay?.Cancel();
+        await SaveAsync();
+        var privacy = ConsultJarvisFlow.Resolve<PrivacyModeService>(this);
+        privacy.SetDisplayMode(_request.Username, next);
+        if (privacy.GetDisplayMode(_request.Username) != next)
+        { _status.Text = "The display mode could not be changed. Please try again from Settings."; return; }
+        _initialized = false;
+        await InitializeAsync();
+        if (_initialized) _status.Text = $"Switched to {choice} mode. Review the evidence before copying.";
+    }
+
+    private Task<string?> PrivacyChoiceAsync(string title, string message, params string[] choices)
+    {
+        ClosePrivacyChoice(null);
+        _privacyChoice = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = _privacyChoice;
+        var body = new VerticalStackLayout { Spacing = 10, Children = { CardText(message, 15) } };
+        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
+        foreach (string? choice in choices.Cast<string?>().Append(null))
+        {
+            var button = new Button { Text = choice ?? "Cancel", MinimumHeightRequest = 44, Margin = new Thickness(0, 0, 8, 4) }
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.SecondaryButtonBackground)
+                .ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+            button.Clicked += (_, _) => ClosePrivacyChoice(choice);
+            footer.Children.Add(button);
+        }
+        _privacyPopup = ViewportPopup.Show(this, body, footer, CardText(title, 20), 650, 480);
+        return completion.Task;
+    }
+
+    private void ClosePrivacyChoice(string? result)
+    {
+        _privacyPopup?.Close(); _privacyPopup = null;
+        var completion = _privacyChoice; _privacyChoice = null;
+        completion?.TrySetResult(result);
+    }
+}

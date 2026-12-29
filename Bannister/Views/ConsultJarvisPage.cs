@@ -30,7 +30,7 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
 ///     Username: username, SessionKey: "my-page", Topic: "Choose a plan", Context: pageContext)));
 /// </code>
 /// </example>
-public sealed class ConsultJarvisPage : ModeThemedPage
+public sealed partial class ConsultJarvisPage : ModeThemedPage
 {
     private readonly ConsultJarvisRequest _request;
     private readonly VerticalStackLayout _body = new() { Padding = 18, Spacing = 12 };
@@ -92,6 +92,7 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     protected override async void OnDisappearing()
     {
         base.OnDisappearing();
+        ClosePrivacyChoice(null);
         _saveDelay?.Cancel();
         if (_initialized) await SaveAsync();
     }
@@ -183,6 +184,7 @@ public sealed class ConsultJarvisPage : ModeThemedPage
             await timing.MeasureAsync("scoped evidence query", () => Task.Run(() => Service.GetConsultEvidencePageAsync(
                 _request.Username, _persona.Id, _mode, _draft.SourceGame, page, EvidencePageSize, RequestedEvidenceIds)));
         _points = result.Points; _evidenceTotal = result.Total;
+        await RefreshEvidencePrivacyAsync(timing);
         _evidencePage = Math.Clamp(page, 1, Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize));
         timing.Info($"points fetched={_points.Count}; matching={_evidenceTotal}; systems in page={_points.Select(p => p.GameId).Distinct().Count()}; scoped={_draft.SourceGame != "*"}; restricted IDs={RequestedEvidenceIds?.Count ?? -1}");
         Loading($"Preparing evidence ({_points.Count} of {_evidenceTotal})...", 0.85);
@@ -258,9 +260,17 @@ public sealed class ConsultJarvisPage : ModeThemedPage
             Math.Max(0, _games.FindIndex(g => g.GameId == _draft.TargetGameId) + 1));
         target.SelectedIndexChanged += async (_, _) => { _draft.TargetGameId = target.SelectedIndex > 0 ? _games[target.SelectedIndex - 1].GameId : null; await SaveAsync(); };
         var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
-        focus.CheckedChanged += async (_, args) => { _draft.IncludeFocus = args.Value; await SaveAsync(); };
-        _body.Children.Add(new HorizontalStackLayout { Children = { focus, PageText("Include active Focus Context (no per-point visibility)", 13) } });
+        focus.CheckedChanged += async (_, args) =>
+        { _draft.IncludeFocus = args.Value; _focusPrivacyNotice.IsVisible = args.Value; await SaveAsync(); };
+        var focusRow = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
+        focusRow.Add(focus, 0, 0); focusRow.Add(PageText("Include active Focus Context", 14), 1, 0);
+        _body.Children.Add(focusRow);
         _body.Children.Add(PageText($"Evidence checklist / {_evidenceTotal} matching points", 18));
+        _body.Children.Add(_evidencePrivacyNotice);
+        if (_visibility.Hidden > 0)
+            _body.Children.Add(Action(_mode == ActivityDisplayMode.PublicOnly ? "Switch to Private / All" : "Switch to Public / All", SwitchPrivacyModeAsync));
+        _focusPrivacyNotice.IsVisible = _draft.IncludeFocus;
+        _body.Children.Add(_focusPrivacyNotice);
         if (_request.PointIds != null)
         {
             var expand = new CheckBox { IsChecked = _draft.ExpandEvidence };
@@ -317,6 +327,7 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     private async Task CopyDiscussionAsync()
     {
         if (!await CheckModeAsync()) return;
+        if (!await ConfirmEvidencePrivacyAsync(extraction: false)) return;
         var copyMode = _mode;
         using var timing = new ConsultJarvisTiming("copy discussion");
         var points = await SelectedPointsAsync(timing);
@@ -357,6 +368,7 @@ public sealed class ConsultJarvisPage : ModeThemedPage
         var copyMode = _mode;
         if (string.IsNullOrWhiteSpace(_draft.Conversation)) throw new InvalidOperationException("Paste the conversation first.");
         if (_draft.DataSaved) throw new InvalidOperationException("Start a new discussion before replacing a saved conversation.");
+        if (!await ConfirmEvidencePrivacyAsync(extraction: true)) return;
         var interview = await InterviewAsync();
         await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _draft.Conversation);
         _draft.InterviewId = interview.Id;
@@ -452,9 +464,12 @@ public sealed class ConsultJarvisPage : ModeThemedPage
     private Picker Pick(string title, string[] values, int index)
     {
         _body.Children.Add(PageText(title, 15));
-        var picker = new Picker { Title = title, ItemsSource = values, SelectedIndex = index }
+        // The external page-colored label is the only visible header. Native Picker.Title
+        // creates a second header on Windows with a different text-color role.
+        var picker = new Picker { ItemsSource = values, SelectedIndex = index }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        SemanticProperties.SetDescription(picker, title);
         _body.Children.Add(picker); return picker;
     }
     private Button Action(string title, Func<Task> work)
