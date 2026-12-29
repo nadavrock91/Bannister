@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Text;
 
 namespace Bannister.Services;
 
@@ -19,6 +20,7 @@ public static class ConsultJarvisRecommendationParser
         var seen = new HashSet<string>(StringComparer.Ordinal);
         void Add(string text)
         {
+            text = NormalizeTransportWhitespace(text);
             text = text.Trim().Trim('\uFEFF').Trim();
             text = Regex.Replace(text, @"^```(?:json)?\s*|\s*```$", "", RegexOptions.IgnoreCase).Trim();
             if (seen.Count < 48 && seen.Add(text)) pending.Enqueue(text);
@@ -50,10 +52,45 @@ public static class ConsultJarvisRecommendationParser
             catch (JsonException) { }
             // Markdown can also escape structural double quotes; try this only after strict JSON.
             Add(json.Replace("\\\"", "\""));
-            Add(json.Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\t", "\t"));
         }
-        string preview = received[..Math.Min(200, received.Length)].Replace("\r", "\\r").Replace("\n", "\\n");
-        error = failure + "\nParser input (first 200 characters): " + preview;
+        string preview = JsonSerializer.Serialize(received[..Math.Min(200, received.Length)]);
+        error = failure + "\nParser input (first 200 characters, JSON-escaped): " + preview +
+            (received.Length == 0 ? "\nInput is empty." : $"\nFirst character: U+{(int)received[0]:X4}.");
         return false;
+    }
+
+    // Repair transport whitespace only outside JSON strings. Never globally unescape text:
+    // a designation, discussion quotation, or Windows path may legitimately contain \r/\n/\t.
+    private static string NormalizeTransportWhitespace(string text)
+    {
+        text = text.ReplaceLineEndings("\n");
+        var output = new StringBuilder(text.Length);
+        bool inString = false, escaped = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (inString)
+            {
+                output.Append(c);
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            if (c == '\\')
+            {
+                int end = i;
+                while (end < text.Length && text[end] == '\\') end++;
+                if (end < text.Length && text[end] is 'r' or 'n' or 't')
+                {
+                    output.Append(' ');
+                    i = end;
+                    continue;
+                }
+            }
+            output.Append(c);
+        }
+        return output.ToString();
     }
 }
