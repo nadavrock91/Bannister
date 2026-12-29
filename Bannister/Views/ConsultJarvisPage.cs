@@ -19,7 +19,8 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
     IReadOnlyList<int>? PointIds = null, string? EvidenceGameId = null, bool IncludeFocus = false,
-    Func<Task<string>>? LoadContext = null);
+    Func<Task<string>>? LoadContext = null,
+    Func<JsonElement, IReadOnlyList<string>>? FormatRecommendation = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -419,7 +420,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 string? validation;
                 try { validation = _request.ValidateRecommendation?.Invoke(recommendation); }
                 catch (Exception ex) { validation = "Recommendation validation failed: " + _redact(ex.Message); }
-                card.Children.Add(CardText(_redact(JsonSerializer.Serialize(recommendation, new JsonSerializerOptions { WriteIndented = true })), 14));
+                card.Children.Add(ConsultJarvisReviewPage.RecommendationDetails(recommendation, _request.FormatRecommendation, _redact));
                 if (validation != null) card.Children.Add(CardText(validation, 14));
                 var apply = Action("Apply recommendation · review in the page form", async () =>
                 { _apply = recommendation; if (options.CloseAsync != null) await options.CloseAsync(); });

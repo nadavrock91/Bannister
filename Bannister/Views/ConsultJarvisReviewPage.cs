@@ -1,5 +1,6 @@
 using Bannister.Models;
 using Bannister.Services;
+using System.Text.Json;
 
 namespace Bannister.Views;
 
@@ -21,6 +22,35 @@ internal sealed class ConsultJarvisReviewOptions
 
 internal sealed class ConsultJarvisReviewPage : ModeThemedPage
 {
+    // Shared presentation for every request. Redact both formatter output and diagnostic JSON.
+    internal static View RecommendationDetails(JsonElement recommendation,
+        Func<JsonElement, IReadOnlyList<string>>? formatter, Func<string, string> redact)
+    {
+        var body = new VerticalStackLayout { Spacing = 6 };
+        Label Line(string text) => new Label { Text = redact(text), FontSize = 14,
+            LineBreakMode = LineBreakMode.WordWrap }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        var raw = Line(JsonSerializer.Serialize(recommendation, new JsonSerializerOptions { WriteIndented = true }));
+        if (formatter == null) { body.Children.Add(raw); return body; }
+        try
+        {
+            foreach (string line in formatter(recommendation)) body.Children.Add(Line(line));
+        }
+        catch (Exception)
+        {
+            body.Children.Add(Line("The recommendation could not be formatted. Use Show raw JSON to inspect it."));
+        }
+        raw.IsVisible = false;
+        var toggle = new Button { Text = "Show raw JSON", FontSize = 12, Padding = new Thickness(6, 2),
+            MinimumHeightRequest = 32, HorizontalOptions = LayoutOptions.Start }
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.CardText2);
+        toggle.Clicked += (_, _) =>
+        { raw.IsVisible = !raw.IsVisible; toggle.Text = raw.IsVisible ? "Hide raw JSON" : "Show raw JSON"; };
+        body.Children.Add(toggle);
+        body.Children.Add(raw);
+        return body;
+    }
+
     private readonly TaskCompletionSource<CompanionApplyResult?> _completion = new();
     private ConsultJarvisReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points,
         IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
