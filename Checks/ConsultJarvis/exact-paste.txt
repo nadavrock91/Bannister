@@ -1,0 +1,3 @@
+BEGIN RECOMMENDATION
+{"scope":"In-between","designation":"Recall and mentally rehearse one Talking Bank entry without reading it.","durationDays":7,"exemptSpotIds":[2],"reasons":["Talking Bank currently lacks a consistent recall practice routine.","The post-peeing spot provides 35 distributed one-minute practice opportunities per week.","Active recall could help make saved conversational material spontaneously accessible.","The walk to work is exempt because its existing use and opportunity cost remain unknown.","No historical adherence statistics are available, so a seven-day trial is preferable to a long-term commitment."]}
+END RECOMMENDATION

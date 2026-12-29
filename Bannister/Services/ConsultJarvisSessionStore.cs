@@ -74,20 +74,6 @@ public static class ConsultJarvisSessionStore
         return JsonSerializer.SerializeToElement(Clean(System.Text.Json.Nodes.JsonNode.Parse(value.GetRawText())));
     }
 
-    public static bool TryRecommendation(string answer, out JsonElement result, out string error)
-    {
-        result = default; error = "";
-        var match = Regex.Match(answer, @"BEGIN RECOMMENDATION\s*([\s\S]*?)\s*END RECOMMENDATION", RegexOptions.IgnoreCase);
-        if (!match.Success) { error = "No BEGIN RECOMMENDATION / END RECOMMENDATION block was found."; return false; }
-        if (Regex.Matches(answer, "BEGIN RECOMMENDATION", RegexOptions.IgnoreCase).Count != 1)
-        { error = "Return exactly one recommendation block."; return false; }
-        try
-        {
-            string json = Regex.Replace(match.Groups[1].Value.Trim(), @"^```(?:json)?\s*|\s*```$", "", RegexOptions.IgnoreCase);
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) { error = "The recommendation must be a JSON object."; return false; }
-            result = doc.RootElement.Clone(); return true;
-        }
-        catch (JsonException ex) { error = "Invalid recommendation JSON: " + ex.Message; return false; }
-    }
+    public static bool TryRecommendation(string answer, out JsonElement result, out string error) =>
+        ConsultJarvisRecommendationParser.TryParse(answer, out result, out error);
 }

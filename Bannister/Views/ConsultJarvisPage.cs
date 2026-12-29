@@ -426,7 +426,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 apply.IsEnabled = !ReadOnly && validation == null && _request.ApplyRecommendation != null;
                 card.Children.Add(apply);
             }
-            else card.Children.Add(CardText(error, 14));
+            else card.Children.Add(CardText(_redact(error), 14));
             options.Recommendation = new Border { Content = card, Padding = 12 }
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
                 .ThemeColor(Border.StrokeProperty, ThemeKey.Separator);
