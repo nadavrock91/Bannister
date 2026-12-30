@@ -47,6 +47,30 @@ try
         draft = loaded;
         passed++;
     }
+    var stale = draft.Snapshot();
+    await ConsultJarvisSessionStore.SaveAsync("check", "spots", draft.Snapshot());
+    await ConsultJarvisSessionStore.SaveAsync("check", "context", new ConsultJarvisSession { Conversation = "Context-only draft" });
+    var isolated = await ConsultJarvisSessionStore.ReadAsync("check", "context");
+    if (isolated?.Conversation != "Context-only draft" || isolated.UpdatedAtUtc == null) throw new Exception("Draft isolation/timestamp failed");
+    passed++;
+    draft.FinishedAtUtc = DateTime.UtcNow;
+    await ConsultJarvisSessionStore.SaveAsync("check", "spots", draft.Snapshot());
+    await ConsultJarvisSessionStore.SaveAsync("check", "spots", stale);
+    var finished = await ConsultJarvisSessionStore.ReadAsync("check", "spots");
+    if (finished?.FinishedAtUtc == null) throw new Exception("Delayed save resurrected a finished draft");
+    passed++;
+    var fresh = new ConsultJarvisSession();
+    await ConsultJarvisSessionStore.SaveAsync("check", "spots", fresh);
+    var reopened = await ConsultJarvisSessionStore.ReadAsync("check", "spots");
+    var history = await ConsultJarvisSessionStore.HistoryAsync("check", "spots");
+    if (reopened?.SessionId == draft.SessionId || reopened?.Conversation != "" || reopened.Answer != "" || reopened.FinishedAtUtc != null)
+        throw new Exception("Fresh session retained finished text");
+    if (history.Count != 1 || history[0].Conversation != draft.Conversation || history[0].Answer != draft.Answer)
+        throw new Exception("Finished history was lost");
+    passed++;
+    if ((await ConsultJarvisSessionStore.ReadAsync("check", "context"))?.Conversation != "Context-only draft" ||
+        await ConsultJarvisSessionStore.ReadAsync("other user", "context") != null) throw new Exception("Caller/user isolation failed");
+    passed++;
 }
 finally { if (Directory.Exists(FileSystem.AppDataDirectory)) Directory.Delete(FileSystem.AppDataDirectory, true); }
 string Block(string value) => "BEGIN RECOMMENDATION\n" + value + "\nEND RECOMMENDATION";

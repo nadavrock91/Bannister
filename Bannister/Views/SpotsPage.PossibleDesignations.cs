@@ -56,7 +56,7 @@ public sealed partial class SpotsPage
         return Card(body);
     }
 
-    private Task EditPossibleDesignationAsync(PossibleSpotDesignation? possible, JsonElement? recommendation = null) =>
+    private Task<bool> EditPossibleDesignationAsync(PossibleSpotDesignation? possible, JsonElement? recommendation = null) =>
         DesignationEditorAsync(recommendation, possible, true);
 
     private async Task MoveDesignationToPossibleAsync(InBetweenDesignation active)

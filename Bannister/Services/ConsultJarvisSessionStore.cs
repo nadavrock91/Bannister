@@ -5,6 +5,9 @@ namespace Bannister.Services;
 
 public sealed class ConsultJarvisSession
 {
+    public string SessionId { get; set; } = Guid.NewGuid().ToString("N");
+    public DateTime? UpdatedAtUtc { get; set; }
+    public DateTime? FinishedAtUtc { get; set; }
     public string Topic { get; set; } = "";
     public string Context { get; set; } = "";
     public string Conversation { get; set; } = "";
@@ -42,7 +45,10 @@ public static class ConsultJarvisSessionStore
         string path = PathFor(username, key);
         if (!File.Exists(path))
             path = Path.Combine(FileSystem.AppDataDirectory, LegacySessionFolder, Path.GetFileName(path));
-        return File.Exists(path) ? JsonSerializer.Deserialize<ConsultJarvisSession>(await File.ReadAllTextAsync(path)) : null;
+        if (!File.Exists(path)) return null;
+        var session = JsonSerializer.Deserialize<ConsultJarvisSession>(await File.ReadAllTextAsync(path));
+        if (session != null) session.UpdatedAtUtc ??= File.GetLastWriteTimeUtc(path);
+        return session;
     }
     public static async Task SaveAsync(string username, string key, ConsultJarvisSession value)
     {
@@ -51,11 +57,32 @@ public static class ConsultJarvisSessionStore
         {
         string path = PathFor(username, key);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (File.Exists(path))
+        {
+            var stored = JsonSerializer.Deserialize<ConsultJarvisSession>(await File.ReadAllTextAsync(path));
+            if (stored?.SessionId == value.SessionId && stored.FinishedAtUtc != null && value.FinishedAtUtc == null) return;
+        }
+        value.UpdatedAtUtc = DateTime.UtcNow;
+        if (value.FinishedAtUtc != null)
+            await File.WriteAllTextAsync(path + ".finished-" + value.SessionId + ".json", JsonSerializer.Serialize(value));
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(value));
         File.Move(temporary, path, true);
         }
         finally { Writes.Release(); }
+    }
+
+    public static async Task<List<ConsultJarvisSession>> HistoryAsync(string username, string key)
+    {
+        string path = PathFor(username, key);
+        string folder = Path.GetDirectoryName(path)!;
+        if (!Directory.Exists(folder)) return [];
+        var history = new List<ConsultJarvisSession>();
+        foreach (var file in Directory.EnumerateFiles(folder, Path.GetFileName(path) + ".finished-*.json")
+            .OrderByDescending(File.GetLastWriteTimeUtc).Take(50))
+            if (JsonSerializer.Deserialize<ConsultJarvisSession>(await File.ReadAllTextAsync(file)) is { } session)
+                history.Add(session);
+        return history;
     }
 
     public static string DataPointSection(string answer) => Regex.Replace(answer,

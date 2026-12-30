@@ -142,6 +142,17 @@ internal sealed class ConsultJarvisEngine(
             return result;
         }, options);
         if (applied == null) return null;
+        if (interview != null)
+        {
+            string draftKey = "context-interview-" + interview.Id;
+            var saved = await ConsultJarvisSessionStore.ReadAsync(_username, draftKey);
+            if (saved != null)
+            {
+                saved.DataSaved = true;
+                saved.FinishedAtUtc = DateTime.UtcNow;
+                await ConsultJarvisSessionStore.SaveAsync(_username, draftKey, saved);
+            }
+        }
         if (_afterApply != null) await _afterApply();
 
         string loggingNote = applied.IdeaLoggingFailures > 0

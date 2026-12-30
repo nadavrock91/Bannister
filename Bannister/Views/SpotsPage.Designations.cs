@@ -97,15 +97,15 @@ public sealed partial class SpotsPage
         return body;
     }
 
-    private Task StartDesignationDialogAsync() => StartDesignationDialogAsync(null);
+    private Task<bool> StartDesignationDialogAsync() => StartDesignationDialogAsync(null);
 
-    private Task StartDesignationDialogAsync(JsonElement? recommendation) => DesignationEditorAsync(recommendation, null, false);
+    private Task<bool> StartDesignationDialogAsync(JsonElement? recommendation) => DesignationEditorAsync(recommendation, null, false);
 
-    private async Task DesignationEditorAsync(JsonElement? recommendation, PossibleSpotDesignation? possible, bool saveToPossible)
+    private async Task<bool> DesignationEditorAsync(JsonElement? recommendation, PossibleSpotDesignation? possible, bool saveToPossible)
     {
-        if (IsReadOnly) return;
+        if (IsReadOnly) return false;
         if ((saveToPossible || possible != null) && !_hasPossibleDesignations)
-        { await DisplayAlert("Possible designations", "Possible designations need a fresh sync from your primary device.", "OK"); return; }
+        { await DisplayAlert("Possible designations", "Possible designations need a fresh sync from your primary device.", "OK"); return false; }
         var body = new VerticalStackLayout { Spacing = 8 };
         string selectedScope = possible?.Scope ?? (recommendation.HasValue && recommendation.Value.TryGetProperty("scope", out var recommendedScope)
             ? recommendedScope.GetString() ?? "All" : _kindFilter == "All" && saveToPossible ? "In-between" : _kindFilter);
@@ -156,7 +156,7 @@ public sealed partial class SpotsPage
         Editor? reason = saveToPossible ? null : Field(body, "Reason if replacing an overlapping designation", possible == null ? "" : "Activating a possible designation");
         if (recommendation.HasValue)
             body.Children.Add(Text("Suggested reasons (review before confirming):\n" + string.Join("\n", recommendation.Value.GetProperty("reasons").EnumerateArray().Select(r => Safe(r.GetString()!)))));
-        await EditorPopupAsync(body, saveToPossible ? (possible?.Id > 0 ? "Edit possible designation" : "Add possible designation") :
+        return await EditorPopupAsync(body, saveToPossible ? (possible?.Id > 0 ? "Edit possible designation" : "Add possible designation") :
             possible == null ? "Single designation" : "Activate possible designation", async () =>
         {
             var selected = linkChoices[Math.Max(0, link.SelectedIndex)];
@@ -253,10 +253,10 @@ public sealed partial class SpotsPage
         await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(_username,
             "in-between-designation", "What should I designate my spots for?", "",
             RecommendationSchema: "{\"scope\":\"All\",\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
-            ValidateRecommendation: Validate, ApplyRecommendation: async json =>
-            { if (IsReadOnly) return; await LoadAsync(); await StartDesignationDialogAsync(json); },
+            ValidateRecommendation: Validate, TryApplyRecommendation: async json =>
+            { if (IsReadOnly) return false; await LoadAsync(); return await StartDesignationDialogAsync(json); },
             LoadContext: () => Task.Run(BuildContext), FormatRecommendation: Format,
-            SaveRecommendation: async json => { if (IsReadOnly) return; await LoadAsync(); await EditPossibleDesignationAsync(null, json); },
+            TrySaveRecommendation: async json => { if (IsReadOnly) return false; await LoadAsync(); return await EditPossibleDesignationAsync(null, json); },
             ApplyRecommendationLabel: "Apply now", SaveRecommendationLabel: "Save to Possible")));
     }
 

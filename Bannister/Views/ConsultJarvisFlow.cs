@@ -12,7 +12,8 @@ public static partial class ConsultJarvisFlow
     {
         var saved = await ConsultJarvisSessionStore.ReadAsync(username, "context-interview-" + interview.Id);
         var redact = await RedactorAsync(page, username);
-        return await CompanionTextInputPage.ShowAsync(page.Navigation, "Paste Extraction Result", redact(saved?.Answer ?? ""), "Paste the structured extraction result...");
+        return await CompanionTextInputPage.ShowAsync(page.Navigation, "Paste Extraction Result",
+            redact(saved?.FinishedAtUtc != null || saved?.DataSaved == true ? "" : saved?.Answer ?? ""), "Paste the structured extraction result...");
     }
     internal static ConsultJarvisEngine Engine(ModeThemedPage page, string username) => new(page, username,
         Resolve<CompanionService>(page), Resolve<PrivacyModeService>(page), () => GamesAsync(page, username), () => Task.CompletedTask);

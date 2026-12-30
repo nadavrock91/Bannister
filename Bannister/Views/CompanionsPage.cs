@@ -750,7 +750,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
     }
     private Task StartInterviewAsync(Companion companion, List<Game> games) =>
         Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
-            _auth.CurrentUsername, "context-game-interview", "Discuss my development and next steps",
+            _auth.CurrentUsername, "context-game-interview:filter:" + (_pointGameFilterIsNoGame ? "none" : _pointGameFilter ?? "all"), "Discuss my development and next steps",
             "Interview me about my demonstrated abilities, limitations and next steps. Use the selected evidence and ask useful questions.",
             TargetGameId: _pointGameFilter, EvidenceGameId: _pointGameFilterIsNoGame ? "" : _pointGameFilter)));
     private Task ContinueInterviewAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>

@@ -1234,20 +1234,20 @@ public sealed partial class SpotsPage : ModeThemedPage
         });
     }
 
-    private async Task EditorPopupAsync(VerticalStackLayout body, string title, Func<Task> save)
+    private async Task<bool> EditorPopupAsync(VerticalStackLayout body, string title, Func<Task> save)
     {
         var error = Text(""); body.Children.Insert(0, error);
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
-        var cancel = Action("Cancel", () => { popup?.Close(); done.TrySetResult(); return Task.CompletedTask; });
+        var cancel = Action("Cancel", () => { popup?.Close(); done.TrySetResult(false); return Task.CompletedTask; });
         var apply = Action("Save", async () =>
         {
-            try { await save(); await LoadAsync(); popup?.Close(); done.TrySetResult(); }
+            try { await save(); await LoadAsync(); popup?.Close(); done.TrySetResult(true); }
             catch (Exception ex) { error.Text = Safe(ex.Message); }
         });
         popup = ViewportPopup.Show(this, body, new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Children = { cancel, apply } }, Text(title, 20), 760, 800);
-        await done.Task;
+        return await done.Task;
     }
 
     private static string DayNames(int days) => days == 127 ? "Every day" : string.Join(", ",

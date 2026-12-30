@@ -23,7 +23,9 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     Func<JsonElement, IReadOnlyList<string>>? FormatRecommendation = null,
     Func<JsonElement, Task>? SaveRecommendation = null,
     string ApplyRecommendationLabel = "Apply recommendation · review in the page form",
-    string SaveRecommendationLabel = "Save recommendation");
+    string SaveRecommendationLabel = "Save recommendation",
+    Func<JsonElement, Task<bool>>? TryApplyRecommendation = null,
+    Func<JsonElement, Task<bool>>? TrySaveRecommendation = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -71,6 +73,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     private CompanionService Service => ConsultJarvisFlow.Resolve<CompanionService>(this);
     private JsonElement? _apply;
     private bool _saveRecommendation;
+    private DateTime? _restoredAt;
+    private int _renderVersion;
 
     public ConsultJarvisPage(ConsultJarvisRequest request)
     {
@@ -154,6 +158,15 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             _key = key;
             var saved = await timing.MeasureAsync("session draft load", () => Task.Run(() =>
                 ConsultJarvisSessionStore.ReadAsync(_request.Username, _key)));
+            // The former general Context Game entry reused one key across target filters.
+            // Recover its draft only when it belongs to this exact target/evidence scope.
+            if (saved == null && _request.SessionKey.StartsWith("context-game-interview:filter:", StringComparison.Ordinal))
+            {
+                var legacy = await ConsultJarvisSessionStore.ReadAsync(_request.Username, "context-game-interview:" + _mode);
+                if (legacy?.TargetGameId == _request.TargetGameId && legacy?.SourceGame == (_request.EvidenceGameId ?? "*")) saved = legacy;
+            }
+            if (saved?.FinishedAtUtc != null || saved?.DataSaved == true) saved = null;
+            _restoredAt = saved != null && (!string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
             _draft = saved ?? Fresh();
             Loading("Preparing privacy...", 0.15);
             _redact = await timing.MeasureAsync("privacy snapshot", () => ConsultJarvisFlow.RedactorAsync(this, _request.Username));
@@ -233,9 +246,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         PointIds = _request.PointIds?.ToList() ?? [], SelectAllEvidence = _request.PointIds == null, EvidenceInitialized = true };
     private async Task<bool> SaveAsync()
     {
-        var snapshot = _draft.Snapshot(); var key = _key;
         await _draftWrites.WaitAsync();
-        try { await Task.Run(() => ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot)); return true; }
+        try { var snapshot = _draft.Snapshot(); var key = _key; await Task.Run(() => ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot)); return true; }
         catch (Exception ex) { LogFailure("Save draft", ex); _status.Text = "Draft could not be saved: " + SafeError(ex); return false; }
         finally { _draftWrites.Release(); }
     }
@@ -260,7 +272,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private void Render()
     {
+        _renderVersion++;
         _body.Children.Clear();
+        if (_restoredAt is { } restored)
+            _body.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = {
+                PageText($"Restored draft from {restored.ToLocalTime():g}", 14), Action("Clear", StartNewDiscussionAsync) } });
         _body.IsVisible = true; _loadingPanel.IsVisible = false; _spinner.IsRunning = false;
         _body.Children.Add(PageText(ReadOnly ? "Copy prompts and keep a local draft here. Import points and apply recommendations on the primary device." :
             "Discussion → conversation → extraction → review. Drafts are saved in app data.", 14));
@@ -329,18 +345,47 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         paging.Children.Add(previous); paging.Children.Add(pageNumber); paging.Children.Add(next);
         _body.Children.Add(paging);
         _body.Children.Add(Action("Step 1 · Copy discussion prompt", CopyDiscussionAsync));
-        Field("Step 2 · Paste the complete conversation", _draft.Conversation, value => _draft.Conversation = value, 160);
+        Field("Step 2 · Paste the complete conversation", _draft.Conversation, value => _draft.Conversation = value, 160, true);
         _body.Children.Add(Action("Copy extraction prompt", CopyExtractionAsync));
-        Field("Paste extraction answer", _draft.Answer, value => _draft.Answer = value, 160);
+        Field("Paste extraction answer", _draft.Answer, value => _draft.Answer = value, 160, true);
         _body.Children.Add(Action("Review answer", ReviewAsync));
         if (_draft.DataSaved) _body.Children.Add(PageText("This session's data points have been saved. Start a new discussion to import more.", 14));
-        _body.Children.Add(Action("Start a new discussion", async () =>
+        _body.Children.Add(Action("Start a new discussion", StartNewDiscussionAsync));
+        _body.Children.Add(Action("Discussion history", async () =>
         {
-            if (!await CheckModeAsync()) return;
-            if (!await DisplayAlert("New discussion", "Replace this device's current draft with a new discussion?", "Start new", "Cancel")) return;
-            _draft = Fresh(); _interview = null;
-            await SaveAsync(); await LoadEvidenceAsync(1);
+            var history = await ConsultJarvisSessionStore.HistoryAsync(_request.Username, _key);
+            var content = new VerticalStackLayout { Padding = 16, Spacing = 12 };
+            if (history.Count == 0) content.Children.Add(PageText("No finished discussions for this caller yet."));
+            foreach (var session in history)
+            {
+                content.Children.Add(PageText($"Finished {session.FinishedAtUtc?.ToLocalTime():g}", 18));
+                content.Children.Add(PageText(_redact(session.Topic)));
+                content.Children.Add(PageText("Conversation", 16));
+                content.Children.Add(PageText(_redact(session.Conversation)));
+                content.Children.Add(PageText("Extraction answer", 16));
+                content.Children.Add(PageText(_redact(session.Answer)));
+            }
+            await Navigation.PushAsync(new ModeThemedPage { Title = "Discussion history", Content = new ScrollView { Content = content } });
         }));
+    }
+
+    private async Task StartNewDiscussionAsync()
+    {
+        if (!await CheckModeAsync()) return;
+        if (_draft.FinishedAtUtc == null && (!string.IsNullOrEmpty(_draft.Conversation) || !string.IsNullOrEmpty(_draft.Answer)) &&
+            !await DisplayAlert("New discussion", "Clear the unsaved conversation and extraction answer?", "Clear", "Cancel")) return;
+        _saveDelay?.Cancel();
+        _draft = Fresh(); _interview = null; _apply = null; _restoredAt = null;
+        if (_request.LoadContext != null) _draft.Context = _redact(await _request.LoadContext());
+        await SaveAsync(); await LoadEvidenceAsync(1);
+    }
+
+    private async Task FinishSessionAsync()
+    {
+        _saveDelay?.Cancel();
+        _draft.FinishedAtUtc = DateTime.UtcNow;
+        _restoredAt = null;
+        if (!await SaveAsync()) throw new InvalidOperationException("Changes were saved, but the finished discussion could not be recorded. Please retry saving the draft.");
     }
 
     private async Task<bool> CheckModeAsync()
@@ -462,9 +507,9 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 if (validation != null) card.Children.Add(CardText(validation, 14));
                 var apply = Action(_request.ApplyRecommendationLabel, async () =>
                 { _apply = recommendation; _saveRecommendation = false; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
-                apply.IsEnabled = !ReadOnly && validation == null && _request.ApplyRecommendation != null;
+                apply.IsEnabled = !ReadOnly && validation == null && (_request.ApplyRecommendation != null || _request.TryApplyRecommendation != null);
                 card.Children.Add(apply);
-                if (_request.SaveRecommendation != null)
+                if (_request.SaveRecommendation != null || _request.TrySaveRecommendation != null)
                 {
                     var save = Action(_request.SaveRecommendationLabel, async () =>
                     { _apply = recommendation; _saveRecommendation = true; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
@@ -479,24 +524,29 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         }
         var result = await ConsultJarvisFlow.Engine(this, _request.Username).ReviewAndApplyExtractionAsync(
             _persona, await InterviewAsync(), _draft.Topic, _games, _draft.Answer, options);
-        if (result != null) { _draft.DataSaved = true; await SaveAsync(); Render(); }
+        if (result != null) { _draft.DataSaved = true; await FinishSessionAsync(); await StartNewDiscussionAsync(); }
         else if (_apply == null) { Notice("Review closed. No data points were saved."); Render(); }
         var recommendationAction = _saveRecommendation ? _request.SaveRecommendation : _request.ApplyRecommendation;
-        if (_apply is { } chosen && recommendationAction != null)
+        var tryRecommendation = _saveRecommendation ? _request.TrySaveRecommendation : _request.TryApplyRecommendation;
+        if (_apply is { } chosen && (recommendationAction != null || tryRecommendation != null))
         {
             await Navigation.PopAsync();
-            await recommendationAction(chosen);
+            bool succeeded;
+            if (tryRecommendation != null) succeeded = await tryRecommendation(chosen);
+            else { await recommendationAction!(chosen); succeeded = true; }
+            if (succeeded) await FinishSessionAsync();
         }
     }
 
-    private void Field(string title, string value, Action<string> changed, double height = 65)
+    private void Field(string title, string value, Action<string> changed, double height = 65, bool clearable = false)
     {
-        _body.Children.Add(PageText(title, 15));
+        int version = _renderVersion;
         var editor = new Editor { Text = _redact(value), AutoSize = EditorAutoSizeOption.Disabled, HeightRequest = height, MinimumHeightRequest = height }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(InputView.TextColorProperty, ThemeKey.InputText);
         editor.TextChanged += async (_, _) =>
         {
+            if (_loading || version != _renderVersion || _draft.FinishedAtUtc != null) return;
             try
             {
                 string text = _redact(editor.Text ?? "");
@@ -512,6 +562,14 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             }
             catch (Exception ex) { await ReportFailureAsync("Editing " + title, ex); }
         };
+        if (clearable)
+            _body.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { PageText(title, 15), Action("Clear", async () =>
+            {
+                if (string.IsNullOrEmpty(editor.Text)) return;
+                if (!await DisplayAlert("Clear text", "Clear this box's unsaved text?", "Clear", "Cancel")) return;
+                editor.Text = ""; changed(""); _restoredAt = null; await SaveAsync();
+            }) } });
+        else _body.Children.Add(PageText(title, 15));
         _body.Children.Add(editor);
     }
     private Picker Pick(string title, string[] values, int index)
