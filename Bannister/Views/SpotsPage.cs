@@ -93,6 +93,9 @@ public sealed partial class SpotsPage : ModeThemedPage
             _designations = (await _store.ReadAsync<InBetweenDesignation>(_username)).OrderByDescending(d => d.Id).ToList();
             _exceptions = await _store.ReadAsync<InBetweenDesignationException>(_username);
             _adherence = await _store.ReadAsync<InBetweenDesignationDay>(_username);
+            _hasPossibleDesignations = await _store.HasPossibleDesignationSchemaAsync();
+            _possibleDesignations = _hasPossibleDesignations ? await _store.ReadAsync<PossibleSpotDesignation>(_username) : [];
+            _possibleExceptions = _hasPossibleDesignations ? await _store.ReadAsync<PossibleSpotDesignationException>(_username) : [];
             _activeDesignation = _designations.FirstOrDefault(d => d.ActualEndDay.Length == 0 &&
                 d.EndDay.CompareTo(DayKey(DateTime.Today)) >= 0 && d.StartDay.CompareTo(DayKey(DateTime.Today)) <= 0);
             _hasDoneHistory = await _store.HasCompletionHistoryAsync();

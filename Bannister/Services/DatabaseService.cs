@@ -578,6 +578,8 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<InBetweenDesignation>();
             await _db!.CreateTableAsync<InBetweenDesignationException>();
             await _db!.CreateTableAsync<InBetweenDesignationDay>();
+            await _db!.CreateTableAsync<PossibleSpotDesignation>();
+            await _db!.CreateTableAsync<PossibleSpotDesignationException>();
             await _db!.ExecuteAsync("UPDATE in_between_spots SET Kind = 'In-between' WHERE Kind IS NULL OR Kind NOT IN ('In-between', 'Whilst')");
             await _db!.ExecuteAsync("UPDATE in_between_designations SET Scope = 'All' WHERE Scope IS NULL OR Scope NOT IN ('All', 'In-between', 'Whilst')");
             await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_in_between_designation_day " +

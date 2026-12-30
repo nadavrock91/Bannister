@@ -3,16 +3,18 @@ using SQLite;
 
 namespace Bannister.Services;
 
-public sealed class InBetweenSpotService(DatabaseService db)
+public sealed partial class InBetweenSpotService(DatabaseService db)
 {
     public static string DayKey(DateTime day) => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
     public static bool Applies(InBetweenDesignation designation, string day) =>
         string.CompareOrdinal(day, designation.StartDay) >= 0 &&
         string.CompareOrdinal(day, designation.ActualEndDay.Length > 0 ? designation.ActualEndDay : designation.EndDay) <= 0;
 
-    public async Task StartDesignationAsync(InBetweenDesignation designation, IReadOnlyCollection<int> exceptionSpotIds, string replacementReason)
+    public async Task StartDesignationAsync(InBetweenDesignation designation, IReadOnlyCollection<int> exceptionSpotIds, string replacementReason,
+        bool replaceOverlapping = false, int? possibleDesignationId = null)
     {
         Writable();
+        if (possibleDesignationId.HasValue) await RequirePossibleDesignationSchemaAsync();
         if (designation.Scope is not ("All" or "In-between" or "Whilst")) throw new InvalidOperationException("Choose a designation scope.");
         if (string.IsNullOrWhiteSpace(designation.Text) || designation.StartDay != DayKey(DateTime.Today) ||
             !DateTime.TryParseExact(designation.EndDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
@@ -20,10 +22,17 @@ public sealed class InBetweenSpotService(DatabaseService db)
             throw new InvalidOperationException("Enter a designation and an end date on or after today.");
         await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
         {
+            if (possibleDesignationId.HasValue)
+            {
+                var possible = connection.Find<PossibleSpotDesignation>(possibleDesignationId.Value);
+                if (possible == null || possible.Username != designation.Username)
+                    throw new InvalidOperationException("This possible designation is no longer available.");
+            }
             var overlapping = connection.Table<InBetweenDesignation>().Where(d => d.Username == designation.Username && d.ActualEndDay == "")
                 .ToList().Where(d => d.EndDay.CompareTo(designation.StartDay) >= 0 && (d.Scope == "All" || designation.Scope == "All" || d.Scope == designation.Scope)).ToList();
             foreach (var previous in overlapping)
             {
+                if (!replaceOverlapping) throw new InvalidOperationException("Another designation overlaps these spots. Choose Replace before activating this one.");
                 if (string.IsNullOrWhiteSpace(replacementReason)) throw new InvalidOperationException("Give a reason for replacing the current designation.");
                 previous.ActualEndDay = DayKey(DateTime.Today.AddDays(-1));
                 previous.Outcome = "Replaced";
@@ -37,6 +46,13 @@ public sealed class InBetweenSpotService(DatabaseService db)
                 if (spot == null || spot.Username != designation.Username) throw new InvalidOperationException("An exception spot is unavailable.");
                 connection.Insert(new InBetweenDesignationException { Username = designation.Username,
                     DesignationId = designation.Id, SpotId = spotId });
+            }
+            if (possibleDesignationId.HasValue)
+            {
+                connection.Execute("DELETE FROM in_between_possible_designation_exceptions WHERE Username = ? AND PossibleDesignationId = ?",
+                    designation.Username, possibleDesignationId.Value);
+                connection.Execute("DELETE FROM in_between_possible_designations WHERE Username = ? AND Id = ?",
+                    designation.Username, possibleDesignationId.Value);
             }
         });
     }
@@ -166,7 +182,7 @@ public sealed class InBetweenSpotService(DatabaseService db)
                 bool exception = designation != null && connection.Table<InBetweenDesignationException>().Any(e =>
                     e.DesignationId == designation.Id && e.SpotId == completion.SpotId);
                 if (spot == null || designation == null || exception || designation.Username != completion.Username ||
-                    spot.Username != completion.Username || (designation.Scope != "All" && designation.Scope != spot.Kind) || !Applies(designation, completion.Day) ||
+                    spot.Username != completion.Username || designation.ActualEndDay.Length > 0 || (designation.Scope != "All" && designation.Scope != spot.Kind) || !Applies(designation, completion.Day) ||
                     completion.OccurrenceNumber < 1 || completion.OccurrenceNumber > spot.Times ||
                     (spot.Days & DayBit(date.DayOfWeek)) == 0)
                     throw new InvalidOperationException("This designation is no longer scheduled for this occurrence.");

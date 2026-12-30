@@ -40,7 +40,7 @@ public sealed partial class SpotsPage
     private View SingleDesignationHeader(InBetweenDesignation? selected)
     {
         var body = new VerticalStackLayout { Spacing = 8 };
-        body.Children.Add(PageText("Mode", 15));
+        body.Children.Add(Text("Mode", 15).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
         var mode = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         mode.Children.Add(Chip("Per-spot assignments", () => selected == null
             ? Task.CompletedTask : EndDesignationDialogAsync(selected), selected == null));
@@ -51,30 +51,32 @@ public sealed partial class SpotsPage
         if (selected is { } active)
         {
             var stats = Stats(active);
-            body.Children.Add(PageText((active.Scope + " spots: ") + Safe(active.Text) + " · until " + DateLabel(active.EndDay), 20));
+            body.Children.Add(Text((active.Scope + " spots: ") + Safe(active.Text) + " · until " + DateLabel(active.EndDay), 20));
             int left = Math.Max(0, (DateTime.Parse(active.EndDay) - DateTime.Today).Days);
-            body.Children.Add(PageText($"🔥 {stats.Current} days kept · started {DateLabel(stats.CurrentStart)} · {left} days left", 17));
-            body.Children.Add(PageText($"Longest streak: {stats.Longest} days · {stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown", 13));
-            body.Children.Add(PageText("Per-spot assignments are paused except for chosen exceptions.", 13));
+            body.Children.Add(Text($"🔥 {stats.Current} days kept · started {DateLabel(stats.CurrentStart)} · {left} days left", 17));
+            body.Children.Add(Text($"Longest streak: {stats.Longest} days · {stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown", 13));
+            body.Children.Add(Text("Per-spot assignments are paused except for chosen exceptions.", 13));
             if (!IsReadOnly)
             {
                 var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
                 actions.Children.Add(Chip("I deviated", () => AdherenceDialogAsync(active, DayKey(DateTime.Today), false)));
                 actions.Children.Add(Chip("End early", () => EndDesignationDialogAsync(selected)));
                 actions.Children.Add(Chip("Replace", StartDesignationDialogAsync));
+                var park = Chip("Move to Possible", () => MoveDesignationToPossibleAsync(active));
+                park.IsEnabled = _hasPossibleDesignations; actions.Children.Add(park);
                 body.Children.Add(actions);
             }
         }
         else if (_designations.FirstOrDefault() is { } latest && latest.ActualEndDay.Length == 0 && latest.EndDay.CompareTo(DayKey(DateTime.Today)) < 0)
         {
             var stats = Stats(latest);
-            body.Children.Add(PageText("Designation completed: " + Safe(latest.Text), 20));
-            body.Children.Add(PageText($"{stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown · longest streak {stats.Longest} days"));
+            body.Children.Add(Text("Designation completed: " + Safe(latest.Text), 20));
+            body.Children.Add(Text($"{stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown · longest streak {stats.Longest} days"));
             if (!IsReadOnly)
             {
                 body.Children.Add(Chip("Extend", () => ExtendDialogAsync(latest)));
                 body.Children.Add(Chip("Start new", StartDesignationDialogAsync));
-                body.Children.Add(PageText("Per-spot assignments are active again.", 13));
+                body.Children.Add(Text("Per-spot assignments are active again.", 13));
             }
         }
         else if (!IsReadOnly) body.Children.Add(Chip("Start a designation", StartDesignationDialogAsync));
@@ -97,16 +99,28 @@ public sealed partial class SpotsPage
 
     private Task StartDesignationDialogAsync() => StartDesignationDialogAsync(null);
 
-    private async Task StartDesignationDialogAsync(JsonElement? recommendation)
+    private Task StartDesignationDialogAsync(JsonElement? recommendation) => DesignationEditorAsync(recommendation, null, false);
+
+    private async Task DesignationEditorAsync(JsonElement? recommendation, PossibleSpotDesignation? possible, bool saveToPossible)
     {
         if (IsReadOnly) return;
+        if ((saveToPossible || possible != null) && !_hasPossibleDesignations)
+        { await DisplayAlert("Possible designations", "Possible designations need a fresh sync from your primary device.", "OK"); return; }
         var body = new VerticalStackLayout { Spacing = 8 };
-        var scope = Picker(body, "Applies to", ["All", "In-between", "Whilst"], recommendation.HasValue && recommendation.Value.TryGetProperty("scope", out var recommendedScope) ? Math.Max(0, Array.IndexOf(new[] { "All", "In-between", "Whilst" }, recommendedScope.GetString())) : 0);
-        var text = Field(body, "What these spots are for", recommendation.HasValue ? Safe(recommendation.Value.GetProperty("designation").GetString()!) : "");
-        body.Children.Add(Text("Start: " + DateLabel(DayKey(DateTime.Today))));
-        var durations = Picker(body, "End date", ["1 month", "3 months", "6 months", "1 year", "Custom"], recommendation.HasValue ? 4 : 3);
-        var endDate = new DatePicker { Date = recommendation.HasValue ? DateTime.Today.AddDays(recommendation.Value.GetProperty("durationDays").GetInt32() - 1) : DateTime.Today.AddYears(1), MinimumDate = DateTime.Today };
+        string selectedScope = possible?.Scope ?? (recommendation.HasValue && recommendation.Value.TryGetProperty("scope", out var recommendedScope)
+            ? recommendedScope.GetString() ?? "All" : _kindFilter == "All" && saveToPossible ? "In-between" : _kindFilter);
+        var scope = Picker(body, "Applies to", ["All", "In-between", "Whilst"], Math.Max(0, Array.IndexOf(new[] { "All", "In-between", "Whilst" }, selectedScope)));
+        var text = Field(body, "What these spots are for", recommendation.HasValue ? Safe(recommendation.Value.GetProperty("designation").GetString()!) : Safe(possible?.Text ?? ""));
+        body.Children.Add(Text(saveToPossible ? "Save a duration; this designation will not start until you activate it." : "Start: " + DateLabel(DayKey(DateTime.Today))));
+        var durations = Picker(body, "End date", ["1 month", "3 months", "6 months", "1 year", "Custom"], recommendation.HasValue || possible != null ? 4 : 3);
+        int? savedDays = recommendation.HasValue ? recommendation.Value.GetProperty("durationDays").GetInt32() : possible?.DurationDays;
+        var endDate = new DatePicker { Date = savedDays.HasValue ? DateTime.Today.AddDays(Math.Clamp(savedDays.Value - 1, 0, (DateTime.MaxValue.Date - DateTime.Today).Days)) : DateTime.Today.AddYears(1), MinimumDate = DateTime.Today }
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(DatePicker.TextColorProperty, ThemeKey.InputText);
         body.Children.Add(endDate);
+        var durationText = Text(""); body.Children.Add(durationText);
+        void ShowDuration() => durationText.Text = $"Duration: {(endDate.Date.Date - DateTime.Today).Days + 1} days";
+        endDate.DateSelected += (_, _) => ShowDuration(); ShowDuration();
         durations.SelectedIndexChanged += (_, _) =>
         {
             endDate.Date = durations.SelectedIndex switch { 0 => DateTime.Today.AddMonths(1), 1 => DateTime.Today.AddMonths(3),
@@ -115,35 +129,53 @@ public sealed partial class SpotsPage
         var linkChoices = new List<(string Label, string Kind, int Id)> { ("None", "", 0), ("Ideas logger", "Ideas", 0) };
         linkChoices.AddRange(_choices.Where(c => c.Kind is "Activity" or "Prompt").Select(c =>
             (c.Activity?.IsImageOnly == true ? "🔒 Private activity #" + c.Id : c.Label, c.Kind, c.Id)));
-        var link = Picker(body, "Optional link", linkChoices.Select(c => c.Label).ToArray(), 0);
+        if (possible != null && !linkChoices.Any(c => c.Kind == possible.LinkKind && c.Id == possible.LinkId))
+            linkChoices.Add(("🔒 Hidden or unavailable link", possible.LinkKind, possible.LinkId));
+        var link = Picker(body, "Optional link", linkChoices.Select(c => c.Label).ToArray(),
+            possible == null ? 0 : Math.Max(0, linkChoices.FindIndex(c => c.Kind == possible.LinkKind && c.Id == possible.LinkId)));
         var linkVisual = new ContentView(); body.Children.Add(linkVisual);
         link.SelectedIndexChanged += (_, _) =>
         {
             var selected = linkChoices[Math.Max(0, link.SelectedIndex)];
-            linkVisual.Content = selected.Kind == "Activity" && _allActivities.FirstOrDefault(a => a.Id == selected.Id) is { } activity
+            linkVisual.Content = selected.Kind == "Activity" && _choices.FirstOrDefault(c => c.Kind == "Activity" && c.Id == selected.Id)?.Activity is { } activity
                 ? PageActivityName(activity) : null;
         };
         body.Children.Add(Text("Exceptions: these spots keep their per-spot assignments"));
         var exceptionBoxes = new List<(int Id, CheckBox Box)>();
-        foreach (var spot in AllVisibleSpots().OrderBy(s => s.Name))
+        var savedExemptions = recommendation.HasValue ? recommendation.Value.GetProperty("exemptSpotIds").EnumerateArray().Select(id => id.GetInt32()).ToHashSet() :
+            _possibleExceptions.Where(e => e.PossibleDesignationId == possible?.Id).Select(e => e.SpotId).ToHashSet();
+        var visibleSpots = AllVisibleSpots().OrderBy(s => s.Name).ToList();
+        foreach (var option in visibleSpots.Select(s => (s.Id, Label: Safe(s.Name))).Concat(savedExemptions
+            .Where(id => !visibleSpots.Any(s => s.Id == id)).Select(id => (Id: id, Label: $"🔒 Private or unavailable spot #{id} (keep exemption)"))))
         {
-            var box = new CheckBox { IsChecked = recommendation.HasValue && recommendation.Value.GetProperty("exemptSpotIds").EnumerateArray().Any(id => id.GetInt32() == spot.Id) };
-            body.Children.Add(new HorizontalStackLayout { Children = { box, Text(Safe(spot.Name)) } });
-            exceptionBoxes.Add((spot.Id, box));
+            var box = new CheckBox { IsChecked = savedExemptions.Contains(option.Id) };
+            var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
+            row.Add(box, 0, 0); row.Add(Text(option.Label), 1, 0); body.Children.Add(row);
+            exceptionBoxes.Add((option.Id, box));
         }
-        Editor? reason = null;
-        reason = Field(body, "Reason if replacing an overlapping designation", "");
+        Editor? reason = saveToPossible ? null : Field(body, "Reason if replacing an overlapping designation", possible == null ? "" : "Activating a possible designation");
         if (recommendation.HasValue)
             body.Children.Add(Text("Suggested reasons (review before confirming):\n" + string.Join("\n", recommendation.Value.GetProperty("reasons").EnumerateArray().Select(r => Safe(r.GetString()!)))));
-        await EditorPopupAsync(body, "Single designation", async () =>
+        await EditorPopupAsync(body, saveToPossible ? (possible?.Id > 0 ? "Edit possible designation" : "Add possible designation") :
+            possible == null ? "Single designation" : "Activate possible designation", async () =>
         {
-            if (ActiveDesignations.Any(d => Overlaps(d.Scope, scope.SelectedItem?.ToString() ?? "All")) && !await DisplayAlert("Replace designation",
-                "End the current designation and start this one?", "Replace", "Cancel"))
-                throw new InvalidOperationException("Replacement cancelled.");
             var selected = linkChoices[Math.Max(0, link.SelectedIndex)];
-            await _store.StartDesignationAsync(new InBetweenDesignation { Username = _username, Scope = scope.SelectedItem?.ToString() ?? "All", Text = text.Text ?? "",
+            var exemptions = exceptionBoxes.Where(x => x.Box.IsChecked).Select(x => x.Id).ToList();
+            string chosenScope = scope.SelectedItem?.ToString() ?? "All";
+            if (saveToPossible)
+            {
+                await _store.SavePossibleDesignationAsync(new PossibleSpotDesignation { Id = possible?.Id ?? 0, Username = _username,
+                    Scope = chosenScope, Text = text.Text ?? "", DurationDays = (endDate.Date.Date - DateTime.Today).Days + 1,
+                    LinkKind = selected.Kind, LinkId = selected.Id }, exemptions);
+                return;
+            }
+            var current = await _store.ReadAsync<InBetweenDesignation>(_username);
+            bool overlaps = current.Any(d => d.ActualEndDay.Length == 0 && d.EndDay.CompareTo(DayKey(DateTime.Today)) >= 0 && Overlaps(d.Scope, chosenScope));
+            bool replace = overlaps && await DisplayAlert("Replace designation", "End the overlapping designation and activate this one?", "Replace", "Cancel");
+            if (overlaps && !replace) throw new InvalidOperationException("Activation canceled. Nothing changed.");
+            await _store.StartDesignationAsync(new InBetweenDesignation { Username = _username, Scope = chosenScope, Text = text.Text ?? "",
                 StartDay = DayKey(DateTime.Today), EndDay = DayKey(endDate.Date), LinkKind = selected.Kind, LinkId = selected.Id },
-                exceptionBoxes.Where(x => x.Box.IsChecked).Select(x => x.Id).ToList(), reason?.Text ?? "");
+                exemptions, reason?.Text ?? "", replace, possible?.Id);
         });
     }
 
@@ -223,7 +255,9 @@ public sealed partial class SpotsPage
             RecommendationSchema: "{\"scope\":\"All\",\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
             ValidateRecommendation: Validate, ApplyRecommendation: async json =>
             { if (IsReadOnly) return; await LoadAsync(); await StartDesignationDialogAsync(json); },
-            LoadContext: () => Task.Run(BuildContext), FormatRecommendation: Format)));
+            LoadContext: () => Task.Run(BuildContext), FormatRecommendation: Format,
+            SaveRecommendation: async json => { if (IsReadOnly) return; await LoadAsync(); await EditPossibleDesignationAsync(null, json); },
+            ApplyRecommendationLabel: "Apply now", SaveRecommendationLabel: "Save to Possible")));
     }
 
     private async Task EndDesignationDialogAsync(InBetweenDesignation? selected = null)

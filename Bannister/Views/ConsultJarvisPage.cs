@@ -20,7 +20,10 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
     IReadOnlyList<int>? PointIds = null, string? EvidenceGameId = null, bool IncludeFocus = false,
     Func<Task<string>>? LoadContext = null,
-    Func<JsonElement, IReadOnlyList<string>>? FormatRecommendation = null);
+    Func<JsonElement, IReadOnlyList<string>>? FormatRecommendation = null,
+    Func<JsonElement, Task>? SaveRecommendation = null,
+    string ApplyRecommendationLabel = "Apply recommendation · review in the page form",
+    string SaveRecommendationLabel = "Save recommendation");
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -67,6 +70,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     private bool ReadOnly => ConsultJarvisFlow.Resolve<DatabaseService>(this).IsReadOnly;
     private CompanionService Service => ConsultJarvisFlow.Resolve<CompanionService>(this);
     private JsonElement? _apply;
+    private bool _saveRecommendation;
 
     public ConsultJarvisPage(ConsultJarvisRequest request)
     {
@@ -429,7 +433,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         if (string.IsNullOrWhiteSpace(_draft.Answer))
             throw new InvalidOperationException("Paste the extraction answer into Paste extraction answer before opening Review answer.");
         if (!await CheckModeAsync()) return;
-        await SaveAsync(); _apply = null;
+        await SaveAsync(); _apply = null; _saveRecommendation = false;
         using var timing = new ConsultJarvisTiming("review answer");
         var selectedIds = (await SelectedPointsAsync(timing)).Select(p => p.Id).ToHashSet();
         var options = new ConsultJarvisReviewOptions { ChooseTarget = true, TargetGameId = _draft.TargetGameId,
@@ -456,10 +460,17 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 catch (Exception ex) { LogFailure("Validate recommendation", ex); validation = "Recommendation validation failed: " + SafeError(ex); }
                 card.Children.Add(ConsultJarvisReviewPage.RecommendationDetails(recommendation, _request.FormatRecommendation, _redact));
                 if (validation != null) card.Children.Add(CardText(validation, 14));
-                var apply = Action("Apply recommendation · review in the page form", async () =>
-                { _apply = recommendation; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
+                var apply = Action(_request.ApplyRecommendationLabel, async () =>
+                { _apply = recommendation; _saveRecommendation = false; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
                 apply.IsEnabled = !ReadOnly && validation == null && _request.ApplyRecommendation != null;
                 card.Children.Add(apply);
+                if (_request.SaveRecommendation != null)
+                {
+                    var save = Action(_request.SaveRecommendationLabel, async () =>
+                    { _apply = recommendation; _saveRecommendation = true; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
+                    save.IsEnabled = !ReadOnly && validation == null;
+                    card.Children.Add(save);
+                }
             }
             else card.Children.Add(CardText(_redact(error), 14));
             options.Recommendation = new Border { Content = card, Padding = 12 }
@@ -470,10 +481,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             _persona, await InterviewAsync(), _draft.Topic, _games, _draft.Answer, options);
         if (result != null) { _draft.DataSaved = true; await SaveAsync(); Render(); }
         else if (_apply == null) { Notice("Review closed. No data points were saved."); Render(); }
-        if (_apply is { } chosen && _request.ApplyRecommendation != null)
+        var recommendationAction = _saveRecommendation ? _request.SaveRecommendation : _request.ApplyRecommendation;
+        if (_apply is { } chosen && recommendationAction != null)
         {
             await Navigation.PopAsync();
-            await _request.ApplyRecommendation(chosen);
+            await recommendationAction(chosen);
         }
     }
 

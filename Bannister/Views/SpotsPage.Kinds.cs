@@ -30,6 +30,7 @@ public sealed partial class SpotsPage
         var active = ActiveDesignations;
         if (active.Count == 0) body.Children.Add(SingleDesignationHeader(null));
         else foreach (var designation in active) body.Children.Add(SingleDesignationHeader(designation));
+        body.Children.Add(PossibleDesignationsSection());
         return body;
     }
     private async Task ReclassifyAsync()
