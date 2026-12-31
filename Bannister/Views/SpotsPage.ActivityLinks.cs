@@ -7,7 +7,6 @@ public sealed partial class SpotsPage
 {
     private bool _hasActivityLinks;
     private List<SpotActivityLink> _activityLinks = [];
-    private List<SpotActivityApplication> _activityApplications = [];
     private HashSet<(int Spot, int Occurrence, string Day)> _activityDone = [];
 
     private bool ActivityDone(int spot, int number, string day) => _activityDone.Contains((spot, number, day));

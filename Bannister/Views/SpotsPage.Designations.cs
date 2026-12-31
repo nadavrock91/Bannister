@@ -315,45 +315,73 @@ public sealed partial class SpotsPage
         return Task.CompletedTask;
     }
 
-    private Task ShowDesignationHistoryAsync()
+    private async Task ShowDesignationHistoryAsync()
     {
+        if (!await _store.HasDesignationHistorySchemaAsync())
+        {
+            await DisplayAlert("Designation history", "Designation history needs a fresh sync from your primary device.", "OK");
+            return;
+        }
         var body = new VerticalStackLayout { Spacing = 12 };
         ViewportPopupHandle? popup = null;
-        foreach (var designation in _designations)
+        void RefreshHistory()
         {
-            var stats = Stats(designation);
-            var card = new VerticalStackLayout { Spacing = 5 };
-            card.Children.Add(Text(designation.Scope + ": " + Safe(designation.Text), 17));
-            string actual = designation.ActualEndDay.Length > 0 ? designation.ActualEndDay :
-                designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? designation.EndDay : DayKey(DateTime.Today);
-            string outcome = designation.Outcome.Length > 0 ? designation.Outcome :
-                designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? "Completed" : "Active";
-            var plannedDays = Math.Max(0, (DateTime.Parse(designation.EndDay) - DateTime.Parse(designation.StartDay)).Days + 1);
-            var actualDays = Math.Max(0, (DateTime.Parse(actual) - DateTime.Parse(designation.StartDay)).Days + 1);
-            card.Children.Add(Text($"{DateLabel(designation.StartDay)} – {DateLabel(designation.EndDay)} planned ({plannedDays} days) · through {DateLabel(actual)} actual ({actualDays} days) · {outcome}"));
-            card.Children.Add(Text($"{stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown · longest streak {stats.Longest} days"));
-            if (designation.EndReason.Length > 0) card.Children.Add(Text("Reason: " + Safe(designation.EndReason)));
-            var first = DateTime.ParseExact(designation.StartDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            var last = DateTime.ParseExact(actual, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-            if (last >= DateTime.Today && !_adherence.Any(d => d.DesignationId == designation.Id && d.Day == DayKey(DateTime.Today)))
-                last = DateTime.Today.AddDays(-1);
-            for (var date = first; date <= last; date = date.AddDays(1))
+            body.Children.Clear();
+            foreach (var designation in _designations)
             {
-                string day = DayKey(date);
-                var record = _adherence.FirstOrDefault(d => d.DesignationId == designation.Id && d.Day == day);
-                var row = new HorizontalStackLayout { Spacing = 8 };
-                row.Children.Add(Text(DateLabel(day) + " · " + (record == null ? "Unknown" : record.Kept ? "Kept" : "Deviated"), 12));
-                if (record?.Note.Length > 0) row.Children.Add(Text(Safe(record.Note), 12));
-                if (!IsReadOnly) row.Children.Add(Link(record == null ? "Answer" : "Edit", () =>
-                { popup?.Close(); return AdherenceDialogAsync(designation, day, null); }));
-                card.Children.Add(row);
+                var stats = Stats(designation);
+                var card = new VerticalStackLayout { Spacing = 5 };
+                card.Children.Add(Text(designation.Scope + ": " + Safe(designation.Text), 17));
+                string actual = designation.ActualEndDay.Length > 0 ? designation.ActualEndDay :
+                    designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? designation.EndDay : DayKey(DateTime.Today);
+                string outcome = designation.Outcome.Length > 0 ? designation.Outcome :
+                    designation.EndDay.CompareTo(DayKey(DateTime.Today)) < 0 ? "Completed" : "Active";
+                var plannedDays = Math.Max(0, (DateTime.Parse(designation.EndDay) - DateTime.Parse(designation.StartDay)).Days + 1);
+                var actualDays = Math.Max(0, (DateTime.Parse(actual) - DateTime.Parse(designation.StartDay)).Days + 1);
+                card.Children.Add(Text($"{DateLabel(designation.StartDay)} – {DateLabel(designation.EndDay)} planned ({plannedDays} days) · through {DateLabel(actual)} actual ({actualDays} days) · {outcome}"));
+                card.Children.Add(Text($"{stats.Kept} kept · {stats.Deviated} deviated · {stats.Unknown} unknown · longest streak {stats.Longest} days"));
+                if (designation.EndReason.Length > 0) card.Children.Add(Text("Reason: " + Safe(designation.EndReason)));
+                var first = DateTime.ParseExact(designation.StartDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                var last = DateTime.ParseExact(actual, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                if (last >= DateTime.Today && !_adherence.Any(d => d.DesignationId == designation.Id && d.Day == DayKey(DateTime.Today)))
+                    last = DateTime.Today.AddDays(-1);
+                for (var date = first; date <= last; date = date.AddDays(1))
+                {
+                    string day = DayKey(date);
+                    var record = _adherence.FirstOrDefault(d => d.DesignationId == designation.Id && d.Day == day);
+                    var row = new HorizontalStackLayout { Spacing = 8 };
+                    row.Children.Add(Text(DateLabel(day) + " · " + (record == null ? "Unknown" : record.Kept ? "Kept" : "Deviated"), 12));
+                    if (record?.Note.Length > 0) row.Children.Add(Text(Safe(record.Note), 12));
+                    if (!IsReadOnly) row.Children.Add(Link(record == null ? "Answer" : "Edit", () =>
+                    { popup?.Close(); return AdherenceDialogAsync(designation, day, null); }));
+                    card.Children.Add(row);
+                }
+                if (!IsReadOnly && InBetweenSpotService.IsFinished(designation, DateTime.Today))
+                    card.Children.Add(Link("Delete", async () =>
+                    {
+                        int records = _adherence.Count(d => d.DesignationId == designation.Id);
+                        if (!await DisplayAlert("Delete designation history",
+                            $"Delete this designation and its {records} day records from history? This can't be undone.", "Delete", "Cancel")) return;
+                        try
+                        {
+                            await _store.DeleteDesignationHistoryAsync(_username, designation.Id, records);
+                            await LoadAsync();
+                            RefreshHistory();
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            await LoadAsync();
+                            RefreshHistory();
+                            await DisplayAlert("Designation history", Safe(ex.Message), "OK");
+                        }
+                    }));
+                body.Children.Add(Card(card));
             }
-            body.Children.Add(Card(card));
+            if (_designations.Count == 0) body.Children.Add(Text("No designation history yet."));
         }
-        if (_designations.Count == 0) body.Children.Add(Text("No designations yet."));
+        RefreshHistory();
         popup = ViewportPopup.Show(this, body, Action("Close", () => { popup?.Close(); return Task.CompletedTask; }),
             Text("Designation history", 20), 800, 800);
-        return Task.CompletedTask;
     }
 
     private async Task LogDesignationIdeaAsync(InBetweenDesignation designation)

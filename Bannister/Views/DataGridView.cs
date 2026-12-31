@@ -64,8 +64,16 @@ public class DataGridView : ContentView
     }
     // Styling
     private readonly Dictionary<string, Color> _customColors = new();
-    public Color HeaderBackgroundColor { get => GridColor(nameof(HeaderBackgroundColor)); set => _customColors[nameof(HeaderBackgroundColor)] = value; }
-    public Color HeaderTextColor { get => GridColor(nameof(HeaderTextColor)); set => _customColors[nameof(HeaderTextColor)] = value; }
+    private readonly Dictionary<string, ThemeKey> _themeRoles = new();
+    internal void SetHeaderTheme(ThemeKey background, ThemeKey text)
+    {
+        _themeRoles[nameof(HeaderBackgroundColor)] = background;
+        _themeRoles[nameof(HeaderTextColor)] = text;
+        _customColors.Remove(nameof(HeaderBackgroundColor));
+        _customColors.Remove(nameof(HeaderTextColor));
+    }
+    public Color HeaderBackgroundColor { get => GridColor(nameof(HeaderBackgroundColor)); set { _themeRoles.Remove(nameof(HeaderBackgroundColor)); _customColors[nameof(HeaderBackgroundColor)] = value; } }
+    public Color HeaderTextColor { get => GridColor(nameof(HeaderTextColor)); set { _themeRoles.Remove(nameof(HeaderTextColor)); _customColors[nameof(HeaderTextColor)] = value; } }
     public Color CellBackgroundColor { get => GridColor(nameof(CellBackgroundColor)); set => _customColors[nameof(CellBackgroundColor)] = value; }
     public Color CellTextColor { get => GridColor(nameof(CellTextColor)); set => _customColors[nameof(CellTextColor)] = value; }
     public Color AlternateRowColor { get => GridColor(nameof(AlternateRowColor)); set => _customColors[nameof(AlternateRowColor)] = value; }
@@ -86,11 +94,13 @@ public class DataGridView : ContentView
         _ => throw new ArgumentOutOfRangeException(nameof(role))
     };
 
-    private Color GridColor(string role) => _customColors.TryGetValue(role, out var color) ? color : AppColors.Get(DefaultColor(role));
+    private Color GridColor(string role) => _themeRoles.TryGetValue(role, out var key) ? AppColors.Get(key) :
+        _customColors.TryGetValue(role, out var color) ? color : AppColors.Get(DefaultColor(role));
 
     private void ApplyGridColor(Element element, BindableProperty property, string role)
     {
-        if (_customColors.TryGetValue(role, out var color)) element.ThemeColor(property, color);
+        if (_themeRoles.TryGetValue(role, out var key)) element.ThemeColor(property, key);
+        else if (_customColors.TryGetValue(role, out var color)) element.ThemeColor(property, color);
         else element.ThemeColor(property, DefaultColor(role));
     }
 
@@ -1137,6 +1147,7 @@ public class DataGridViewBuilder
 
     public DataGridViewBuilder WithTitle(string t) { _grid.Title = t; return this; }
     public DataGridViewBuilder WithHeaderStyle(Color bg, Color tx) { _grid.HeaderBackgroundColor = bg; _grid.HeaderTextColor = tx; return this; }
+    public DataGridViewBuilder WithHeaderStyle(ThemeKey bg, ThemeKey tx) { _grid.SetHeaderTheme(bg, tx); return this; }
     public DataGridViewBuilder WithCellStyle(Color bg, Color tx) { _grid.CellBackgroundColor = bg; _grid.CellTextColor = tx; return this; }
     public DataGridViewBuilder WithAlternateRowColor(Color c) { _grid.AlternateRowColor = c; _grid.UseAlternatingRowColors = true; return this; }
     public DataGridViewBuilder WithoutAlternatingRows() { _grid.UseAlternatingRowColors = false; return this; }

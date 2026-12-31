@@ -10,6 +10,36 @@ public sealed partial class InBetweenSpotService(DatabaseService db)
         string.CompareOrdinal(day, designation.StartDay) >= 0 &&
         string.CompareOrdinal(day, designation.ActualEndDay.Length > 0 ? designation.ActualEndDay : designation.EndDay) <= 0;
 
+    public static bool IsFinished(InBetweenDesignation designation, DateTime today) =>
+        designation.ActualEndDay.Length > 0 || string.CompareOrdinal(designation.EndDay, DayKey(today)) < 0;
+
+    public async Task<bool> HasDesignationHistorySchemaAsync()
+    {
+        var connection = await db.GetConnectionAsync();
+        foreach (string table in new[] { "in_between_designations", "in_between_designation_days", "in_between_designation_exceptions" })
+            if ((await connection.GetTableInfoAsync(table)).Count == 0) return false;
+        return true;
+    }
+
+    public async Task DeleteDesignationHistoryAsync(string username, int designationId, int expectedDayRecords)
+    {
+        Writable();
+        await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
+        {
+            var designation = connection.Find<InBetweenDesignation>(designationId);
+            if (designation == null || designation.Username != username)
+                throw new InvalidOperationException("This designation is no longer available.");
+            if (!IsFinished(designation, DateTime.Today))
+                throw new InvalidOperationException("End this designation or move it to Possible before deleting its history.");
+            int records = connection.Table<InBetweenDesignationDay>().Count(d => d.Username == username && d.DesignationId == designationId);
+            if (records != expectedDayRecords)
+                throw new InvalidOperationException("The day records changed. Refresh the history and confirm deletion again.");
+            connection.Execute("DELETE FROM in_between_designation_days WHERE Username = ? AND DesignationId = ?", username, designationId);
+            connection.Execute("DELETE FROM in_between_designation_exceptions WHERE Username = ? AND DesignationId = ?", username, designationId);
+            connection.Execute("DELETE FROM in_between_designations WHERE Username = ? AND Id = ?", username, designationId);
+        });
+    }
+
     public async Task StartDesignationAsync(InBetweenDesignation designation, IReadOnlyCollection<int> exceptionSpotIds, string replacementReason,
         bool replaceOverlapping = false, int? possibleDesignationId = null)
     {
@@ -127,16 +157,6 @@ public sealed partial class InBetweenSpotService(DatabaseService db)
         if ((await connection.GetTableInfoAsync("in_between_completions")).Count == 0) return [];
         return await db.ReadExistingColumnsAsync<InBetweenCompletion>(
             "WHERE Username = ? AND Day = ?", username, day);
-    }
-
-    public async Task<bool> HasCompletionHistoryAsync() =>
-        (await (await db.GetConnectionAsync()).GetTableInfoAsync("in_between_completions")).Count > 0;
-
-    public async Task<List<InBetweenCompletion>> ReadWeekCompletionsAsync(string username, string firstDay, string lastDay)
-    {
-        if (!await HasCompletionHistoryAsync()) return [];
-        return await db.ReadExistingColumnsAsync<InBetweenCompletion>(
-            "WHERE Username = ? AND Day >= ? AND Day <= ?", username, firstDay, lastDay);
     }
 
     public async Task<bool> RecordDoneAsync(InBetweenCompletion completion)

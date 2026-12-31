@@ -9,11 +9,26 @@ public sealed partial class SpotsPage
     private bool _hasPossibleDesignations;
     private List<PossibleSpotDesignation> _possibleDesignations = [];
     private List<PossibleSpotDesignationException> _possibleExceptions = [];
+    private bool _possibleExpanded;
+    private string PossibleExpandedPreference => "spots_possible_designations_expanded_" + _username;
 
     private View PossibleDesignationsSection()
     {
         var body = new VerticalStackLayout { Spacing = 10 };
-        body.Children.Add(Text("Possible designations", 20));
+        var header = Action($"{(_possibleExpanded ? "▾" : "▸")} Possible designations ({_possibleDesignations.Count})", () =>
+        {
+            _possibleExpanded = !_possibleExpanded;
+            Preferences.Default.Set(PossibleExpandedPreference, _possibleExpanded);
+            Render();
+            return Task.CompletedTask;
+        });
+        header.FontSize = 20;
+        header.HorizontalOptions = LayoutOptions.Fill;
+        header.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
+            .ThemeColor(Button.TextColorProperty, ThemeKey.CardText1);
+        SemanticProperties.SetDescription(header, $"Possible designations ({_possibleDesignations.Count}), {(_possibleExpanded ? "expanded" : "collapsed")}");
+        body.Children.Add(header);
+        if (!_possibleExpanded) return Card(body);
         if (!_hasPossibleDesignations)
         {
             body.Children.Add(Text(_store.IsReadOnly
