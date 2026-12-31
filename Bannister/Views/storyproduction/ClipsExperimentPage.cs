@@ -43,11 +43,16 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private View ExperimentLabelCell(ClipsExperimentItem item, bool outlier)
     {
-        var label = new Label { Text = $"Exp {item.Id}" + (outlier ? " · outlier" : ""), FontSize = 12,
-            MaxLines = 2, LineBreakMode = LineBreakMode.TailTruncation, Padding = 7 }
-            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1)
+        var cell = new Grid { WidthRequest = 340, MaximumWidthRequest = 340, Padding = 7,
+            ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) } }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
-        ToolTipProperties.SetText(label, _redact(item.Title));
+        Label Part(string text) => new Label { Text = text, FontSize = 12, MaxLines = 1,
+            LineBreakMode = LineBreakMode.TailTruncation, VerticalOptions = LayoutOptions.Center }
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        cell.Add(Part($"Exp {item.Id} · "), 0, 0);
+        cell.Add(Part(Regex.Replace(_redact(item.Title), @"\s+", " ").Trim()), 1, 0);
+        cell.Add(Part(outlier ? " · outlier" : ""), 2, 0);
+        ToolTipProperties.SetText(cell, _redact(item.Title));
         var tap = new TapGestureRecognizer();
         tap.Tapped += (_, _) =>
         {
@@ -58,9 +63,68 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 LineBreakMode = LineBreakMode.WordWrap }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
                 close, new Label { Text = $"Exp {item.Id}", FontSize = 18 }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 700, 700);
         };
-        label.GestureRecognizers.Add(tap);
-        SemanticProperties.SetDescription(label, $"Exp {item.Id}. Tap for the full step chain.");
-        return label;
+        cell.GestureRecognizers.Add(tap);
+        SemanticProperties.SetDescription(cell, $"Exp {item.Id}. Tap for the full step chain.");
+        return cell;
+    }
+
+    private string ExperimentCaption(ClipsExperimentItem item, bool outlier)
+    {
+        string name = Regex.Replace(_redact(item.Title), @"\s+", " ").Trim();
+        if (name.Length > 45) name = name[..45] + "…";
+        return $"Exp {item.Id} · {name}" + (outlier ? " · outlier" : "");
+    }
+
+    private View WideGrid(View grid)
+    {
+        // The rows have natural height inside the one vertical page scroll. This viewer
+        // owns horizontal scrolling only; no fixed height or nested vertical viewport.
+        var horizontal = new ScrollView { Orientation = ScrollOrientation.Horizontal,
+            HorizontalOptions = LayoutOptions.Fill, HorizontalScrollBarVisibility = ScrollBarVisibility.Always,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Never, Content = grid };
+#if WINDOWS
+        Microsoft.UI.Xaml.UIElement? wheelSource = null;
+        Microsoft.UI.Xaml.Input.PointerEventHandler wheel = (_, args) =>
+        {
+            if (_contentScroll.Handler?.PlatformView is not Microsoft.UI.Xaml.Controls.ScrollViewer page ||
+                horizontal.Handler?.PlatformView is not Microsoft.UI.Xaml.Controls.ScrollViewer wide) return;
+            var properties = args.GetCurrentPoint(wheelSource).Properties;
+            double delta = properties.MouseWheelDelta;
+            bool across = properties.IsHorizontalMouseWheel ||
+                (args.KeyModifiers & global::Windows.System.VirtualKeyModifiers.Shift) != 0;
+            if (across)
+                wide.ChangeView(Math.Clamp(wide.HorizontalOffset + (properties.IsHorizontalMouseWheel ? delta : -delta),
+                    0, wide.ScrollableWidth), null, null, true);
+            else
+                page.ChangeView(null, Math.Clamp(page.VerticalOffset - delta, 0, page.ScrollableHeight), null, true);
+            args.Handled = true;
+        };
+        void Detach()
+        {
+            wheelSource?.RemoveHandler(Microsoft.UI.Xaml.UIElement.PointerWheelChangedEvent, wheel);
+            wheelSource = null;
+        }
+        void Attach()
+        {
+            Detach();
+            wheelSource = grid.Handler?.PlatformView as Microsoft.UI.Xaml.UIElement;
+            // Listen on the grid content, before the enclosing horizontal ScrollViewer
+            // consumes the bubbling wheel event. Handled child events must reach us too.
+            wheelSource?.AddHandler(Microsoft.UI.Xaml.UIElement.PointerWheelChangedEvent, wheel, true);
+            if (horizontal.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.ScrollViewer wide)
+            {
+                wide.VerticalScrollMode = Microsoft.UI.Xaml.Controls.ScrollMode.Disabled;
+                wide.VerticalScrollBarVisibility = Microsoft.UI.Xaml.Controls.ScrollBarVisibility.Disabled;
+                wide.IsVerticalScrollChainingEnabled = true;
+            }
+        }
+        grid.HandlerChanging += (_, _) => Detach();
+        grid.HandlerChanged += (_, _) => Attach();
+        horizontal.HandlerChanged += (_, _) => Attach();
+        grid.Loaded += (_, _) => Attach();
+        grid.Unloaded += (_, _) => Detach();
+#endif
+        return horizontal;
     }
 
     private View ExperimentPosts(ClipsExperimentItem item)
@@ -344,7 +408,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             var values = new List<string>
             {
-                row.HasOutlier ? $"Exp {row.Experiment.Id} · outlier" : $"Exp {row.Experiment.Id}",
+                ExperimentCaption(row.Experiment, row.HasOutlier),
                 FormatDateRange(row.Experiment),
                 row.PostCount.ToString(CultureInfo.InvariantCulture),
                 FormatGridNumber(row.TotalViews),
@@ -368,12 +432,12 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 ThemeKey.ButtonPrimaryText)
             .WithAlternateRowColor(AppColors.Get(ThemeKey.RowAltBackground))
             .WithColumnWidths(90, 240)
-            .WithWrappedColumn("Experiment", 130)
+            .WithWrappedColumn("Experiment", 340)
             .WithCellView((row, column) => column == 0 ? ExperimentLabelCell(summaryRows[row].Experiment,
                 summaryRows[row].HasOutlier) : null)
             .WithCellPadding(7)
             .WithFontSize(12, 12)
-            .WithPageSize(15)
+            .WithPageSize(0)
             .WithSortableNumberColumn("Experiment", index => summaryRows[index].Experiment.Id)
             .WithSortableDateColumn("Dates", index =>
                 summaryRows[index].Experiment.StartDate ?? summaryRows[index].Experiment.EndDate)
@@ -396,12 +460,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
 
         var dataGrid = builder.Build();
-        container.Children.Add(new ScrollView
-        {
-            Orientation = ScrollOrientation.Horizontal,
-            HorizontalOptions = LayoutOptions.Fill,
-            Content = dataGrid.GridView
-        });
+        container.Children.Add(WideGrid(dataGrid.GridView));
     }
 
     private async Task RefreshExperimentSummaryAsync()
