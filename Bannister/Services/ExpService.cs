@@ -495,7 +495,8 @@ namespace Bannister.Services
 
         internal async Task<(int Awarded, bool AlreadyAwarded, string? CapReason, ExpCapBlock? CapBlock)> ApplyExpAsync(
             string username, string game, string activityName, int deltaExp, int activityId = 0,
-            DateTime? backdatedTo = null, Func<SQLite.SQLiteConnection, bool>? markAward = null)
+            DateTime? backdatedTo = null, Func<SQLite.SQLiteConnection, bool>? markAward = null,
+            int spotCompletionUnits = 0, DateTime? spotApplicationDay = null, SpotAwardTarget? spotTarget = null)
         {
             if (_db.IsReadOnly)
             {
@@ -634,6 +635,9 @@ namespace Bannister.Services
                     LoggedAt = loggedAtUtc
                 };
                 db.Insert(expLog);
+                if (spotCompletionUnits > 0 && activityId > 0)
+                    SpotActivityApplications.Record(db, username, activityId, expLog.Id,
+                        spotApplicationDay ?? SpotActivityApplications.ApplicationDay(backdatedTo), spotCompletionUnits, spotTarget);
                 if (deltaExp > actualDeltaExp)
                     db.Insert(new CapBlockedAward
                     {

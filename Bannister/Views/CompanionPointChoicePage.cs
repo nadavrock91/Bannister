@@ -1,9 +1,10 @@
 using Bannister.Services;
+using Bannister.Models;
 
 namespace Bannister.Views;
 
 internal sealed record CompanionPointChoice(string? Value);
-internal sealed record CompanionPointChoiceOption(string Value, string Label, bool IsPrivate);
+internal sealed record CompanionPointChoiceOption(string Value, string Label, bool IsPrivate, Activity? Activity = null);
 
 /// <summary>A searchable, multiline-input choice list used by both data point editors.</summary>
 internal sealed class CompanionPointChoicePage : ModeThemedPage
@@ -48,12 +49,21 @@ internal sealed class CompanionPointChoicePage : ModeThemedPage
                 (showAll || scopedValues!.Contains(option.Value) ||
                  string.Equals(option.Value, currentValue, StringComparison.OrdinalIgnoreCase)) &&
                 (query.Length == 0 || option.Value.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                 option.Label.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                 option.Label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                 option.Activity?.Name.Contains(query, StringComparison.OrdinalIgnoreCase) == true))
                 .OrderBy(option => option.IsPrivate ? 1 : 0)
                 .ThenBy(option => option.Label, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             foreach (var option in filtered.Take(100))
             {
+                if (option.Activity is { } activity)
+                {
+                    var activityRow = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 8 };
+                    activityRow.Add(ActivityNameView.Create(this, activity, fontSize: 15, wrapName: true, displayName: option.Label), 0, 0);
+                    activityRow.Add(ChoiceButton(option.Value == currentValue ? "Selected" : "Select", option.Value), 1, 0);
+                    results.Children.Add(activityRow);
+                    continue;
+                }
                 string label = option.Label +
                     (string.Equals(option.Value, currentValue, StringComparison.OrdinalIgnoreCase) ? " (selected)" : "");
                 if (!option.IsPrivate) results.Children.Add(ChoiceButton(label, option.Value));

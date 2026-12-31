@@ -228,7 +228,7 @@ public sealed partial class ExpAwarder(
         DateTime? loggedAt = null,
         Func<Activity, Task>? onZeroCountCompleted = null,
         bool checkDragon = true,
-        Func<SQLite.SQLiteConnection, bool>? markAward = null)
+        Func<SQLite.SQLiteConnection, bool>? markAward = null, SpotAwardTarget? spotTarget = null)
     {
         await _awardLock.WaitAsync();
         int awarded = 0, baseRequested = 0, bonusRequested = 0, bonusAwarded = 0;
@@ -261,6 +261,7 @@ public sealed partial class ExpAwarder(
                 capReason = $"No EXP: {activity.Name} stopped contributing at Lv {activity.StopsContributingAtLevel}";
             bool backdatedMode = mode is ExpAwardMode.AutoAward or ExpAwardMode.CatchUp;
             int multiplier = Math.Max(1, effectiveMultiplier ?? activity.Multiplier);
+            var spotApplicationDay = SpotActivityApplications.ApplicationDay(loggedAt);
             firstZeroCount = mode != ExpAwardMode.CatchUp && activity.IsZeroCount && activity.TimesCompleted == 0;
             long requested = (long)baseExp * multiplier * (firstZeroCount ? 10 : 1);
             if (requested is < int.MinValue or > int.MaxValue ||
@@ -285,7 +286,9 @@ public sealed partial class ExpAwarder(
                     _ => logDescription ?? displayName
                 };
                 var applied = await exp.ApplyExpAsync(username, gameId, description,
-                    combinedEntry ? baseRequested : baseExp, activity.Id, loggedAt, i == 0 ? markAward : null);
+                    combinedEntry ? baseRequested : baseExp, activity.Id, loggedAt, i == 0 ? markAward : null,
+                    spotCompletionUnits: combinedEntry ? multiplier : 1,
+                    spotApplicationDay: spotApplicationDay, spotTarget: i == 0 ? spotTarget : null);
                 if (applied.AlreadyAwarded)
                     return new(0, 0, 0, false, "", AlreadyAwarded: true);
                 awarded += applied.Awarded;

@@ -212,14 +212,32 @@ public sealed partial class InBetweenSpotService(DatabaseService db)
         { return []; }
     }
 
-    public async Task SaveAsync(InBetweenSpot spot)
+    public async Task SaveAsync(InBetweenSpot spot, IReadOnlyCollection<int>? linkedActivityIds = null)
     {
         Writable();
         if (spot.Kind is not ("In-between" or "Whilst")) throw new InvalidOperationException("Choose a spot kind.");
         if (string.IsNullOrWhiteSpace(spot.Name) || spot.Days is < 1 or > 127 || spot.Times is < 1 or > 100 || spot.Minutes is < 1 or > 1440)
             throw new InvalidOperationException("Enter a name, at least one weekday, 1–100 occurrences and 1–1440 minutes.");
         var connection = await db.GetConnectionAsync();
-        if (spot.Id == 0) await connection.InsertAsync(spot); else await connection.UpdateAsync(spot);
+        if (linkedActivityIds != null) await RequireActivityLinksSchemaAsync();
+        await connection.RunInTransactionAsync(transaction =>
+        {
+            if (spot.Id > 0 && transaction.Find<InBetweenSpot>(spot.Id)?.Username != spot.Username)
+                throw new InvalidOperationException("This spot is no longer available.");
+            if (linkedActivityIds != null)
+                foreach (int id in linkedActivityIds.Distinct())
+                {
+                    var activity = transaction.Find<Activity>(id);
+                    bool retained = spot.Id > 0 && transaction.Table<SpotActivityLink>().Any(l => l.Username == spot.Username && l.SpotId == spot.Id && l.ActivityId == id);
+                    if (!retained && (activity == null || activity.Username != spot.Username || !activity.IsActive))
+                        throw new InvalidOperationException("A selected activity is unavailable. Remove it or refresh before saving.");
+                }
+            if (spot.Id == 0) transaction.Insert(spot); else transaction.Update(spot);
+            if (linkedActivityIds == null) return;
+            transaction.Execute("DELETE FROM spot_activity_links WHERE Username = ? AND SpotId = ?", spot.Username, spot.Id);
+            foreach (int id in linkedActivityIds.Distinct())
+                transaction.Insert(new SpotActivityLink { Username = spot.Username, SpotId = spot.Id, ActivityId = id });
+        });
     }
 
     public async Task SaveAsync(InBetweenAssignment item)
@@ -236,16 +254,30 @@ public sealed partial class InBetweenSpotService(DatabaseService db)
     }
 
     // Called inside the normal EXP award transaction. A repeated tap cannot award the same slot twice.
-    public static bool MarkCompletion(SQLiteConnection connection, InBetweenCompletion completion) =>
-        connection.Execute("INSERT OR IGNORE INTO in_between_completions " +
+    public static bool MarkCompletion(SQLiteConnection connection, InBetweenCompletion completion)
+    {
+        var spot = connection.Find<InBetweenSpot>(completion.SpotId);
+        if (spot == null || spot.Username != completion.Username || completion.OccurrenceNumber < 1 || completion.OccurrenceNumber > spot.Times ||
+            !DateTime.TryParseExact(completion.Day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var day) || (spot.Days & DayBit(day.DayOfWeek)) == 0) return false;
+        if (connection.GetTableInfo("spot_activity_applications").Count > 0 &&
+            connection.Table<SpotActivityApplication>().Any(a => a.Username == completion.Username && a.SpotId == completion.SpotId &&
+                a.Day == completion.Day && a.OccurrenceNumber == completion.OccurrenceNumber)) return false;
+        return connection.Execute("INSERT OR IGNORE INTO in_between_completions " +
             "(Username, SpotId, AssignmentId, OccurrenceNumber, Day) VALUES (?, ?, ?, ?, ?)",
             completion.Username, completion.SpotId, completion.AssignmentId, completion.OccurrenceNumber, completion.Day) == 1;
+    }
 
     public async Task DeleteAsync(InBetweenSpot spot)
     {
         Writable();
         await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
         {
+            if (SpotActivityApplications.HasSchema(connection))
+            {
+                connection.Execute("DELETE FROM spot_activity_applications WHERE SpotId = ? AND Username = ?", spot.Id, spot.Username);
+                connection.Execute("DELETE FROM spot_activity_links WHERE SpotId = ? AND Username = ?", spot.Id, spot.Username);
+            }
             connection.Execute("DELETE FROM in_between_assignments WHERE SpotId = ? AND Username = ?", spot.Id, spot.Username);
             connection.Execute("DELETE FROM in_between_completions WHERE SpotId = ? AND Username = ?", spot.Id, spot.Username);
             connection.Execute("DELETE FROM in_between_spots WHERE Id = ? AND Username = ?", spot.Id, spot.Username);

@@ -98,6 +98,10 @@ public sealed partial class SpotsPage : ModeThemedPage
             _possibleExceptions = _hasPossibleDesignations ? await _store.ReadAsync<PossibleSpotDesignationException>(_username) : [];
             _activeDesignation = _designations.FirstOrDefault(d => d.ActualEndDay.Length == 0 &&
                 d.EndDay.CompareTo(DayKey(DateTime.Today)) >= 0 && d.StartDay.CompareTo(DayKey(DateTime.Today)) <= 0);
+            _hasActivityLinks = await _store.HasActivityLinksSchemaAsync();
+            _activityLinks = _hasActivityLinks ? await _store.ReadAsync<SpotActivityLink>(_username) : [];
+            _activityApplications = _hasActivityLinks ? await _store.ReadActivityApplicationsAsync(_username, DayKey(WeekStart), DayKey(WeekStart.AddDays(6))) : [];
+            _activityDone = _activityApplications.Select(a => (a.SpotId, a.OccurrenceNumber, a.Day)).ToHashSet();
             _hasDoneHistory = await _store.HasCompletionHistoryAsync();
             var history = await _store.ReadWeekCompletionsAsync(_username, DayKey(WeekStart), DayKey(WeekStart.AddDays(6)));
             _weekCompleted = history.Select(c => (c.SpotId, c.AssignmentId, c.OccurrenceNumber, c.Day)).ToHashSet();
@@ -196,7 +200,8 @@ public sealed partial class SpotsPage : ModeThemedPage
             if (actions.Parent is Layout actionParent) actionParent.Children.Remove(actions);
         }));
         _status.Text = IsReadOnly ? "View only on this phone or secondary device." : "";
-        _status.IsVisible = IsReadOnly;
+        if (!_hasActivityLinks) _status.Text += " Linked activities need a fresh sync from your primary device.";
+        _status.IsVisible = IsReadOnly || !_hasActivityLinks;
         _host.Children.Add(_status);
         _host.Children.Add(KindFilter());
         _host.Children.Add(DesignationHeader());
@@ -259,7 +264,8 @@ public sealed partial class SpotsPage : ModeThemedPage
         var scheduled = spots.Where(s => (s.Days & (1 << today)) != 0).ToList();
         var remaining = scheduled.SelectMany(spot => Enumerable.Range(1, spot.Times).Select(number =>
             (Spot: spot, Number: number, Items: OccurrenceAssignments(spot, today, number).Where(Visible).ToList())))
-            .Where(slot => slot.Items.Count == 0 || slot.Items.Any(item => !_completed.Contains((slot.Spot.Id, item.Id, slot.Number))))
+            .Where(slot => !ActivityDone(slot.Spot.Id, slot.Number, DayKey(DateTime.Today)) &&
+                (slot.Items.Count == 0 || slot.Items.Any(item => !SlotDone(slot.Spot.Id, item.Id, slot.Number))))
             .OrderBy(slot => InBetweenSpotService.NextPriority(slot.Spot.MinuteOfDay, now))
             .ThenBy(slot => slot.Spot.MinuteOfDay ?? int.MaxValue).ThenBy(slot => slot.Number).ToList();
         var body = new VerticalStackLayout { Spacing = 9 };
@@ -284,7 +290,7 @@ public sealed partial class SpotsPage : ModeThemedPage
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
         if (!IsReadOnly)
         {
-            foreach (var item in next.Items.Where(item => CanComplete(item) && !_completed.Contains((next.Spot.Id, item.Id, next.Number))))
+            foreach (var item in next.Items.Where(item => CanComplete(item) && !SlotDone(next.Spot.Id, item.Id, next.Number)))
             {
                 var assignment = item;
                 Activity? activity = item.Kind == "Activity" ? Find(item)?.Activity : null;
@@ -304,7 +310,7 @@ public sealed partial class SpotsPage : ModeThemedPage
     }
 
     private bool UsedOccurrence(InBetweenSpot spot, int day, int number) =>
-        OccurrenceAssignments(spot, day, number).Where(Visible).Any(item =>
+        ActivityDone(spot.Id, number, DayKey(WeekStart.AddDays(day))) || OccurrenceAssignments(spot, day, number).Where(Visible).Any(item =>
             _weekCompleted.Contains((spot.Id, item.Id, number, DayKey(WeekStart.AddDays(day)))));
 
     private static View WeekMark(string glyph, string kind, bool small = false)
@@ -340,7 +346,7 @@ public sealed partial class SpotsPage : ModeThemedPage
         foreach (var spot in spots)
             for (int day = 0; day <= today; day++) if ((spot.Days & (1 << day)) != 0)
                 for (int number = 1; number <= spot.Times; number++)
-                    if (OccurrenceAssignments(spot, day, number).Any(Visible))
+                    if (OccurrenceAssignments(spot, day, number).Any(Visible) || UsedOccurrence(spot, day, number))
                     {
                         assigned++;
                         if (UsedOccurrence(spot, day, number)) used++;
@@ -390,6 +396,7 @@ public sealed partial class SpotsPage : ModeThemedPage
                     bool scheduled = (spot.Days & (1 << day)) != 0;
                     int allocated = scheduled ? AssignedOccurrences(spot, day) : 0;
                     int done = scheduled && _hasDoneHistory ? Enumerable.Range(1, spot.Times).Count(n => UsedOccurrence(spot, day, n)) : 0;
+                    allocated = Math.Max(allocated, done);
                     int empty = scheduled ? spot.Times - allocated : 0;
                     int lost = _hasDoneHistory && day < today ? allocated - done : 0;
                     string state = !scheduled ? "–" : empty > 0 ? "+" : done == allocated && allocated > 0 ? "✓" : "·";
@@ -950,7 +957,7 @@ public sealed partial class SpotsPage : ModeThemedPage
         if (day != (int)DateTime.Today.DayOfWeek) return pending;
         for (int number = 1; number <= spot.Times; number++)
             foreach (var item in OccurrenceAssignments(spot, day, number))
-                if (!_completed.Contains((spot.Id, item.Id, number)) && CanComplete(item))
+                if (!SlotDone(spot.Id, item.Id, number) && CanComplete(item))
                     pending.Add((item, number, item.Kind == "Activity" ? Find(item)?.Activity : null));
         return pending;
     }
@@ -985,8 +992,9 @@ public sealed partial class SpotsPage : ModeThemedPage
             await LoadAsync();
             return;
         }
-        var result = await ExpAwarder.Current.AwardAsync(_username, target, gameId: target.Game,
-            markAward: connection => InBetweenSpotService.MarkCompletion(connection, completion));
+        var result = await ExpAwarder.Current.AwardAsync(_username, target, gameId: target.Game, loggedAt: DateTime.Now,
+            markAward: connection => InBetweenSpotService.MarkCompletion(connection, completion),
+            spotTarget: new SpotAwardTarget(spot.Id, item.Id, occurrence, completion.Day));
         await DisplayAlert(result.Succeeded ? "Occurrence recorded" : "Completion failed",
             result.AlreadyAwarded ? "This assignment was already completed for this occurrence today." :
             result.Succeeded ? $"{result.ExpAwarded:+#;-#;0} EXP" + (result.CapBlock != null ? " · level cap applied" : "") : "The award could not be applied.", "OK");
@@ -1050,9 +1058,9 @@ public sealed partial class SpotsPage : ModeThemedPage
             {
                 Activity? target = item.Kind == "Activity" ? choice?.Activity : null;
                 int? number = occurrence ?? Enumerable.Range(1, spot.Times)
-                    .Where(n => InBetweenSpotService.AppliesToOccurrence(item, n) && !_completed.Contains((spot.Id, item.Id, n)))
+                    .Where(n => InBetweenSpotService.AppliesToOccurrence(item, n) && !SlotDone(spot.Id, item.Id, n))
                     .Select(n => (int?)n).FirstOrDefault();
-                if (!number.HasValue || _completed.Contains((spot.Id, item.Id, number.Value)))
+                if (!number.HasValue || SlotDone(spot.Id, item.Id, number.Value))
                     actions.Children.Add(Text("✓ Done today", 12));
                 else actions.Children.Add(Link("Done", () => CompleteOccurrenceAsync(spot, item, day, number.Value, target)));
             }
@@ -1065,6 +1073,7 @@ public sealed partial class SpotsPage : ModeThemedPage
     {
         var body = new VerticalStackLayout { Spacing = 8 };
         body.Children.Add(SpotHeading(spot));
+        body.Children.Add(LinkedActivitiesView(spot));
         body.Children.Add(Text($"{DayNames(spot.Days)} · {spot.Times} × {spot.Minutes} min"));
         body.Children.Add(CapabilityIcons(spot.Allows));
         if (spot.Notes.Length > 0) body.Children.Add(Text(Safe(spot.Notes)));
@@ -1082,6 +1091,7 @@ public sealed partial class SpotsPage : ModeThemedPage
                 { await _store.DeleteAsync(spot); await LoadAsync(); }
             }));
         }
+        actions.Children.Add(Action("Applications / history", () => SpotApplicationHistoryAsync(spot)));
         body.Children.Add(actions);
         return Card(body);
     }
@@ -1091,6 +1101,7 @@ public sealed partial class SpotsPage : ModeThemedPage
         if (!IsReadOnly) { await EditSpotAsync(spot, day); return; }
         var body = new VerticalStackLayout { Spacing = 8 };
         body.Children.Add(SpotHeading(spot));
+        body.Children.Add(LinkedActivitiesView(spot));
         body.Children.Add(Text($"{(DayOfWeek)day} · {spot.Times} × {spot.Minutes} min"));
         body.Children.Add(Text(CapabilityNames(spot.Allows)));
         body.Children.Add(Text(Safe(spot.Notes)));
@@ -1134,6 +1145,9 @@ public sealed partial class SpotsPage : ModeThemedPage
         var allows = Checklist(body, "What this spot allows", InBetweenSpotService.Capabilities, existing?.Allows ?? 0);
         var notes = Field(body, "Notes", existing?.Notes ?? "");
         var visibility = Picker(body, "Visibility", ["Private", "Public", "Both"], existing?.Visibility ?? 0);
+        var linkedIds = _activityLinks.Where(l => l.SpotId == existing?.Id).Select(l => l.ActivityId).ToHashSet();
+        body.Children.Add(LinkedActivitiesEditor(linkedIds));
+        if (existing != null) body.Children.Add(Action("Applications / history", () => SpotApplicationHistoryAsync(existing)));
         if (existing != null)
         {
             if (ActiveDesignations.FirstOrDefault(d => Covers(d, existing)) is { } current && !_exceptions.Any(e => e.DesignationId == current.Id && e.SpotId == existing.Id))
@@ -1162,7 +1176,7 @@ public sealed partial class SpotsPage : ModeThemedPage
                 Kind = kind.SelectedIndex == 1 ? "Whilst" : "In-between", Name = name.Text?.Trim() ?? "", Icon = icon.Text?.Trim() ?? "", ImagePath = imagePath,
                 Days = days(), Times = count, Minutes = duration,
                 MinuteOfDay = useTime.IsChecked ? (int)time.Time.TotalMinutes : null,
-                Allows = allows(), Notes = notes.Text ?? "", Visibility = visibility.SelectedIndex });
+                Allows = allows(), Notes = notes.Text ?? "", Visibility = visibility.SelectedIndex }, _hasActivityLinks ? linkedIds : null);
         });
     }
 

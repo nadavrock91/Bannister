@@ -14,6 +14,8 @@ public sealed partial class ExpAwarder
         public ExpState? State { get; set; }
         public List<ExpLog> Logs { get; set; } = [];
         public List<ActivityExpSetting> Activities { get; set; } = [];
+        public List<SpotActivityApplication>? SpotApplications { get; set; }
+        public List<InBetweenCompletion>? SpotCompletions { get; set; }
     }
 
     private sealed class ActivityExpSetting
@@ -166,6 +168,8 @@ public sealed partial class ExpAwarder
                     connection.Execute("INSERT INTO exp_log (Id, Username, Game, ActivityId, ActivityName, DeltaExp, TotalExp, LevelBefore, LevelAfter, LoggedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         row.Id, row.Username, row.Game, row.ActivityId, row.ActivityName,
                         row.DeltaExp, row.TotalExp, row.LevelBefore, row.LevelAfter, row.LoggedAtRaw);
+                SpotActivityApplications.Restore(connection, restored.SpotApplications ?? before.SpotApplications ?? [],
+                    restored.SpotCompletions ?? before.SpotCompletions ?? [], restored.Logs.Select(row => row.Id).ToHashSet());
                 connection.Execute("DELETE FROM exp_state WHERE Username = ? AND Game = ?", username, gameId);
                 if (restored.State != null)
                     connection.Execute("INSERT INTO exp_state (Id, Username, Game, TotalExp, UpdatedAt) VALUES (?, ?, ?, ?, ?)",
@@ -210,9 +214,12 @@ public sealed partial class ExpAwarder
             item.Username == username && item.Game == gameId).ToList().OrderBy(item => item.Id).ToList();
         var activityRows = connection.Table<Activity>().Where(item =>
             item.Username == username && item.Game == gameId).ToList().OrderBy(item => item.Id);
+        var spotApplications = SpotActivityApplications.Capture(connection, username, gameId);
         return new CalibrationSnapshot
         {
             State = state, Logs = logs,
+            SpotApplications = spotApplications,
+            SpotCompletions = SpotActivityApplications.CaptureCompletions(connection, spotApplications),
             Activities = activityRows.Select(CaptureSetting).ToList()
         };
     }

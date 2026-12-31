@@ -575,6 +575,12 @@ namespace Bannister.Services
             await _db!.CreateTableAsync<InBetweenSpot>();
             await _db!.CreateTableAsync<InBetweenAssignment>();
             await _db!.CreateTableAsync<InBetweenCompletion>();
+            await _db!.CreateTableAsync<SpotActivityLink>();
+            await _db!.CreateTableAsync<SpotActivityApplication>();
+            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_spot_activity_link ON spot_activity_links(Username, SpotId, ActivityId)");
+            await _db!.ExecuteAsync("CREATE UNIQUE INDEX IF NOT EXISTS ix_spot_activity_application ON spot_activity_applications(Username, SpotId, Day, OccurrenceNumber)");
+            await _db!.ExecuteAsync("CREATE TRIGGER IF NOT EXISTS spot_activity_log_deleted AFTER DELETE ON exp_log BEGIN DELETE FROM spot_activity_applications WHERE ExpLogId = OLD.Id AND Username = OLD.Username; END");
+            await _db!.ExecuteAsync("CREATE TRIGGER IF NOT EXISTS spot_activity_application_deleted AFTER DELETE ON spot_activity_applications BEGIN DELETE FROM in_between_completions WHERE Id = OLD.CompletionId AND Username = OLD.Username; END");
             await _db!.CreateTableAsync<InBetweenDesignation>();
             await _db!.CreateTableAsync<InBetweenDesignationException>();
             await _db!.CreateTableAsync<InBetweenDesignationDay>();
