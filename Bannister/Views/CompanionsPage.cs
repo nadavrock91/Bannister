@@ -639,8 +639,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         var edit = Button("Edit", ThemeKey.WarningBackground, ThemeKey.WarningText);
         edit.Clicked += async (_, _) =>
         {
-            var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, point, games, categories,
-                await GetEditorPointsAsync(companion), await GetImageOnlyActivityNamesAsync());
+            var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, point, await GetAllGamesAsync(), categories,
+                await GetEditorPointsAsync(companion), await GetImageOnlyActivityNamesAsync(), _privacyMode, _auth.CurrentUsername);
             if (edited == null) return;
             edited.ApplyTo(point);
             await _service.SavePointAsync(point);
@@ -659,8 +659,8 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 
     private async Task AddPointAsync(Companion companion, string scopeLabel, List<Game> games, List<string> categories)
     {
-        var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, null, games, categories,
-            await GetEditorPointsAsync(companion), await GetImageOnlyActivityNamesAsync(),
+        var edited = await CompanionDataPointEditPage.ShowAsync(Navigation, null, await GetAllGamesAsync(), categories,
+            await GetEditorPointsAsync(companion), await GetImageOnlyActivityNamesAsync(), _privacyMode, _auth.CurrentUsername,
             _pointGameFilterIsNoGame ? null : _pointGameFilter,
             _pointCategoryFilterIsNoCategory ? null : _pointCategoryFilter);
         if (edited == null) return;
@@ -676,12 +676,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
 
     private async Task<List<CompanionDataPoint>> GetEditorPointsAsync(Companion companion)
     {
-        var byId = (await GetAllGamesAsync()).ToDictionary(game => game.GameId,
-            StringComparer.OrdinalIgnoreCase);
-        var mode = _privacyMode.GetDisplayMode(_auth.CurrentUsername);
-        return (await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true))
-            .Where(point => CompanionService.IsVisibleInDisplayMode(point, byId, mode))
-            .ToList();
+        return await _service.GetPointsAsync(_auth.CurrentUsername, companion.Id, includeArchived: true);
     }
 
     private async Task<HashSet<string>> GetImageOnlyActivityNamesAsync()
@@ -690,7 +685,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         if (activities == null) return new(StringComparer.OrdinalIgnoreCase);
         return (await activities.GetActivitiesIncludingInactiveAsync(_auth.CurrentUsername))
             .Where(activity => activity.IsImageOnly)
-            .Select(activity => activity.Name)
+            .SelectMany(activity => new[] { activity.Name, activity.Name.Replace('_', ' ') })
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -1101,7 +1096,7 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
 
     private CompanionDataPointEditPage(CompanionDataPoint? point, List<Game> games,
         List<string> categories, IReadOnlyList<CompanionDataPoint> knownPoints,
-        IReadOnlySet<string> privateActivityNames, string? initialGameId, string? initialCategory)
+        IReadOnlySet<string> privateActivityNames, PrivacyModeService privacy, string username, string? initialGameId, string? initialCategory)
     {
         Title = point == null ? "Add Data Point" : "Edit Data Point";
         var titleLabel = (new Label
@@ -1138,10 +1133,16 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
             SelectedIndex = Math.Clamp(point?.Priority ?? 3, 1, 5) - 1 })
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        string Redact(string value)
+        {
+            foreach (string name in privateActivityNames.Where(n => !string.IsNullOrWhiteSpace(n)).OrderByDescending(n => n.Length))
+                value = value.Replace(name, "\U0001f512 Private activity", StringComparison.OrdinalIgnoreCase);
+            return value;
+        }
         string? selectedGameId = point == null ? initialGameId : point.GameId;
         string? selectedCategory = point == null ? initialCategory : point.Category;
         var gameChoices = games.Select(game => new CompanionPointChoiceOption(game.GameId,
-            game.DisplayName + (game.IsActive ? "" : " (inactive)"), false)).ToList();
+            Redact(game.DisplayName) + (game.IsActive ? "" : " (inactive)"), false, Game: game, SearchText: game.DisplayName)).ToList();
         var gameLabel = (new Label { Text = "Game", FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
         var categoryLabel = (new Label { Text = "Category", FontAttributes = FontAttributes.Bold })
@@ -1159,14 +1160,25 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
             ColumnSpacing = 6 };
         categoryRow.Add(categoryPicker, 0, 0);
         categoryRow.Add(revealCategory, 1, 0);
+        var gamesById = games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
+        var categoryPoints = knownPoints.Where(p => !string.IsNullOrWhiteSpace(p.Category))
+            .GroupBy(p => p.Category!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.OrdinalIgnoreCase);
+        bool CategoryVisible(string category, ActivityDisplayMode mode) =>
+            !categoryPoints.TryGetValue(category, out var matching) ||
+            matching.Any(p => CompanionService.IsVisibleInDisplayMode(p, gamesById, mode));
         void RefreshSelections()
         {
-            gamePicker.Text = games.FirstOrDefault(game =>
-                string.Equals(game.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? "None";
-            bool isPrivate = selectedCategory != null && privateActivityNames.Contains(selectedCategory);
-            categoryPicker.Text = selectedCategory == null ? "None" :
-                isPrivate ? "🔒 Private activity category" : selectedCategory;
-            revealCategory.IsVisible = isPrivate;
+            var selectedGame = games.FirstOrDefault(game =>
+                string.Equals(game.GameId, selectedGameId, StringComparison.OrdinalIgnoreCase));
+            gamePicker.Text = selectedGame == null ? "None" :
+                GameDisplayRules.AllowsVisibility(selectedGame.GameVisibility, privacy.GetDisplayMode(username))
+                    ? Redact(selectedGame.DisplayName) : "\U0001f512 Game hidden in this mode";
+            bool isPrivate = selectedCategory != null && Redact(selectedCategory) != selectedCategory;
+            bool categoryVisible = selectedCategory == null || CategoryVisible(selectedCategory, privacy.GetDisplayMode(username));
+            categoryPicker.Text = selectedCategory == null ? "None" : !categoryVisible ? "\U0001f512 Category hidden in this mode" :
+                isPrivate ? "\U0001f512 Private activity category" : selectedCategory;
+            revealCategory.IsVisible = isPrivate && categoryVisible;
         }
         revealCategory.Clicked += (_, _) =>
         {
@@ -1174,20 +1186,20 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
         };
         gamePicker.Clicked += async (_, _) =>
         {
-            var choice = await CompanionPointChoicePage.ShowAsync(Navigation, "Game", gameChoices, selectedGameId);
+            var choice = await CompanionPointChoicePage.ShowAsync(Navigation, "Game", gameChoices, selectedGameId, privacy, username);
+            RefreshSelections();
             if (choice == null) return;
             selectedGameId = choice.Value;
             RefreshSelections();
         };
         categoryPicker.Clicked += async (_, _) =>
         {
-            var allCategories = categories.Append(selectedCategory ?? "")
+            var allCategories = categories.Concat(knownPoints.Select(p => p.Category ?? "")).Append(selectedCategory ?? "")
                 .Where(category => !string.IsNullOrWhiteSpace(category))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var choices = allCategories.Select(category => new CompanionPointChoiceOption(category,
-                privateActivityNames.Contains(category) ? "🔒 Private activity category" : category,
-                privateActivityNames.Contains(category))).ToList();
+                Redact(category), Redact(category) != category, Visible: mode => CategoryVisible(category, mode))).ToList();
             HashSet<string>? scoped = null;
             if (!string.IsNullOrWhiteSpace(selectedGameId))
             {
@@ -1199,7 +1211,8 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
                 if (selectedCategory != null) scoped.Add(selectedCategory);
             }
             var choice = await CompanionPointChoicePage.ShowAsync(Navigation, "Category", choices,
-                selectedCategory, scoped, allowCreate: true, privateNames: privateActivityNames);
+                selectedCategory, privacy, username, scoped, allowCreate: true, privateNames: privateActivityNames);
+            RefreshSelections();
             if (choice == null) return;
             selectedCategory = string.IsNullOrWhiteSpace(choice.Value) ? null : choice.Value.Trim();
             if (selectedCategory != null && !categories.Contains(selectedCategory, StringComparer.OrdinalIgnoreCase))
@@ -1207,6 +1220,7 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
             RefreshSelections();
         };
         RefreshSelections();
+        Appearing += (_, _) => RefreshSelections();
 
         var visibilityLabel = (new Label
         {
@@ -1267,10 +1281,10 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
     public static async Task<CompanionDataPointEditResult?> ShowAsync(
         INavigation navigation, CompanionDataPoint? point, List<Game> games, List<string> categories,
         IReadOnlyList<CompanionDataPoint> knownPoints, IReadOnlySet<string> privateActivityNames,
-        string? initialGameId = null, string? initialCategory = null)
+        PrivacyModeService privacy, string username, string? initialGameId = null, string? initialCategory = null)
     {
         var page = new CompanionDataPointEditPage(point, games, categories, knownPoints,
-            privateActivityNames, initialGameId, initialCategory);
+            privateActivityNames, privacy, username, initialGameId, initialCategory);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }

@@ -57,7 +57,10 @@ public sealed partial class SpotsPage
         body.Children.Add(Action("+ Link an activity", async () =>
         {
             int? id = await PickLinkedActivityAsync();
-            if (id.HasValue) { pending.Add(id.Value); Refresh(); }
+            // The picker can change the display mode; rebuild the editor's cached labels too.
+            await LoadChoicesAsync();
+            if (id.HasValue) pending.Add(id.Value);
+            Refresh();
         }));
         body.Children.Add(Text("Awards fill scheduled occurrences automatically. Default: yesterday; explicitly dated awards use that date. Removing a link keeps its application history.", 13));
         return body;
@@ -65,22 +68,37 @@ public sealed partial class SpotsPage
 
     private async Task<int?> PickLinkedActivityAsync()
     {
-        var mode = _privacy.GetDisplayMode(_username);
-        var games = GameDisplayRules.Apply(await Resolve<GameService>().GetGamesAsync(_username), mode);
-        var game = await CompanionPointChoicePage.ShowAsync(Navigation, "Game",
-            games.Select(g => new CompanionPointChoiceOption(g.GameId, Safe(g.DisplayName), false)).ToList(), null);
-        if (string.IsNullOrEmpty(game?.Value)) return null;
-        var activities = _allActivities.Where(a => a.Game == game.Value && a.IsActive && ActivityDisplayRules.IsVisible(a, mode)).ToList();
-        var privateNames = _allActivities.Where(a => a.IsImageOnly).SelectMany(a => new[] { a.Name, a.Name.Replace('_', ' ') }).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var categories = activities.Select(a => a.Category ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Select(c =>
-            new CompanionPointChoiceOption(c, c.Length == 0 ? "No category" : Safe(c), privateNames.Contains(c) || Safe(c) != c)).ToList();
-        var category = await CompanionPointChoicePage.ShowAsync(Navigation, "Category", categories, null, privateNames: privateNames);
+        var games = await Resolve<GameService>().GetGamesAsync(_username);
+        var byGame = games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
+        var activities = _allActivities.Where(a => a.IsActive && byGame.ContainsKey(a.Game)).ToList();
+        var privateNames = _allActivities.Where(a => a.IsImageOnly)
+            .SelectMany(a => new[] { a.Name, a.Name.Replace('_', ' ') }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        CompanionPointChoiceOption ActivityOption(Activity activity, bool breadcrumb)
+        {
+            var game = byGame[activity.Game];
+            return new(activity.Id.ToString(), activity.IsImageOnly ? "\U0001f512 Private activity" : Safe(activity.Name),
+                false, activity, game, Breadcrumb: breadcrumb ? $"{Safe(game.DisplayName)} \u203a {Safe(activity.Category ?? "No category")} \u203a" : null,
+                SearchText: $"{game.DisplayName} {activity.Category} {activity.Name}");
+        }
+        var selected = await CompanionPointChoicePage.ShowAsync(Navigation, "activity across all games",
+            activities.Select(a => ActivityOption(a, true)).ToList(), null, _privacy, _username, showNone: false,
+            alternativeLabel: "Browse by game, category, activity", alternativeValue: "browse");
+        if (selected?.Value != "browse") return int.TryParse(selected?.Value, out int directId) ? directId : null;
+        var gameChoice = await CompanionPointChoicePage.ShowAsync(Navigation, "Game",
+            games.Select(g => new CompanionPointChoiceOption(g.GameId, Safe(g.DisplayName), false, Game: g)).ToList(),
+            null, _privacy, _username, showNone: false);
+        if (gameChoice?.Value == null) return null;
+        var gameActivities = activities.Where(a => a.Game == gameChoice.Value).ToList();
+        var categories = gameActivities.GroupBy(a => a.Category ?? "", StringComparer.OrdinalIgnoreCase)
+            .Select(group => new CompanionPointChoiceOption(group.Key, group.Key.Length == 0 ? "No category" : Safe(group.Key),
+                privateNames.Contains(group.Key) || Safe(group.Key) != group.Key, Game: byGame[gameChoice.Value],
+                Visible: mode => group.Any(a => ActivityDisplayRules.IsVisible(a, mode)))).ToList();
+        var category = await CompanionPointChoicePage.ShowAsync(Navigation, "Category", categories, null,
+            _privacy, _username, privateNames: privateNames, showNone: false);
         if (category == null) return null;
-        var selected = await CompanionPointChoicePage.ShowAsync(Navigation, "Activity", activities
-            .Where(a => string.Equals(a.Category ?? "", category.Value ?? "", StringComparison.OrdinalIgnoreCase))
-            .Select(a => new CompanionPointChoiceOption(a.Id.ToString(), a.IsImageOnly ? $"🔒 Private activity #{a.Id}" : Safe(a.Name), false, a)).ToList(), null);
-        if (_privacy.GetDisplayMode(_username) != mode)
-        { await DisplayAlert("Display mode changed", "Choose the linked activity again in the current mode.", "OK"); return null; }
+        selected = await CompanionPointChoicePage.ShowAsync(Navigation, "Activity", gameActivities
+            .Where(a => string.Equals(a.Category ?? "", category.Value, StringComparison.OrdinalIgnoreCase))
+            .Select(a => ActivityOption(a, false)).ToList(), null, _privacy, _username, showNone: false);
         return int.TryParse(selected?.Value, out int id) ? id : null;
     }
 
