@@ -116,32 +116,6 @@ public sealed partial class InBetweenSpotService(DatabaseService db)
         return title;
     }
 
-    public async Task<int> AssignSuggestedAsync(string username, int spotId, string kind, int referenceId, int requires)
-    {
-        Writable();
-        if (kind is not ("Audio" or "Prompt" or "Task") || referenceId <= 0)
-            throw new InvalidOperationException("Choose a suggested library item, prompt or task.");
-        int added = 0;
-        await (await db.GetConnectionAsync()).RunInTransactionAsync(connection =>
-        {
-            var spot = connection.Find<InBetweenSpot>(spotId);
-            if (spot == null || spot.Username != username) throw new InvalidOperationException("Spot is no longer available.");
-            var existing = connection.Table<InBetweenAssignment>().Where(a => a.Username == username && a.SpotId == spotId).ToList();
-            var gaps = Enumerable.Range(1, spot.Times).Select(number => (Number: number, Days:
-                Enumerable.Range(0, 7).Where(day => (spot.Days & (1 << day)) != 0 &&
-                    !existing.Any(a => (a.Days & (1 << day)) != 0 && AppliesToOccurrence(a, number)))
-                    .Aggregate(0, (mask, day) => mask | (1 << day)))).Where(gap => gap.Days != 0).ToList();
-            bool all = gaps.Count == spot.Times && gaps.All(gap => gap.Days == spot.Days);
-            foreach (var gap in all ? gaps.Take(1) : gaps)
-            {
-                connection.Insert(new InBetweenAssignment { Username = username, SpotId = spotId,
-                    Kind = kind, ReferenceId = referenceId, Requires = requires, Days = gap.Days,
-                    OccurrenceNumber = all ? null : gap.Number });
-                added++;
-            }
-        });
-        return added;
-    }
     public static int NextPriority(int? minuteOfDay, int currentMinute) =>
         minuteOfDay.HasValue && minuteOfDay.Value >= currentMinute ? 0 : minuteOfDay.HasValue ? 1 : 2;
     public static bool AppliesToOccurrence(InBetweenAssignment item, int number) =>
