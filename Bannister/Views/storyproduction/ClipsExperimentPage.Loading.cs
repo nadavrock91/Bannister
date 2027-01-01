@@ -45,6 +45,7 @@ public partial class ClipsExperimentPage
     private VideoExperimentLoadCoordinator.Load? _loadContext { get => ViewState.Load; set => ViewState.Load = value; }
     private sealed class TabView
     {
+        public Dictionary<string, Action<bool>> SectionExpansion = [];
         public ExperimentCatalog? Catalog;
         public Dictionary<string, (ContentView Host, string Signature)> Regions = [];
         public Action? UpdatePlatformInputs;
@@ -212,7 +213,10 @@ public partial class ClipsExperimentPage
 
     private void ActivateTab(TabView view)
     {
-        if (ReferenceEquals(view, _activeView) && view._contentScroll.IsVisible) return;
+        if (ReferenceEquals(view, _activeView) && view._contentScroll.IsVisible) {
+            if (view._activeTab == "Lined up") view.OnActivate?.Invoke();
+            return;
+        }
         var presentation = System.Diagnostics.Stopwatch.StartNew();
         var previous = _activeView;
         try {

@@ -25,7 +25,8 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     string ApplyRecommendationLabel = "Apply recommendation · review in the page form",
     string SaveRecommendationLabel = "Save recommendation",
     Func<JsonElement, Task<bool>>? TryApplyRecommendation = null,
-    Func<JsonElement, Task<bool>>? TrySaveRecommendation = null);
+    Func<JsonElement, Task<bool>>? TrySaveRecommendation = null,
+    ConsultJarvisRecommendationList? RecommendationList = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -503,18 +504,30 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 string? validation;
                 try { validation = _request.ValidateRecommendation?.Invoke(recommendation); }
                 catch (Exception ex) { LogFailure("Validate recommendation", ex); validation = "Recommendation validation failed: " + SafeError(ex); }
-                card.Children.Add(ConsultJarvisReviewPage.RecommendationDetails(recommendation, _request.FormatRecommendation, _redact));
-                if (validation != null) card.Children.Add(CardText(validation, 14));
-                var apply = Action(_request.ApplyRecommendationLabel, async () =>
-                { _apply = recommendation; _saveRecommendation = false; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
-                apply.IsEnabled = !ReadOnly && validation == null && (_request.ApplyRecommendation != null || _request.TryApplyRecommendation != null);
-                card.Children.Add(apply);
-                if (_request.SaveRecommendation != null || _request.TrySaveRecommendation != null)
-                {
-                    var save = Action(_request.SaveRecommendationLabel, async () =>
-                    { _apply = recommendation; _saveRecommendation = true; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
-                    save.IsEnabled = !ReadOnly && validation == null;
-                    card.Children.Add(save);
+                if (_request.RecommendationList is { } list) {
+                    card.Children.Add(ConsultJarvisListReview.Build(recommendation, list, _redact,
+                        ReadOnly || validation != null || _draft.FinishedAtUtc != null ||
+                        (_request.ApplyRecommendation == null && _request.TryApplyRecommendation == null),
+                        async selected => {
+                            _apply = selected; _saveRecommendation = false;
+                            if (options.CloseAsync != null) await options.CloseAsync();
+                        }));
+                    if (validation != null) card.Children.Add(CardText(validation, 14));
+                }
+                else {
+                    card.Children.Add(ConsultJarvisReviewPage.RecommendationDetails(recommendation, _request.FormatRecommendation, _redact));
+                    if (validation != null) card.Children.Add(CardText(validation, 14));
+                    var apply = Action(_request.ApplyRecommendationLabel, async () =>
+                    { _apply = recommendation; _saveRecommendation = false; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
+                    apply.IsEnabled = !ReadOnly && validation == null && (_request.ApplyRecommendation != null || _request.TryApplyRecommendation != null);
+                    card.Children.Add(apply);
+                    if (_request.SaveRecommendation != null || _request.TrySaveRecommendation != null)
+                    {
+                        var save = Action(_request.SaveRecommendationLabel, async () =>
+                        { _apply = recommendation; _saveRecommendation = true; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
+                        save.IsEnabled = !ReadOnly && validation == null;
+                        card.Children.Add(save);
+                    }
                 }
             }
             else card.Children.Add(CardText(_redact(error), 14));

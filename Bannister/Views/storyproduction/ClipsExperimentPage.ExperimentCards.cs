@@ -25,14 +25,18 @@ public partial class ClipsExperimentPage
         var body = new ContentView { IsVisible = expanded };
         bool built = false;
         void EnsureBody() { if (!built) { body.Content = createBody(); built = true; } }
-        void Toggle()
+        void SetExpanded(bool value, bool retainScroll)
         {
+            if (expanded == value) return;
             double y = _contentScroll.ScrollY;
-            expanded = !expanded;
+            expanded = value;
             if (expanded) { EnsureBody(); _expandedExperimentSections.Add(key); }
             else _expandedExperimentSections.Remove(key);
-            body.IsVisible = expanded; updateHeader(expanded); RestoreScroll(y);
+            body.IsVisible = expanded; updateHeader(expanded);
+            if (retainScroll) RestoreScroll(y);
         }
+        void Toggle() => SetExpanded(!expanded, retainScroll: true);
+        if (_activeTab == "Lined up") ViewState.SectionExpansion[key] = value => SetExpanded(value, retainScroll: false);
         if (header is Button button) button.Clicked += (_, _) => Toggle();
         else {
             var tap = new TapGestureRecognizer(); tap.Tapped += (_, _) => Toggle();

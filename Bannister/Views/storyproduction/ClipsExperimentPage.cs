@@ -208,7 +208,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _service.DataChanged -= OnVideoDataChanged;
         _service.DataChanged += OnVideoDataChanged;
         // Keep unsaved experiment fields and popup editors intact across the round trip.
-        if (_returningFromConsult) { _returningFromConsult = false; return; }
+        if (_returningFromConsult) { _returningFromConsult = false; if (_activeTab == "Lined up") _activeView.OnActivate?.Invoke(); return; }
         InvalidateCachedTabs();
         await RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
     }
@@ -1489,6 +1489,10 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var queuedItems = catalog.Queued;
         var renderWatch = System.Diagnostics.Stopwatch.StartNew();
         if (_activeTab == "Lined up") {
+            var addIdeasButton = MakeButton("Add ideas with Jarvis", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+            addIdeasButton.Clicked += async (_, _) => await AddIdeasWithJarvisAsync();
+            _content.Children.Add(addIdeasButton);
+            ViewState.OnActivate = ResetLinedUpSections;
             RenderCatalogSections();
             BuildQueueActions(catalog);
             return;

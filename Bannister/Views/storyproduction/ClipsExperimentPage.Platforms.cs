@@ -10,8 +10,9 @@ public partial class ClipsExperimentPage
         if (_busy || _refreshing) return;
         try {
             string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel,
-                new[] { "Manage platforms\u2026" });
-            if (choice != null) await ShowManagePlatformsAsync();
+                new[] { "Add ideas with Jarvis", "Manage platforms\u2026" });
+            if (choice == "Add ideas with Jarvis") await AddIdeasWithJarvisAsync();
+            else if (choice != null) await ShowManagePlatformsAsync();
         }
         catch (Exception ex) {
             System.Diagnostics.Debug.WriteLine($"[Video Experiments] Menu failed: {ex}");

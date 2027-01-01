@@ -110,6 +110,12 @@ public partial class ClipsExperimentPage
         }
     }
 
+    private void ResetLinedUpSections()
+    {
+        foreach (var section in ViewState.SectionExpansion)
+            section.Value(section.Key == ExpansionKey("Up Next"));
+    }
+
     private bool _patchingExperimentTabs, _patchExperimentTabsAgain;
     private async Task RefreshExperimentTabsAsync()
     {

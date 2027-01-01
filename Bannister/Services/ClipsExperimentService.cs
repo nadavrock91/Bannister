@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Bannister.Services;
 
-public class ClipsExperimentService
+public partial class ClipsExperimentService
 {
     public const double ViralOutlierMedianMultiplier = 3d;
     public const double ViralOutlierTotalShareThreshold = 0.5d;
