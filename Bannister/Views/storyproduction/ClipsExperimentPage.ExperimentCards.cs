@@ -146,6 +146,7 @@ public partial class ClipsExperimentPage
         if (!_service.IsReadOnly)
         {
             bool queued = item.Status == ClipsExperimentItemStatus.Queued && !item.IsDuplicate;
+            bool running = item.Status == ClipsExperimentItemStatus.Running;
             bool unrun = item.Status == ClipsExperimentItemStatus.NotYetRun && !item.IsDuplicate;
             if (queued || unrun)
             {
@@ -163,13 +164,13 @@ public partial class ClipsExperimentPage
                 down.IsEnabled = siblings.FindIndex(row => row.Id == item.Id) < siblings.Count - 1;
                 actions.Children.Add(up); actions.Children.Add(down);
             }
-            if (item.IsDuplicate || unrun || queued && item.QueuePlacement != ClipsExperimentQueuePlacement.UpNext) {
+            if (item.IsDuplicate || unrun || running || queued && item.QueuePlacement != ClipsExperimentQueuePlacement.UpNext) {
                 var upNext = SmallExperimentButton("Move to Up Next", () => Move(ClipsExperimentQueuePlacement.UpNext));
                 upNext.IsEnabled = upNextLimit > 0; actions.Children.Add(upNext);
             }
-            if (item.IsDuplicate || unrun || queued && item.QueuePlacement != ClipsExperimentQueuePlacement.Eventually)
+            if (item.IsDuplicate || unrun || running || queued && item.QueuePlacement != ClipsExperimentQueuePlacement.Eventually)
                 actions.Children.Add(SmallExperimentButton("Move to Do Eventually", () => Move(ClipsExperimentQueuePlacement.Eventually)));
-            if (unrun || queued && item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext)
+            if (unrun || queued)
                 actions.Children.Add(SmallExperimentButton("Start", () => MoveToCurrentlyRunningAsync(item)));
             if (!item.IsDuplicate && (item.Status is ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.NotYetRun))
                 actions.Children.Add(SmallExperimentButton("Complete", () => ChangeStatus(ClipsExperimentItemStatus.Completed)));

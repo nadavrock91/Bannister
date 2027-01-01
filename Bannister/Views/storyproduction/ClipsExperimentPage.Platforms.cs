@@ -1,0 +1,99 @@
+using Bannister.Models;
+using Bannister.Services;
+
+namespace Bannister.Views;
+
+public partial class ClipsExperimentPage
+{
+    private async Task ShowVideoMenuAsync()
+    {
+        if (_busy || _refreshing) return;
+        try {
+            string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel,
+                new[] { "Manage platforms\u2026" });
+            if (choice != null) await ShowManagePlatformsAsync();
+        }
+        catch (Exception ex) {
+            System.Diagnostics.Debug.WriteLine($"[Video Experiments] Menu failed: {ex}");
+            await DisplayAlert("Could not open menu", _redact(ex.Message), "OK");
+        }
+    }
+
+    private async Task ShowManagePlatformsAsync()
+    {
+        string track = _track;
+        var parent = await _service.GetActiveExperimentAsync(track);
+        if (parent == null) {
+            await DisplayAlert("No series yet", "Create this track's initial series before managing its platforms.", "OK"); return;
+        }
+        var rows = new VerticalStackLayout { Spacing = 8 };
+        var name = MediaDialogs.StyleEditor(new Editor { Placeholder = "Platform name", MinimumHeightRequest = 60,
+            AutoSize = EditorAutoSizeOption.TextChanges });
+        var add = MakeButton("Add platform", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+        bool saving = false;
+        async Task ChangeAsync(Func<Task> change)
+        {
+            if (saving) return;
+            saving = true;
+            try {
+                if (_service.IsReadOnly) throw new ReadOnlyDatabaseException("Manage platforms on your primary device.");
+                if (_track != track) throw new InvalidOperationException("Return to the original track before editing its platforms.");
+                await change();
+                await RefreshExperimentTabsAsync();
+                await RenderAsync();
+            }
+            catch (Exception ex) {
+                System.Diagnostics.Debug.WriteLine($"[Video Experiments] Platform change failed: {ex}");
+                await DisplayAlert("Could not update platform", _redact(ex.Message), "OK");
+            }
+            finally { saving = false; }
+        }
+        async Task RenderAsync()
+        {
+            var platforms = await _service.GetPlatformsAsync(parent.Id);
+            rows.Children.Clear();
+            if (platforms.Count == 0) rows.Children.Add(MediaDialogs.Label("No platforms for this track.", ThemeKey.CardText2, 14));
+            foreach (var platform in platforms) {
+                var label = MediaDialogs.Label(_redact(platform.Name), ThemeKey.CardText1, 15);
+                var row = new VerticalStackLayout { Spacing = 4, Children = { label } };
+                if (!_service.IsReadOnly) {
+                    var rename = MakeButton("Rename", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+                    rename.Clicked += async (_, _) => {
+                        var value = await MediaDialogs.TextAsync(this, "Rename platform", _redact(platform.Name), multiline: true);
+                        if (value == null || value == _redact(platform.Name)) return;
+                        if (string.IsNullOrWhiteSpace(value)) { await DisplayAlert("Name required", "Enter a platform name.", "OK"); return; }
+                        await ChangeAsync(async () => {
+                            platform.Name = value.Trim(); await _service.SavePlatformAsync(platform);
+                        });
+                    };
+                    var remove = MakeButton("Remove", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
+                    remove.Clicked += async (_, _) => {
+                        if (!await DisplayAlert("Remove platform?", _redact($"Remove '{platform.Name}' and its recorded platform statistics? Posts are kept."), "Remove", "Cancel")) return;
+                        await ChangeAsync(() => _service.DeletePlatformAsync(platform.Id));
+                    };
+                    row.Children.Add(new HorizontalStackLayout { Spacing = 6, Children = { rename, remove } });
+                }
+                rows.Children.Add(row);
+            }
+        }
+        add.Clicked += async (_, _) => {
+            if (string.IsNullOrWhiteSpace(name.Text)) { await DisplayAlert("Name required", "Enter a platform name.", "OK"); return; }
+            string value = name.Text.Trim();
+            await ChangeAsync(async () => {
+                var platforms = await _service.GetPlatformsAsync(parent.Id);
+                await _service.SavePlatformAsync(new ClipsExperimentPlatform { ExperimentId = parent.Id,
+                    Name = value, SortOrder = platforms.Count });
+                name.Text = "";
+            });
+        };
+        var body = new VerticalStackLayout { Spacing = 12, Children = { rows } };
+        if (!_service.IsReadOnly) { body.Children.Add(name); body.Children.Add(add); }
+        else body.Children.Add(MediaDialogs.Label("View only on this device. Manage platforms on your primary device.", ThemeKey.CardText2, 14));
+        await RenderAsync();
+        ViewportPopupHandle? popup = null;
+        var close = MakeButton("Done", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        close.Clicked += (_, _) => popup?.Close();
+        popup = ViewportPopup.Show(this, body, close,
+            MediaDialogs.Label("Manage platforms \u00b7 " + TrackLabel, ThemeKey.CardText1, 18), 560, 650);
+    }
+}

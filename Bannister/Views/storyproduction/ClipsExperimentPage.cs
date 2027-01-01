@@ -15,8 +15,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private VerticalStackLayout _content { get => ViewState._content; set => ViewState._content = value; }
     private ScrollView _contentScroll { get => ViewState._contentScroll; set => ViewState._contentScroll = value; }
     private HorizontalStackLayout _tabs = null!;
-    private Editor _nameEntry { get => ViewState._nameEntry; set => ViewState._nameEntry = value; }
-    private Editor _totalPostsEntry { get => ViewState._totalPostsEntry; set => ViewState._totalPostsEntry = value; }
     private Editor _titleEntry { get => ViewState._titleEntry; set => ViewState._titleEntry = value; }
     private Editor _conceptEntry { get => ViewState._conceptEntry; set => ViewState._conceptEntry = value; }
     private DatePicker _datePicker { get => ViewState._datePicker; set => ViewState._datePicker = value; }
@@ -212,7 +210,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         // Keep unsaved experiment fields and popup editors intact across the round trip.
         if (_returningFromConsult) { _returningFromConsult = false; return; }
         InvalidateCachedTabs();
-        await RefreshAsync();
+        await RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
     }
 
     protected override void OnDisappearing()
@@ -246,10 +244,17 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             string requested = _trackPicker.SelectedIndex == 1 ? VideoExperimentTracks.Vlogs : VideoExperimentTracks.VisualStories;
             await RequestViewAsync(requested, _activeTab, $"Loading {VideoExperimentTracks.Label(requested)}...", userInitiated: true);
         };
-        _root.Add(new VerticalStackLayout { Spacing = 4, Children = {
+        var trackControls = new VerticalStackLayout { Spacing = 4, Children = {
             new Label { Text = "Compare video experiments within separate tracks.", FontSize = 14 }
                 .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1, ThemeKey.PageText1, classifyPageText: true),
-            new Label { Text = "Track", FontSize = 14 }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1, ThemeKey.PageText1, classifyPageText: true), _trackPicker } }, 0, 0);
+            new Label { Text = "Track", FontSize = 14 }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1, ThemeKey.PageText1, classifyPageText: true), _trackPicker } };
+        var menu = MakeButton("\u22ef", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        menu.WidthRequest = 42; menu.FontSize = 20;
+        SemanticProperties.SetDescription(menu, "Video Experiments menu");
+        menu.Clicked += async (_, _) => await ShowVideoMenuAsync();
+        var top = new Grid { ColumnSpacing = 10, ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
+        top.Add(trackControls, 0); top.Add(menu, 1);
+        _root.Add(top, 0, 0);
         _tabs = new HorizontalStackLayout { Spacing = 6 };
         BuildTabs();
         _root.Add(new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _tabs,
@@ -274,7 +279,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     .ThemeColor(Button.TextColorProperty, button.Text == _activeTab ? ThemeKey.ButtonPrimaryText : ThemeKey.CardText2);
             return;
         }
-        foreach (var tab in new[] { "Posts", "Data Points", "Experiments", "Suspected correlations" })
+        foreach (var tab in new[] { "Posts", "Data Points", "Experiments", "Lined up", "Suspected correlations" })
         {
             var selectedTab = tab;
             var button = MakeButton(
@@ -287,7 +292,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private Task RefreshAsync() => RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
+    private Task RefreshAsync() => ViewState.Catalog != null && _activeTab is "Experiments" or "Lined up"
+        ? RefreshExperimentTabsAsync()
+        : RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
 
     private async Task BuildRequestedContentAsync()
     {
@@ -303,20 +310,19 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         ViewState.ParentId = experiment.Id;
         _platforms = await MeasureLoadAsync("load track platforms", () => _service.GetPlatformsAsync(experiment.Id));
         _redact = await MeasureLoadAsync("privacy names and matcher", () => ConsultJarvisFlow.RedactorAsync(this, _auth.CurrentUsername));
-        bool videoTab = _activeTab is "Posts" or "Experiments";
+        bool videoTab = _activeTab is "Posts" or "Experiments" or "Lined up";
         if (videoTab) {
             _cachedPosts = await MeasureLoadAsync("load track posts", () => _service.GetPostsAsync(experiment.Id));
             _cachedPlatformData = (await MeasureLoadAsync("load track metrics", () => _service.GetPlatformDataForExperimentAsync(experiment.Id)))
                 .GroupBy(row => row.PostId).ToDictionary(g => g.Key, g => g.ToList());
         }
-        await MeasureLoadAsync("render track header", () => { BuildHeader(experiment, videoTab ? _cachedPosts : null); return Task.CompletedTask; });
         await YieldLoadAsync();
         if (_activeTab == "Data Points")
             await MeasureLoadAsync("tab build: Data Points", () => BuildDataPointsTabAsync(experiment));
         else if (_activeTab == "Suspected correlations")
             await MeasureLoadAsync("tab build: Suspected correlations", () => BuildCorrelationsTabAsync(experiment));
-        else if (_activeTab == "Experiments")
-            await MeasureLoadAsync("tab build: Experiments", () => BuildExperimentsTabAsync(experiment, _cachedPosts));
+        else if (_activeTab is "Experiments" or "Lined up")
+            await MeasureLoadAsync("tab build: " + _activeTab, () => BuildExperimentsTabAsync(experiment));
         else
             await MeasureLoadAsync("tab build: Posts", () => BuildRequestedPostsAsync(experiment));
     }
@@ -338,7 +344,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         await YieldLoadAsync();
         await MeasureLoadAsync("render new-post form", () => { BuildNewPostSection(experiment, _visiblePostExperiments); return Task.CompletedTask; });
         _postListRegion = new ContentView(); _content.Children.Add(_postListRegion);
-        await MeasureLoadAsync("render post grid and groups", () => RenderPostRegionAsync(_postListRegion, () => {
+        await MeasureLoadAsync("render post groups", () => RenderPostRegionAsync(_postListRegion, () => {
             BuildPostsSection(experiment, _visiblePosts, _visiblePostExperiments, _experimentItems, _cachedPlatformData);
             return Task.CompletedTask;
         }));
@@ -604,22 +610,22 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             FontAttributes = FontAttributes.Bold,
             Margin = new Thickness(0, 12, 0, 0)
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-        _nameEntry = MakeEntry("Experiment name, e.g. Hook Concepts Q4");
-        _totalPostsEntry = MakeEntry("Target posts", true);
-        _content.Children.Add(_nameEntry);
-        _content.Children.Add(_totalPostsEntry);
+        var nameEntry = MakeEntry("Experiment name, e.g. Hook Concepts Q4");
+        var totalPostsEntry = MakeEntry("Target posts", true);
+        _content.Children.Add(nameEntry);
+        _content.Children.Add(totalPostsEntry);
         var create = MakeButton("Create Experiment", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         create.Clicked += async (_, _) =>
         {
-            if (_busy || string.IsNullOrWhiteSpace(_nameEntry.Text)) return;
-            int total = int.TryParse(_totalPostsEntry.Text, out var parsed) && parsed > 0 ? parsed : 10;
+            if (_busy || string.IsNullOrWhiteSpace(nameEntry.Text)) return;
+            int total = int.TryParse(totalPostsEntry.Text, out var parsed) && parsed > 0 ? parsed : 10;
             _busy = true;
             try
             {
                 await _service.SaveExperimentAsync(new ClipsExperiment
                 {
                     Track = _track,
-                    Name = _nameEntry.Text.Trim(),
+                    Name = nameEntry.Text.Trim(),
                     TotalPosts = total,
                     CreatedDate = DateTime.UtcNow
                 });
@@ -628,85 +634,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await RefreshAsync();
         };
         create.IsVisible = !_service.IsReadOnly;
-        _nameEntry.IsReadOnly = _service.IsReadOnly; _totalPostsEntry.IsReadOnly = _service.IsReadOnly;
+        nameEntry.IsReadOnly = _service.IsReadOnly; totalPostsEntry.IsReadOnly = _service.IsReadOnly;
         _content.Children.Add(create);
-    }
-
-    private void BuildHeader(ClipsExperiment experiment, List<ClipsPost>? posts)
-    {
-        int completed = posts?.Count(IsComplete) ?? 0;
-        var header = new Grid
-        {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Auto)
-            },
-            ColumnSpacing = 10
-        };
-        header.Add(new VerticalStackLayout
-        {
-            Spacing = 3,
-            Children =
-            {
-                (new Label { Text = experiment.Name, FontSize = 18, FontAttributes = FontAttributes.Bold }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1),
-                (new Label { Text = posts == null ? $"Target: {experiment.TotalPosts} posts" : $"{completed} of {experiment.TotalPosts} posts completed", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2)
-            }
-        }, 0, 0);
-        if (completed >= experiment.TotalPosts && experiment.TotalPosts > 0)
-        {
-            var archive = MakeButton("Archive", ThemeKey.Separator, ThemeKey.CardText2);
-            archive.Clicked += async (_, _) =>
-            {
-                if (!await DisplayAlert("Archive Experiment", "Archive this clips experiment?", "Archive", "Cancel")) return;
-                experiment.IsArchived = true;
-                await _service.SaveExperimentAsync(experiment);
-                await RefreshAsync();
-            };
-            header.Add(archive, 1, 0);
-        }
-        _content.Children.Add(header);
-
-        var platformRow = new HorizontalStackLayout { Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-        foreach (var platform in _platforms)
-        {
-            var currentPlatform = platform;
-            var chip = MakeButton(currentPlatform.Name, ThemeKey.InfoBackground, ThemeKey.InfoText);
-            chip.FontSize = 11;
-            chip.HeightRequest = 30;
-            chip.Clicked += async (_, _) =>
-            {
-                if (!await DisplayAlert(
-                        "Remove Platform",
-                        $"Remove '{currentPlatform.Name}' and all its data?",
-                        "Remove",
-                        "Cancel")) return;
-                await _service.DeletePlatformAsync(currentPlatform.Id);
-                await RefreshAsync();
-            };
-            platformRow.Children.Add(chip);
-        }
-        var addPlatformButton = MakeButton("+ Platform", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
-        addPlatformButton.FontSize = 11;
-        addPlatformButton.HeightRequest = 30;
-        addPlatformButton.Clicked += async (_, _) =>
-        {
-            var name = await DisplayPromptAsync(
-                "Add Platform",
-                "Platform name (e.g. YouTube, TikTok):",
-                initialValue: "YouTube");
-            if (string.IsNullOrWhiteSpace(name)) return;
-            await _service.SavePlatformAsync(new ClipsExperimentPlatform
-            {
-                ExperimentId = experiment.Id,
-                Name = name.Trim(),
-                SortOrder = _platforms.Count,
-                CreatedDate = DateTime.UtcNow
-            });
-            await RefreshAsync();
-        };
-        platformRow.Children.Add(addPlatformButton);
-        _content.Children.Add(platformRow);
     }
 
     private void BuildNewPostSection(
@@ -732,27 +661,36 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         // Per-platform stat entries
         var platformStatRows = new Dictionary<int, (Editor r10, Editor r20, Editor r30, Editor views)>();
-        foreach (var platform in _platforms)
+        var platformInputs = new VerticalStackLayout { Spacing = 6 };
+        _content.Children.Add(platformInputs);
+        var platformViews = new Dictionary<int, (View View, Label Name)>();
+        void UpdatePlatformInputs()
         {
-            _content.Children.Add((new Label
-            {
-                Text = platform.Name,
-                FontSize = 12,
-                Margin = new Thickness(0, 6, 0, 0)
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
-            var row = new HorizontalStackLayout { Spacing = 6 };
-            var r10 = MakeEntry("10s%", true);
-            var r20 = MakeEntry("20s%", true);
-            var r30 = MakeEntry("30s%", true);
-            var views = MakeEntry("Views", true);
-            foreach (var e in new[] { r10, r20, r30, views })
-            {
-                e.WidthRequest = 80;
-                row.Children.Add(e);
+            var ids = _platforms.Select(p => p.Id).ToHashSet();
+            foreach (var id in platformViews.Keys.Where(id => !ids.Contains(id)).ToList()) {
+                platformInputs.Children.Remove(platformViews[id].View);
+                platformViews.Remove(id); platformStatRows.Remove(id);
             }
-            _content.Children.Add(row);
-            platformStatRows[platform.Id] = (r10, r20, r30, views);
+            for (int index = 0; index < _platforms.Count; index++) {
+                var platform = _platforms[index];
+                if (!platformViews.TryGetValue(platform.Id, out var existing)) {
+                    var name = new Label { FontSize = 12 }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+                    var row = new HorizontalStackLayout { Spacing = 6 };
+                    var r10 = MakeEntry("10s%", true); var r20 = MakeEntry("20s%", true);
+                    var r30 = MakeEntry("30s%", true); var views = MakeEntry("Views", true);
+                    foreach (var editor in new[] { r10, r20, r30, views }) { editor.WidthRequest = 80; row.Children.Add(editor); }
+                    existing = (new VerticalStackLayout { Spacing = 3, Children = { name, row } }, name);
+                    platformViews[platform.Id] = existing;
+                    platformStatRows[platform.Id] = (r10, r20, r30, views);
+                }
+                existing.Name.Text = _redact(platform.Name);
+                if (platformInputs.Children.IndexOf(existing.View) != index) {
+                    platformInputs.Children.Remove(existing.View); platformInputs.Children.Insert(index, existing.View);
+                }
+            }
         }
+        ViewState.UpdatePlatformInputs = UpdatePlatformInputs;
+        UpdatePlatformInputs();
 
         // Assign experiment inline
         var assignLabel = (new Label
@@ -839,7 +777,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _content.Children.Add((new Label { Text = "No posts recorded yet.", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2));
         }
 
-        _content.Children.Add(BuildPostsOverview(posts, allExperimentItems, platformDataByPost));
 
         var toggleSelection = MakeButton(
             _postSelectionMode ? "Exit Selection" : "Select Posts",
@@ -1041,7 +978,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var title = (new Label
         {
-            Text = $"{post.Title}\n{post.Concept}",
+            Text = _redact($"{post.Title}\n{post.Concept}"),
             FontSize = 13,
             FontAttributes = FontAttributes.Bold,
             LineBreakMode = LineBreakMode.WordWrap
@@ -1098,7 +1035,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             stack.Children.Add((new Label
             {
-                Text = matchingExperiment.Title,
+                Text = _redact(matchingExperiment.Title),
                 FontSize = 11,
                 FontAttributes = FontAttributes.Italic
             }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
@@ -1204,7 +1141,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         deletePost.HorizontalOptions = LayoutOptions.Start;
         deletePost.Clicked += async (_, _) =>
         {
-            if (!await DisplayAlert("Delete Post", $"Delete '{post.Title}'?", "Delete", "Cancel")) return;
+            if (!await DisplayAlert("Delete Post", _redact($"Delete '{post.Title}'?"), "Delete", "Cancel")) return;
             await _service.DeletePostAsync(post.Id);
             await RefreshPostSectionsAsync();
         };
@@ -1437,10 +1374,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         UpdateCount(); _content.Children.Add(heading); _content.Children.Add(empty); _content.Children.Add(cards);
     }
 
-    private void BuildQueuedExperimentSection(string sectionKey, string heading, List<ClipsExperimentItem> items,
-        int upNextLimit, bool isUpNext, bool showSettingsButton) =>
-        AddCompactExperimentSection(sectionKey, heading, items, upNextLimit, showSettingsButton);
-
     private Task PlaceExperimentInQueueAsync(
         ClipsExperimentItem item,
         int upNextLimit,
@@ -1543,39 +1476,24 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await RefreshAsync();
     }
 
-    private async Task BuildExperimentsTabAsync(ClipsExperiment experiment, List<ClipsPost> posts)
+    private async Task BuildExperimentsTabAsync(ClipsExperiment experiment)
     {
-        var dataPoints = await MeasureLoadAsync("load track data points", () => _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id));
-        var allItems = await MeasureLoadAsync("load track experiment items", () => _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id));
-        _experimentItems = allItems;
-        _promptEntriesByItem = await MeasureLoadAsync("load track prompts (batch)", () => _service.GetPromptsForExperimentAsync(
-            _auth.CurrentUsername, experiment.Id, allItems, _loadContext?.Token ?? default));
-        var unrunItems = allItems.Where(i => !i.IsDuplicate && i.Status == ClipsExperimentItemStatus.NotYetRun).ToList();
-        var queueSettings = await MeasureLoadAsync("load track queue settings", () => _service.GetQueueSettingsAsync(_auth.CurrentUsername, _track));
-        var upNextLimit = Math.Max(0, queueSettings.GetLimit(DateTime.Today.DayOfWeek));
-        var queueLists = await MeasureLoadAsync("balance track queue", () => _service.BalanceQueueAsync(_auth.CurrentUsername, experiment.Id, upNextLimit));
-        var upNextItems = queueLists.UpNext;
-        var eventualItems = queueLists.Eventually;
-        var queuedItems = upNextItems.Concat(eventualItems).ToList();
+        var snapshot = await ReadExperimentSnapshotAsync(experiment, reuseLoadedPosts: true);
+        var catalog = ApplyExperimentSnapshot(ViewState, snapshot);
+        var dataPoints = catalog.Points;
+        var allItems = catalog.Items;
+        var unrunItems = catalog.Unrun;
+        var queueSettings = catalog.Settings;
+        var upNextItems = catalog.UpNext;
+        var eventualItems = catalog.Eventually;
+        var queuedItems = catalog.Queued;
         var renderWatch = System.Diagnostics.Stopwatch.StartNew();
-        BuildRunningExperimentSection(allItems.Where(item => !item.IsDuplicate && item.Status == ClipsExperimentItemStatus.Running).ToList(), upNextLimit);
-        BuildQueuedExperimentSection(
-            "Up Next",
-            $"Up Next ({upNextItems.Count} of {upNextLimit} today · {DateTime.Today:dddd})",
-            upNextItems,
-            upNextLimit,
-            isUpNext: true,
-            showSettingsButton: true);
-        BuildQueuedExperimentSection(
-            "Do Eventually",
-            $"Do Eventually ({eventualItems.Count}, {eventualItems.Count(item => item.IsQueueParked)} parked)",
-            eventualItems,
-            upNextLimit,
-            isUpNext: false,
-            showSettingsButton: false);
-
-        AddCompactExperimentSection("Duplicates", $"Duplicates ({allItems.Count(item => item.IsDuplicate)})",
-            allItems.Where(item => item.IsDuplicate).ToList(), upNextLimit);
+        if (_activeTab == "Lined up") {
+            RenderCatalogSections();
+            BuildQueueActions(catalog);
+            return;
+        }
+        RenderCatalogSections(includeCompleted: false);
 
         var addExperimentHeader = new Grid
         {
@@ -1669,7 +1587,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 };
                 await PlaceExperimentInQueueAsync(
                     item,
-                    upNextLimit,
+                    catalog.Limit,
                     ClipsExperimentQueuePlacement.Eventually,
                     parked: false);
                 queueSettings.LastExperimentMode = item.Mode;
@@ -1689,7 +1607,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             var statistics = await _service.GetExperimentItemStatisticsAsync(_auth.CurrentUsername, experiment.Id);
             await ConsultTrackAsync($"{experiment.Id}:ideas", "Suggest experiments",
-                BuildExperimentIdeasPrompt(experiment, GetExperimentResultStatistics(statistics), posts,
+                BuildExperimentIdeasPrompt(experiment, GetExperimentResultStatistics(statistics), catalog.Posts,
                     dataPoints, allItems, unrunItems, upNextItems, eventualItems),
                 "Use the newExperiment indexed assignments requested in the context.",
                 text => ParseExperimentIdeas(text).Count == 0 ? "No newExperiment entries found." : null,
@@ -1700,7 +1618,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         importIdeas.Clicked += async (_, _) => await ConsultIdeasAsync();
         var ranking = MakeButton("Export for LLM Priority Ranking", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         async Task ConsultRankingAsync() => await ConsultTrackAsync($"{experiment.Id}:ranking", "Prioritize experiments",
-            BuildPriorityRankingPrompt(posts, dataPoints, allItems, unrunItems),
+            BuildPriorityRankingPrompt(catalog.Posts, dataPoints, allItems, unrunItems),
             "Use the priority indexed assignments requested in the context.",
             text => ParsePriorityRanking(text).Count == 0 ? "No priority entries found." : null,
             async text => {
@@ -1727,7 +1645,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             builder.AppendLine($"Experiment: {experiment.Name}");
             builder.AppendLine();
             builder.AppendLine("Posts and platform stats:");
-            foreach (var post in posts)
+            foreach (var post in catalog.Posts)
             {
                 builder.AppendLine($"- \"{post.Title}\" | Hook: {post.Concept} | Length: {VideoPostLength.Format(post.VideoLengthSeconds)} | Date: {post.PostedDate:dd MMM yyyy}");
                 if (dataByPost.TryGetValue(post.Id, out var platformDataItems))
@@ -1784,7 +1702,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             export.AppendLine($"=== {experiment.Name} ===");
             export.AppendLine();
             export.AppendLine("POSTS & STATS:");
-            foreach (var post in posts)
+            foreach (var post in catalog.Posts)
             {
                 export.AppendLine($"- \"{post.Title}\" | Hook: {post.Concept} | Length: {VideoPostLength.Format(post.VideoLengthSeconds)} | {post.PostedDate:dd MMM yyyy}");
                 if (dataByPost.TryGetValue(post.Id, out var platformDataItems))
@@ -1847,6 +1765,15 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         promptButtons.Children.Add(exportExperimentStats);
         _content.Children.Add(promptButtons);
 
+        RenderCatalogSections();
+        _loadContext?.Record("render experiment controls", renderWatch.Elapsed.TotalMilliseconds);
+    }
+
+    private void BuildQueueActions(ExperimentCatalog catalog)
+    {
+        if (_service.IsReadOnly) return;
+        var queuedItems = catalog.Queued;
+        var upNextItems = catalog.UpNext;
         var editPriority = MakeButton("✏️ Edit Priority Order", ThemeKey.HighlightYellow, ThemeKey.HighlightYellowText);
         editPriority.HorizontalOptions = LayoutOptions.Fill;
         editPriority.Clicked += async (_, _) =>
@@ -1865,7 +1792,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             if (!await ShowPriorityApprovalAsync(
                     currentRanking,
                     upNextItems.Count,
-                    upNextLimit)) return;
+                    catalog.Limit)) return;
             await ApplyPriorityRankingAsync(currentRanking, queuedItems);
             await RefreshAsync();
         };
@@ -1882,22 +1809,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         _content.Children.Add(experimentActions);
 
-        BuildExperimentItemsSection("Not Yet Run", unrunItems, true, upNextLimit);
-        BuildExperimentItemsSection(
-            "Completed",
-            allItems
-                .Where(item => !item.IsDuplicate && item.Status == ClipsExperimentItemStatus.Completed)
-                .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
-                .ThenByDescending(item => item.EndDate ?? item.StartDate)
-                .ThenByDescending(item => item.CreatedDate)
-                .ToList(),
-            false);
-        _loadContext?.Record("render experiment controls", renderWatch.Elapsed.TotalMilliseconds);
     }
-
-    private void BuildExperimentItemsSection(string heading, List<ClipsExperimentItem> items,
-        bool canMarkRun, int upNextLimit = 0) =>
-        AddCompactExperimentSection(heading, $"{heading} ({items.Count})", items, upNextLimit);
 
     private static (Editor title, Editor steps, Editor prompts, DatePicker start, DatePicker end)
         CreateExperimentItemFields(ClipsExperimentItem? item = null)

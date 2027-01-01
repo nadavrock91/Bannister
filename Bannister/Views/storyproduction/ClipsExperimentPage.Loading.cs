@@ -29,10 +29,11 @@ public partial class ClipsExperimentPage
                 if (change.Track != null && view._track != change.Track) continue;
                 if (change.ItemId is int item && !view._experimentItems.Any(i => i.Id == item)) continue;
                 bool affected = change.Kind switch {
-                    "post" or "metrics" or "item" => view._activeTab is "Posts" or "Experiments",
-                    "prompt" or "queue" => view._activeTab == "Experiments",
+                    "post" or "metrics" or "item" => view._activeTab is "Posts" or "Experiments" or "Lined up",
+                    "prompt" or "queue" => view._activeTab is "Experiments" or "Lined up",
                     "correlation" => view._activeTab == "Suspected correlations",
-                    "point" => view._activeTab is "Data Points" or "Experiments",
+                    "point" => view._activeTab is "Data Points" or "Experiments" or "Lined up",
+                    "platform" => view._activeTab is "Posts" or "Experiments" or "Lined up",
                     _ => true
                 };
                 if (affected) view.Dirty = true;
@@ -44,11 +45,12 @@ public partial class ClipsExperimentPage
     private VideoExperimentLoadCoordinator.Load? _loadContext { get => ViewState.Load; set => ViewState.Load = value; }
     private sealed class TabView
     {
+        public ExperimentCatalog? Catalog;
+        public Dictionary<string, (ContentView Host, string Signature)> Regions = [];
+        public Action? UpdatePlatformInputs;
         public VerticalStackLayout _content = new();
         public VerticalStackLayout? _experimentSummaryContainer;
         public ScrollView _contentScroll = new();
-        public Editor _nameEntry = null!;
-        public Editor _totalPostsEntry = null!;
         public Editor _titleEntry = null!;
         public Editor _conceptEntry = null!;
         public DatePicker _datePicker = null!;
@@ -270,7 +272,7 @@ public partial class ClipsExperimentPage
     {
         try {
             await Task.Delay(100, token);
-            foreach (var tab in new[] { "Posts", "Experiments", "Data Points", "Suspected correlations" }) {
+            foreach (var tab in new[] { "Posts", "Experiments", "Lined up", "Data Points", "Suspected correlations" }) {
                 token.ThrowIfCancellationRequested();
                 if (!_pageVisible || track != _activeView._track) return;
                 await GetTabAsync(track, tab, token);
