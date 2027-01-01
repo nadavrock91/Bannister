@@ -28,7 +28,7 @@ public partial class ClipsExperimentPage
         return ClipsExperimentService.ValidateMove(move);
     }
 
-    private async Task ReorganizeWithJarvisAsync()
+    private async Task ReorganizeWithJarvisAsync(bool resumeOnly = false)
     {
         if (_service.IsReadOnly || _busy || _refreshing) return;
         string track = _track;
@@ -62,7 +62,11 @@ public partial class ClipsExperimentPage
                 Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{parent.Id}:reorganize",
                 Topic: "Reorganize Video Experiments / " + VideoExperimentTracks.Label(track),
                 Context: $"Reorganize the existing {VideoExperimentTracks.Label(track)} lineup. Do not create experiments or change their steps/prompts. Propose only meaningful changes.\nEligible references in this review: " + string.Join(", ", eligible.Keys.Select(id => $"VE-EXP{id}")),
-                PointIds: [], PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Quick,
+                PointIds: [], PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Instant,
+                InlineHost: VideoJarvisHost(track), RestoreInstantDraft: resumeOnly,
+                InlineIsActive: () => _pageVisible && _activeView._track == track,
+                InstantTaskLabel: "Reorganize with Jarvis",
+                InputSettingsScope: "video-experiments:" + track + ":reorganize",
                 InputTitle: "Guidance (optional)", RequireInput: false,
                 EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
                 ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "reorganize-not-relevant-v1",
@@ -90,6 +94,7 @@ public partial class ClipsExperimentPage
                         await DisplayAlert("Could not reorganize", _redact(ex.Message), "OK"); return false;
                     }
                 }));
+            if (!resumeOnly && _activeView._track == track) RestoreScroll(0);
         }
         catch (Exception ex) {
             System.Diagnostics.Debug.WriteLine($"[Video Experiments] Reorganize with Jarvis failed: {ex.GetType().Name}");

@@ -20,7 +20,8 @@ public sealed record ConsultJarvisInputChoice(string Label, IReadOnlyList<Consul
 /// </code>
 /// </example>
 /// <remarks>Supply EvidenceProvider for caller-owned, visibility-filtered sections. Context Game evidence is opt-in via AllowEvidence.
-/// Use ConsultJarvisPage.OpenAsync(caller, request) with Presentation = Quick for a sheet; InputTitle and InitialInput define its input editor.</remarks>
+/// Use OpenAsync with Presentation = Quick for a sheet, or Instant with an InlineHost for automatic copying and inline review.
+/// RequireInput keeps the input editor before Copy; InputSettingsScope remembers guidance per caller and track.</remarks>
 public sealed record ConsultJarvisRequest(string Username, string SessionKey, string Topic, string Context,
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
@@ -42,7 +43,9 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     string? ContextLinkScope = null, Func<Task<IReadOnlyList<ContextGameDataLink>>>? AutomaticContextLinks = null,
     string EvidenceVersion = "", ConsultJarvisInputChoice? InputChoice = null,
     // Caller owns atomic Apply-time artifact/session logging; review does not persist an interview.
-    Func<JsonElement, ConsultJarvisSession, Task<bool>>? TryApplySessionRecommendation = null);
+    Func<JsonElement, ConsultJarvisSession, Task<bool>>? TryApplySessionRecommendation = null,
+    ContentView? InlineHost = null, bool RestoreInstantDraft = false, bool RememberInput = false,
+    Func<bool>? InlineIsActive = null, string? InstantTaskLabel = null, string? InputSettingsScope = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -186,6 +189,13 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             if (saved?.FinishedAtUtc != null || saved?.DataSaved == true) saved = null;
             _restoredAt = saved != null && (saved.UsedDirectPrompt || !string.IsNullOrEmpty(saved.Input) || !string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
             _draft = saved ?? Fresh();
+            if (saved == null && RemembersInput) {
+                var input = await ConsultJarvisSessionStore.ReadInputAsync(_request.Username, InputSettingsKey);
+                if (input != null) {
+                    if (string.IsNullOrWhiteSpace(_request.InitialInput)) _draft.Input = input.Input;
+                    _draft.InputChoice = input.Choice;
+                }
+            }
             if (!_request.AllowEvidence) {
                 _draft.ExpandEvidence = false;
                 _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear();
@@ -204,9 +214,10 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 _draft.Input = _redact(_draft.Input);
                 return true;
             }));
-            await LoadLinkedEvidenceAsync();
+            await LoadLinkedEvidenceAsync(refresh: IsInstant);
             Loading("Loading systems...", 0.35);
-            var allGames = await timing.MeasureAsync("game metadata query", () => Task.Run(() => ConsultJarvisFlow.GamesAsync(this, _request.Username)));
+            bool recommendationOnly = IsInstant && _request.TryApplySessionRecommendation != null && !_request.AllowEvidence && _request.RecommendationSchema != null && !FocusEvidenceRequested;
+            var allGames = recommendationOnly ? new List<Game>() : await timing.MeasureAsync("game metadata query", () => Task.Run(() => ConsultJarvisFlow.GamesAsync(this, _request.Username)));
             _games = GameDisplayRules.Apply(allGames, _mode);
             if (_draft.SourceGame is not ("*" or "") && !_games.Any(g => g.GameId == _draft.SourceGame))
                 _draft.SourceGame = "*";
@@ -215,7 +226,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             Loading("Loading Context Game...", 0.5);
             try
             {
-                _persona = (await timing.MeasureAsync("Context Game persona", () => Task.Run(() => Service.EnsureSinglePersonaAsync(_request.Username)))).Persona;
+                _persona = recommendationOnly ? new Companion { Nickname = "Context assistant" } :
+                    (await timing.MeasureAsync("Context Game persona", () => Task.Run(() => Service.EnsureSinglePersonaAsync(_request.Username)))).Persona;
                 timing.Info($"persona avatar bytes read={_persona.AvatarImage?.Length ?? 0}; avatar not decoded or displayed");
             }
             catch (Exception ex) when (ex is not ConsultJarvisServiceException && ReadOnly)
@@ -270,12 +282,20 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     }
 
     private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context), Input = _redact(_request.InitialInput),
+        InlinePending = IsInstant || _request.InlineHost != null,
         TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.IncludeFocus,
         PointIds = _request.PointIds?.ToList() ?? [], SelectAllEvidence = _request.PointIds == null, EvidenceInitialized = true };
     private async Task<bool> SaveAsync()
     {
         await _draftWrites.WaitAsync();
-        try { var snapshot = _draft.Snapshot(); var key = _key; await Task.Run(() => ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot)); return true; }
+        try {
+            var snapshot = _draft.Snapshot(); var key = _key; var inputKey = InputSettingsKey;
+            await Task.Run(async () => {
+                await ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot);
+                if (RemembersInput) await ConsultJarvisSessionStore.SaveInputAsync(_request.Username, inputKey, new(snapshot.Input, snapshot.InputChoice));
+            });
+            return true;
+        }
         catch (Exception ex) { LogFailure("Save draft", ex); _status.Text = "Draft could not be saved: " + SafeError(ex); return false; }
         finally { _draftWrites.Release(); }
     }
@@ -301,6 +321,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private void Render()
     {
+        if (IsInstant) { RenderInstant(); return; }
         if (IsQuick) { RenderQuick(); return; }
         _renderVersion++;
         _body.Children.Clear();
@@ -420,8 +441,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     {
         _saveDelay?.Cancel();
         _draft.FinishedAtUtc = DateTime.UtcNow;
+        _draft.InlinePending = false;
         _restoredAt = null;
         if (!await SaveAsync()) throw new InvalidOperationException("Changes were saved, but the finished discussion could not be recorded. Please retry saving the draft.");
+        if (_request.InlineHost?.GetValue(InstantControllerProperty) is ConsultJarvisPage inline &&
+            inline != this && inline._request.SessionKey == _request.SessionKey) inline.DetachInstant();
     }
 
     private async Task<bool> CheckModeAsync()
@@ -429,6 +453,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == _mode)
         { _redact = await ConsultJarvisFlow.RedactorAsync(this, _request.Username); return true; }
         Notice("Display mode changed. Reopen this discussion to load the draft for the current mode.");
+        if (IsInstant) {
+            if (!await SaveAsync()) return false;
+            _initialized = false; await InitializeAsync();
+            Notice("Display mode changed. Review this mode's draft and press Copy again."); return false;
+        }
         await HostPage.DisplayAlert("Display mode changed", _status.Text, "OK"); return false;
     }
 
@@ -529,6 +558,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     {
         if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == expected) return true;
         Notice("Nothing was copied. Reopen Consult Jarvis to load evidence for the current mode.");
+        if (IsInstant) return false;
         await HostPage.DisplayAlert("Display mode changed", _status.Text, "OK");
         return false;
     }
@@ -719,12 +749,16 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         ConsultJarvisPromptBuilder.EnsureComplete(prompt, kind, _request.RecommendationSchema is { } schema ? _redact(schema) : null,
             _request.RecommendationSchema == null || ContextEvidenceRequested || FocusEvidenceRequested);
         if (!await ConfirmCopyModeAsync(_mode)) return;
+        if (IsInstant && (_instantDeparted || _request.InlineIsActive?.Invoke() == false)) {
+            Notice("Copy canceled because the calling view changed. Return to this panel and press Copy again."); return;
+        }
         Debug.WriteLine($"[Consult Jarvis] {kind} prompt validated: chars={prompt.Length}; recommendation={_request.RecommendationSchema != null}; list={_request.RecommendationList != null}");
         TraceAction($"Copying {kind.ToString().ToLowerInvariant()} prompt to the clipboard");
-        if (!await ClipboardFeedback.CopyAsync(HostPage, prompt, $"Copied {kind.ToString().ToLowerInvariant()} prompt ({prompt.Length:N0} characters)", verifyText: true))
+        if (!await ClipboardFeedback.CopyAsync(HostPage, prompt, $"Copied {kind.ToString().ToLowerInvariant()} prompt ({prompt.Length:N0} characters)", verifyText: true, showFeedback: !IsInstant))
             throw new InvalidOperationException("The clipboard copy failed. Please try again. Your conversation has been kept.");
         Debug.WriteLine($"[Consult Jarvis] {kind} prompt clipboard read-back matched ({prompt.Length} characters)");
-        Notice($"Copied · {kind} prompt ({prompt.Length:N0} characters)." + (draftSaved ? "" : " The draft could not be saved; keep this page open and retry saving."));
+        if (IsInstant) ShowInstantCopied(prompt.Length, draftSaved);
+        else Notice($"Copied · {kind} prompt ({prompt.Length:N0} characters)." + (draftSaved ? "" : " The draft could not be saved; keep this page open and retry saving."));
     }
 
     private void TraceAction(string stage)
@@ -754,6 +788,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         LogFailure(action, ex);
         string message = $"{action}: {SafeError(ex)}";
         _status.Text = message;
+        if (IsInstant) return;
         try
         {
             var visible = HostPage.Navigation.ModalStack.LastOrDefault() ?? HostPage;

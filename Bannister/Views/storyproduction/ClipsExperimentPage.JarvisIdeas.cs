@@ -59,7 +59,7 @@ public partial class ClipsExperimentPage
         return ClipsExperimentService.ValidateIdea(idea);
     }
 
-    private async Task AddIdeasWithJarvisAsync()
+    private async Task AddIdeasWithJarvisAsync(bool resumeOnly = false)
     {
         if (_busy || _refreshing) return;
         try {
@@ -104,7 +104,11 @@ public partial class ClipsExperimentPage
                     Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{parent.Id}:line-up-ideas",
                     Topic: $"Add experiment ideas / {VideoExperimentTracks.Label(track)}", Context: context, PointIds: [],
                     RecommendationSchema: "Return one JSON object with an experiments array. Each experiment has title (non-empty string), steps (ordered array of non-empty unnumbered strings), optional prompts (array of objects {title,text,step}; step is 1-based or null for unassigned), placement (exactly upNext, doEventually or notYetRun), position (1-based integer within that section, ranked by expected value; use null only if the user requests appending), reason (short string explaining both placement and position, citing VE-EXP/CG-DP/VE-CORR evidence references, or explicitly saying no evidence when guessing), duplicate (boolean), duplicateOf (VE-EXP ID of the existing experiment, e.g. VE-EXP54, if duplicate, otherwise null; a full title is accepted as a legacy fallback). Rank position within each section by expected value, not listing order, unless the user explicitly requests an order. Identify potential duplicates but let me decide whether to add them. Fit the existing step-chain style and the user's placement guidance. Example: {\"experiments\":[{\"title\":\"Test a new hook\",\"steps\":[\"Choose a premise\",\"Create two hooks\",\"Publish and compare\"],\"prompts\":[],\"placement\":\"notYetRun\",\"position\":1,\"reason\":\"no evidence: speculative hook test belongs in notYetRun; first there because its learning value is highest among the speculative ideas\",\"duplicate\":false,\"duplicateOf\":null}]}",
-                    PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Quick,
+                    PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Instant,
+                    InlineHost: VideoJarvisHost(track), RestoreInstantDraft: resumeOnly,
+                    InlineIsActive: () => _pageVisible && _activeView._track == track,
+                    InstantTaskLabel: "Add ideas with Jarvis",
+                    InputSettingsScope: "video-experiments:" + track + ":line-up-ideas",
                     InputTitle: "Your ideas and guidance", RequireInput: true,
                     EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
                     ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "not-relevant-v3",
@@ -144,6 +148,7 @@ public partial class ClipsExperimentPage
                             return false;
                         }
                     }));
+                if (!resumeOnly && _activeView._track == track) RestoreScroll(0);
             }
             catch { _returningFromConsult = false; throw; }
             finally { if (Navigation.NavigationStack.LastOrDefault() == this) _returningFromConsult = false; }

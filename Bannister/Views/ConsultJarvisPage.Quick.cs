@@ -2,7 +2,7 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
-public enum ConsultJarvisPresentation { Full, Quick }
+public enum ConsultJarvisPresentation { Full, Quick, Instant }
 
 public sealed partial class ConsultJarvisPage
 {
@@ -18,6 +18,7 @@ public sealed partial class ConsultJarvisPage
     /// <summary>Opens the shared flow in a page or a compact sheet. Quick and full use the same session, copy, privacy and review handlers.</summary>
     public static async Task OpenAsync(ModeThemedPage caller, ConsultJarvisRequest request)
     {
+        if (request.Presentation == ConsultJarvisPresentation.Instant) { await OpenInstantAsync(caller, request); return; }
         var flow = new ConsultJarvisPage(request);
         if (request.Presentation == ConsultJarvisPresentation.Full) { await caller.Navigation.PushAsync(flow); return; }
         flow._quickOwner = caller;
@@ -58,6 +59,7 @@ public sealed partial class ConsultJarvisPage
 
     private async Task CloseQuickAsync()
     {
+        if (IsInstant) { await CloseInstantAsync(); return; }
         _saveDelay?.Cancel();
         if (_initialized && !await SaveAsync()) return;
         ClosePrivacyChoice(null);

@@ -30,6 +30,11 @@ public sealed partial class ConsultJarvisPage
         else _visibility = new(0, 0, 0, 0);
         if (!await ConfirmCopyModeAsync(_mode)) return false;
         int hidden = _visibility.Hidden + _draft.LinkedEvidence.HiddenItems + _contextLinks.Sum(l => l.Hidden);
+        if (IsInstant) {
+            _instantHidden = _visibility.Hidden + _draft.LinkedEvidence.HiddenItems +
+                _contextLinks.SelectMany(l => l.HiddenPrivateIds.Concat(l.HiddenPublicIds)).Distinct().Count();
+            return true;
+        }
         if (hidden == 0 && !FocusEvidenceRequested) return true;
         string message = _request.AllowEvidence ? _visibility.CopyNotice(_mode) : "";
         int privateContext = _contextLinks.SelectMany(l => l.HiddenPrivateIds).Distinct().Count();

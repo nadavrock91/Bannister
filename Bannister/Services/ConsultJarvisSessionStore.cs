@@ -21,6 +21,7 @@ public sealed class ConsultJarvisSession
     public string DiscussionPrompt { get; set; } = "";
     public string DirectPrompt { get; set; } = "";
     public bool UsedDirectPrompt { get; set; }
+    public bool InlinePending { get; set; }
     public string? TargetGameId { get; set; }
     public string SourceGame { get; set; } = "*";
     public bool IncludeFocus { get; set; }
@@ -45,6 +46,23 @@ public sealed class ConsultJarvisSession
 
 public static class ConsultJarvisSessionStore
 {
+    public sealed record InputSettings(string Input, string Choice);
+    public static async Task<InputSettings?> ReadInputAsync(string username, string key)
+    {
+        string path = PathFor(username, key) + ".input.json";
+        return File.Exists(path) ? JsonSerializer.Deserialize<InputSettings>(await File.ReadAllTextAsync(path)) : null;
+    }
+    public static async Task SaveInputAsync(string username, string key, InputSettings input)
+    {
+        await Writes.WaitAsync();
+        try {
+            string path = PathFor(username, key) + ".input.json";
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(input)); File.Move(temporary, path, true);
+        }
+        finally { Writes.Release(); }
+    }
     private static readonly SemaphoreSlim Writes = new(1, 1);
     // Read drafts written before the component was renamed; new saves use ConsultJarvis.
     private const string LegacySessionFolder = "DiscussWithLlm";

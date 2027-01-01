@@ -213,6 +213,7 @@ public partial class ClipsExperimentPage
 
     private void ActivateTab(TabView view)
     {
+        MountVideoJarvisHost(view);
         if (ReferenceEquals(view, _activeView) && view._contentScroll.IsVisible) {
             if (view._activeTab == "Lined up") view.OnActivate?.Invoke();
             return;
@@ -238,6 +239,7 @@ public partial class ClipsExperimentPage
         foreach (var old in _tabHost.Children.OfType<View>().Where(v => v != view._contentScroll &&
             !_tabViews.Values.Any(c => ReferenceEquals(c._contentScroll, v))).ToList()) _tabHost.Children.Remove(old);
         view.Presentation = RecordPresentationAsync(view, presentation);
+        _ = ResumeVideoJarvisAsync(view);
     }
 
     private async Task RecordPresentationAsync(TabView view, System.Diagnostics.Stopwatch watch)

@@ -7,7 +7,7 @@ internal static class ClipboardFeedback
     public static async Task<bool> CopyAsync(
         ModeThemedPage page,
         string text,
-        string successMessage = "Copied to clipboard.", bool verifyText = false)
+        string successMessage = "Copied to clipboard.", bool verifyText = false, bool showFeedback = true)
     {
         bool copied;
         string? error = null;
@@ -24,6 +24,7 @@ internal static class ClipboardFeedback
             error = ex.Message;
         }
 
+        if (!showFeedback) return copied;
         var label = (new Label
         {
             Text = copied ? successMessage : $"Could not copy to the clipboard: {error}",
