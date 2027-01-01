@@ -69,6 +69,10 @@ public class VideoProductionHubPage : Bannister.Views.ModeThemedPage
             "Track and compare prompting techniques for AI video generation. Log results, identify failure patterns, and discover what works.",
             ThemeKey.InfoText,
             async () => await Navigation.PushAsync(new PromptTechniqueLabPage(_auth, _promptTechniqueService))));
+        stack.Children.Add(BuildHubCard(
+            "Video Experiments", "Compare posts, retention and experiments in Visual stories or Vlogs.",
+            ThemeKey.InfoText, async () => await Navigation.PushAsync(new ClipsExperimentPage(
+                ConsultJarvisFlow.Resolve<ClipsExperimentService>(this), _auth))));
         Content = new ScrollView { Content = stack };
     }
 

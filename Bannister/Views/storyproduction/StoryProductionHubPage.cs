@@ -142,18 +142,6 @@ public class StoryProductionHubPage : Bannister.Views.ModeThemedPage
         });
         mainStack.Children.Add(processesBtn);
 
-        var clipsExperimentBtn = CreateMenuButton(
-            "🎬 AI Clips Experiment",
-            "Compare short-video hook concepts by viewer retention",
-            ThemeKey.InfoBackground,
-            ThemeKey.InfoText);
-        clipsExperimentBtn.GestureRecognizers.Clear();
-        clipsExperimentBtn.GestureRecognizers.Add(new TapGestureRecognizer
-        {
-            Command = new Command(async () => await OnClipsExperimentClicked())
-        });
-        mainStack.Children.Add(clipsExperimentBtn);
-
         var videoGenBtn = CreateMenuButton(
             "🎥 Video Generation Methods",
             "Test production methods and compare short-video retention",
@@ -267,20 +255,6 @@ public class StoryProductionHubPage : Bannister.Views.ModeThemedPage
 
         var page = new WritingProcessesPage(_auth, _storyService, experimentService, _ideaLogger);
         await Navigation.PushAsync(page);
-    }
-
-    private async Task OnClipsExperimentClicked()
-    {
-        var service = _clipsExperimentService
-            ?? Handler?.MauiContext?.Services
-                .GetService<ClipsExperimentService>();
-        if (service == null)
-        {
-            await DisplayAlert("Unavailable", "Clips Experiment service is unavailable.", "OK");
-            return;
-        }
-
-        await Navigation.PushAsync(new ClipsExperimentPage(service, _auth));
     }
 
     private async Task OnVideoGenExperimentClicked()

@@ -33,6 +33,12 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private bool _postSelectionMode;
     private string _activeTab = "Posts";
     private bool _busy;
+    private bool _refreshing;
+    private bool _returningFromConsult;
+    private string _track = VideoExperimentTracks.VisualStories;
+    private Picker _trackPicker = null!;
+    private string TrackLabel => VideoExperimentTracks.Label(_track);
+    private string TrackContext(string text) => _redact($"Video Experiments - track: {TrackLabel}. Use only this track's evidence.\n\n{text}");
     private Func<string, string> _redact = text => text;
     private List<ClipsPost> _cachedPosts = [];
     private Dictionary<int, List<ClipsPostPlatformData>> _cachedPlatformData = [];
@@ -49,7 +55,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         Label Part(string text) => new Label { Text = text, FontSize = 12, MaxLines = 1,
             LineBreakMode = LineBreakMode.TailTruncation, VerticalOptions = LayoutOptions.Center }
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-        cell.Add(Part($"Exp {item.Id} · "), 0, 0);
+        cell.Add(Part($"Exp {item.Number} · "), 0, 0);
         cell.Add(Part(Regex.Replace(_redact(item.Title), @"\s+", " ").Trim()), 1, 0);
         cell.Add(Part(outlier ? " · outlier" : ""), 2, 0);
         ToolTipProperties.SetText(cell, _redact(item.Title));
@@ -61,10 +67,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             close.Clicked += (_, _) => popup?.Close();
             popup = ViewportPopup.Show(this, new Label { Text = _redact(item.Title + "\n\n" + item.Description),
                 LineBreakMode = LineBreakMode.WordWrap }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1),
-                close, new Label { Text = $"Exp {item.Id}", FontSize = 18 }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 700, 700);
+                close, new Label { Text = $"Exp {item.Number}", FontSize = 18 }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 700, 700);
         };
         cell.GestureRecognizers.Add(tap);
-        SemanticProperties.SetDescription(cell, $"Exp {item.Id}. Tap for the full step chain.");
+        SemanticProperties.SetDescription(cell, $"Exp {item.Number}. Tap for the full step chain.");
         return cell;
     }
 
@@ -72,7 +78,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     {
         string name = Regex.Replace(_redact(item.Title), @"\s+", " ").Trim();
         if (name.Length > 45) name = name[..45] + "…";
-        return $"Exp {item.Id} · {name}" + (outlier ? " · outlier" : "");
+        return $"Exp {item.Number} · {name}" + (outlier ? " · outlier" : "");
     }
 
     private View WideGrid(View grid)
@@ -161,7 +167,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     {
         _service = service;
         _auth = auth;
-        Title = "AI Clips Experiment";
+        Title = "Video Experiments";
+        _track = Preferences.Default.Get("video_experiments_track_" + _auth.CurrentUsername, 0) == 1
+            ? VideoExperimentTracks.Vlogs : VideoExperimentTracks.VisualStories;
 
         BuildUI();
     }
@@ -169,6 +177,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        // Keep unsaved experiment fields and popup editors intact across the round trip.
+        if (_returningFromConsult) { _returningFromConsult = false; return; }
         await RefreshAsync();
     }
 
@@ -185,9 +195,25 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 new RowDefinition(GridLength.Star)
             }
         };
-        _root.Add((new Label { Text = "Test short-video hook concepts and compare viewer retention.",
-            FontSize = 13, LineBreakMode = LineBreakMode.WordWrap })
-            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2), 0, 0);
+        _trackPicker = new Picker { Title = "Track", ItemsSource = new[] { "Visual stories", "Vlogs" },
+            SelectedIndex = _track == VideoExperimentTracks.Vlogs ? 1 : 0 };
+        _trackPicker.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        _trackPicker.SelectedIndexChanged += async (_, _) =>
+        {
+            if (_busy || _refreshing)
+            { _trackPicker.SelectedIndex = _track == VideoExperimentTracks.Vlogs ? 1 : 0; return; }
+            _track = _trackPicker.SelectedIndex == 1 ? VideoExperimentTracks.Vlogs : VideoExperimentTracks.VisualStories;
+            Preferences.Default.Set("video_experiments_track_" + _auth.CurrentUsername, _trackPicker.SelectedIndex);
+            _selectedPostIds.Clear(); _expandedPostGroups.Clear(); _expandedExperimentSections.Clear();
+            _expandedExperimentPrompts.Clear(); _expandedPromptSteps.Clear(); _expandedExperimentPosts.Clear();
+            _experimentItems.Clear(); _promptEntriesByItem.Clear(); _cachedPosts.Clear(); _cachedPlatformData.Clear();
+            _postSelectionMode = false; _scrollToExperimentItemId = null;
+            await RefreshAsync();
+        };
+        _root.Add(new VerticalStackLayout { Spacing = 4, Children = {
+            new Label { Text = "Compare video experiments within separate tracks.", FontSize = 14 }
+                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1), _trackPicker } }, 0, 0);
         _tabs = new HorizontalStackLayout { Spacing = 6 };
         BuildTabs();
         _root.Add(_tabs, 0, 1);
@@ -222,63 +248,111 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task RefreshAsync()
     {
-        if (_busy) return;
-        await _service.InitAsync();
-        var experiment = await _service.GetActiveExperimentAsync();
-        _platforms = experiment != null ? await _service.GetPlatformsAsync(experiment.Id) : new();
-        _content.Children.Clear();
-        _experimentSummaryContainer = null;
+        if (_busy || _refreshing) return;
+        _refreshing = true; _trackPicker.IsEnabled = false;
+        try
+        {
+            await _service.InitAsync();
+            if (!await _service.HasTrackSchemaAsync())
+            {
+                _content.Children.Clear();
+                _content.Children.Add(new Label { Text = "Video Experiments tracks need a fresh sync from your primary device.", FontSize = 16 }
+                    .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+                return;
+            }
+            var experiment = await _service.GetActiveExperimentAsync(_track);
+            _platforms = experiment != null ? await _service.GetPlatformsAsync(experiment.Id) : new();
+            _content.Children.Clear();
+            _experimentSummaryContainer = null;
 
-        if (experiment == null)
-        {
-            BuildCreateExperimentSection();
-            return;
-        }
+            if (experiment == null)
+            {
+                BuildCreateExperimentSection();
+                return;
+            }
 
-        _redact = await ConsultJarvisFlow.RedactorAsync(this, _auth.CurrentUsername);
-        var posts = await _service.GetPostsAsync(experiment.Id);
-        _cachedPosts = posts;
-        _cachedPlatformData = (await _service.GetPlatformDataForExperimentAsync(experiment.Id)).GroupBy(d => d.PostId).ToDictionary(g => g.Key, g => g.ToList());
-        BuildHeader(experiment, posts);
-        if (_activeTab == "Data Points")
-        {
-            await BuildDataPointsTabAsync(experiment);
+            _redact = await ConsultJarvisFlow.RedactorAsync(this, _auth.CurrentUsername);
+            var posts = await _service.GetPostsAsync(experiment.Id);
+            _cachedPosts = posts;
+            _cachedPlatformData = (await _service.GetPlatformDataForExperimentAsync(experiment.Id)).GroupBy(d => d.PostId).ToDictionary(g => g.Key, g => g.ToList());
+            BuildHeader(experiment, posts);
+            if (_activeTab == "Data Points")
+            {
+                await BuildDataPointsTabAsync(experiment);
+            }
+            else if (_activeTab == "Experiments")
+            {
+                await BuildExperimentsTabAsync(experiment, posts);
+            }
+            else
+            {
+                _experimentItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
+                var experimentItems = _experimentItems;
+                var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
+                var postsTabExperimentItems = GetPostsTabExperimentItems(experimentItems, activeItem);
+                var allExperimentIds = experimentItems.Select(item => item.Id).ToHashSet();
+                var postsTabExperimentIds = postsTabExperimentItems.Select(item => item.Id).ToHashSet();
+                var postsTabPosts = posts.Where(post =>
+                        !post.ExperimentItemId.HasValue ||
+                        !allExperimentIds.Contains(post.ExperimentItemId.Value) ||
+                        postsTabExperimentIds.Contains(post.ExperimentItemId.Value))
+                    .ToList();
+                var allPlatformData = _cachedPlatformData.Values.SelectMany(rows => rows).ToList();
+                var platformDataByPost = allPlatformData
+                    .GroupBy(data => data.PostId)
+                    .ToDictionary(group => group.Key, group => group.ToList());
+                BuildActiveItemBanner(activeItem);
+                var experimentStatistics = await _service.GetExperimentItemStatisticsAsync(
+                    _auth.CurrentUsername,
+                    experiment.Id);
+                BuildExperimentSummaryTable(postsTabExperimentItems, experimentStatistics);
+                BuildNewPostSection(experiment, postsTabExperimentItems);
+                BuildPostsSection(
+                    experiment,
+                    postsTabPosts,
+                    postsTabExperimentItems,
+                    experimentItems,
+                    platformDataByPost);
+                await BuildAveragesSectionAsync(experiment, postsTabPosts);
+            }
         }
-        else if (_activeTab == "Experiments")
+        catch (Exception ex)
         {
-            await BuildExperimentsTabAsync(experiment, posts);
+            System.Diagnostics.Debug.WriteLine($"[Video Experiments] Load failed: {ex}");
+            _content.Children.Clear();
+            _content.Children.Add(new Label { Text = "Could not load Video Experiments. " + _redact(ex.Message), FontSize = 16 }
+                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         }
-        else
+        finally { _refreshing = false; _trackPicker.IsEnabled = true; }
+    }
+
+    private async Task ConsultTrackAsync(string key, string topic, string context,
+        string replyFormat, Func<string, string?> validate, Func<string, Task> apply)
+    {
+        string track = _track;
+        string? Validate(JsonElement result) => result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty("response", out var response) ||
+            response.ValueKind != JsonValueKind.String ? "The recommendation needs a response string." :
+            validate(response.GetString() ?? "");
+        _returningFromConsult = true;
+        try
         {
-            _experimentItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
-            var experimentItems = _experimentItems;
-            var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
-            var postsTabExperimentItems = GetPostsTabExperimentItems(experimentItems, activeItem);
-            var allExperimentIds = experimentItems.Select(item => item.Id).ToHashSet();
-            var postsTabExperimentIds = postsTabExperimentItems.Select(item => item.Id).ToHashSet();
-            var postsTabPosts = posts.Where(post =>
-                    !post.ExperimentItemId.HasValue ||
-                    !allExperimentIds.Contains(post.ExperimentItemId.Value) ||
-                    postsTabExperimentIds.Contains(post.ExperimentItemId.Value))
-                .ToList();
-            var allPlatformData = _cachedPlatformData.Values.SelectMany(rows => rows).ToList();
-            var platformDataByPost = allPlatformData
-                .GroupBy(data => data.PostId)
-                .ToDictionary(group => group.Key, group => group.ToList());
-            BuildActiveItemBanner(activeItem);
-            var experimentStatistics = await _service.GetExperimentItemStatisticsAsync(
-                _auth.CurrentUsername,
-                experiment.Id);
-            BuildExperimentSummaryTable(postsTabExperimentItems, experimentStatistics);
-            BuildNewPostSection(experiment, postsTabExperimentItems);
-            BuildPostsSection(
-                experiment,
-                postsTabPosts,
-                postsTabExperimentItems,
-                experimentItems,
-                platformDataByPost);
-            await BuildAveragesSectionAsync(experiment, postsTabPosts);
+        await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
+            Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{key}",
+            Topic: $"Video Experiments / {TrackLabel}: {topic}", Context: TrackContext(context),
+            PointIds: [], IncludeFocus: false,
+            RecommendationSchema: "Return a JSON object with a response string. Its contents must follow this format:\n" + replyFormat,
+            ValidateRecommendation: Validate,
+            FormatRecommendation: result => new[] { _redact(result.GetProperty("response").GetString() ?? "") },
+            ApplyRecommendationLabel: "Review in Video Experiments",
+            ApplyRecommendation: async result =>
+            {
+                if (_service.IsReadOnly || _track != track)
+                    throw new InvalidOperationException("Return to the original track on your primary device to apply this recommendation.");
+                await apply(result.GetProperty("response").GetString() ?? "");
+            })));
         }
+        catch { _returningFromConsult = false; throw; }
     }
 
     private void BuildActiveItemBanner(ClipsExperimentItem? activeItem)
@@ -438,7 +512,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .WithCellPadding(7)
             .WithFontSize(12, 12)
             .WithPageSize(0)
-            .WithSortableNumberColumn("Experiment", index => summaryRows[index].Experiment.Id)
+            .WithSortableNumberColumn("Experiment", index => summaryRows[index].Experiment.Number)
             .WithSortableDateColumn("Dates", index =>
                 summaryRows[index].Experiment.StartDate ?? summaryRows[index].Experiment.EndDate)
             .WithSortableNumberColumn("Posts", index => summaryRows[index].PostCount)
@@ -466,7 +540,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private async Task RefreshExperimentSummaryAsync()
     {
         if (_experimentSummaryContainer == null || _activeTab != "Posts") return;
-        var experiment = await _service.GetActiveExperimentAsync();
+        var experiment = await _service.GetActiveExperimentAsync(_track);
         if (experiment == null) return;
         var experimentItems = await _service.GetExperimentItemsAsync(
             _auth.CurrentUsername,
@@ -513,6 +587,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 await _service.SaveExperimentAsync(new ClipsExperiment
                 {
+                    Track = _track,
                     Name = _nameEntry.Text.Trim(),
                     TotalPosts = total,
                     CreatedDate = DateTime.UtcNow
@@ -521,6 +596,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             finally { _busy = false; }
             await RefreshAsync();
         };
+        create.IsVisible = !_service.IsReadOnly;
+        _nameEntry.IsReadOnly = _service.IsReadOnly; _totalPostsEntry.IsReadOnly = _service.IsReadOnly;
         _content.Children.Add(create);
     }
 
@@ -864,7 +941,9 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         List<ClipsExperimentItem> experimentItems,
         Dictionary<int, List<ClipsPostPlatformData>> platformDataByPost)
     {
-        string compactTitle = groupKey.StartsWith("experiment:", StringComparison.Ordinal) ? "Exp " + groupKey["experiment:".Length..] : title;
+        string compactTitle = groupKey.StartsWith("experiment:", StringComparison.Ordinal) &&
+            int.TryParse(groupKey["experiment:".Length..], out int itemId)
+                ? "Exp " + (experimentItems.FirstOrDefault(item => item.Id == itemId)?.Number.ToString() ?? "?") : title;
         var isExpanded = _expandedPostGroups.Contains(groupKey);
         var header = MakeButton(
             $"{(isExpanded ? "▼" : "▶")} {compactTitle} ({posts.Count})",
@@ -1495,7 +1574,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task ShowUpNextPerDayPopupAsync()
     {
-        var settings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername);
+        var settings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername, _track);
         var days = new[]
         {
             (DayOfWeek.Sunday, "Sunday"),
@@ -1554,7 +1633,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             settings.Thursday = values[4];
             settings.Friday = values[5];
             settings.Saturday = values[6];
-            await _service.SaveQueueSettingsAsync(settings);
+            await _service.SaveQueueSettingsAsync(settings, _track);
             Complete(true);
         };
         var actions = new FlexLayout
@@ -1589,7 +1668,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         foreach (var experimentItem in allItems)
             _promptEntriesByItem[experimentItem.Id] = await _service.GetPromptsAsync(experimentItem);
         var unrunItems = await _service.GetUnrunExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
-        var queueSettings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername);
+        var queueSettings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername, _track);
         var upNextLimit = Math.Max(0, queueSettings.GetLimit(DateTime.Today.DayOfWeek));
         var queueLists = await _service.BalanceQueueAsync(
             _auth.CurrentUsername,
@@ -1730,7 +1809,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 };
                 await _service.SaveExperimentItemAsync(item);
                 queueSettings.LastExperimentMode = item.Mode;
-                await _service.SaveQueueSettingsAsync(queueSettings);
+                await _service.SaveQueueSettingsAsync(queueSettings, _track);
             }
             finally { _busy = false; }
             await RefreshAsync();
@@ -1763,7 +1842,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ClipsExperimentQueuePlacement.Eventually,
                     parked: false);
                 queueSettings.LastExperimentMode = item.Mode;
-                await _service.SaveQueueSettingsAsync(queueSettings);
+                await _service.SaveQueueSettingsAsync(queueSettings, _track);
             }
             finally { _busy = false; }
             await RefreshAsync();
@@ -1775,61 +1854,35 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         var promptButtons = new VerticalStackLayout { Spacing = 8 };
         var ideas = MakeButton("Get LLM Experiment Ideas", ThemeKey.HighlightVioletText, ThemeKey.ButtonPrimaryText);
-        ideas.Clicked += async (_, _) =>
+        async Task ConsultIdeasAsync()
         {
-            var statistics = await _service.GetExperimentItemStatisticsAsync(
-                _auth.CurrentUsername,
-                experiment.Id);
-            var resultStatistics = GetExperimentResultStatistics(statistics);
-            await Clipboard.SetTextAsync(BuildExperimentIdeasPrompt(
-                experiment,
-                resultStatistics,
-                posts,
-                dataPoints,
-                allItems,
-                unrunItems,
-                upNextItems,
-                eventualItems));
-            await DisplayAlert("Copied", "The experiment ideas prompt was copied to the clipboard.", "OK");
-        };
+            var statistics = await _service.GetExperimentItemStatisticsAsync(_auth.CurrentUsername, experiment.Id);
+            await ConsultTrackAsync($"{experiment.Id}:ideas", "Suggest experiments",
+                BuildExperimentIdeasPrompt(experiment, GetExperimentResultStatistics(statistics), posts,
+                    dataPoints, allItems, unrunItems, upNextItems, eventualItems),
+                "Use the newExperiment indexed assignments requested in the context.",
+                text => ParseExperimentIdeas(text).Count == 0 ? "No newExperiment entries found." : null,
+                async text => { await ShowExperimentIdeaApprovalsAsync(experiment, ParseExperimentIdeas(text), allItems); await RefreshAsync(); });
+        }
+        ideas.Clicked += async (_, _) => await ConsultIdeasAsync();
         var importIdeas = MakeButton("Import Experiment Ideas", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
-        importIdeas.Clicked += async (_, _) =>
-        {
-            var response = await ShowLlmPasteOverlayAsync("Import Experiment Ideas");
-            if (response == null) return;
-            var parsedIdeas = ParseExperimentIdeas(response);
-            if (parsedIdeas.Count == 0)
-            {
-                await DisplayAlert("No Ideas Found", "No parseable newExperiment entries were found.", "OK");
-                return;
-            }
-            await ShowExperimentIdeaApprovalsAsync(experiment, parsedIdeas, allItems);
-            await RefreshAsync();
-        };
+        importIdeas.Clicked += async (_, _) => await ConsultIdeasAsync();
         var ranking = MakeButton("Export for LLM Priority Ranking", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
-        ranking.Clicked += async (_, _) =>
-        {
-            await Clipboard.SetTextAsync(BuildPriorityRankingPrompt(posts, dataPoints, allItems, unrunItems));
-            await DisplayAlert("Copied", "The priority ranking prompt was copied to the clipboard.", "OK");
-        };
+        async Task ConsultRankingAsync() => await ConsultTrackAsync($"{experiment.Id}:ranking", "Prioritize experiments",
+            BuildPriorityRankingPrompt(posts, dataPoints, allItems, unrunItems),
+            "Use the priority indexed assignments requested in the context.",
+            text => ParsePriorityRanking(text).Count == 0 ? "No priority entries found." : null,
+            async text => {
+                var ranking = ParsePriorityRanking(text);
+                if (await ShowPriorityApprovalAsync(ranking)) await ApplyPriorityRankingAsync(ranking, unrunItems);
+                await RefreshAsync();
+            });
+        ranking.Clicked += async (_, _) => await ConsultRankingAsync();
         var importRanking = MakeButton("Import Priority Ranking", ThemeKey.InfoBackground, ThemeKey.InfoText);
-        importRanking.Clicked += async (_, _) =>
-        {
-            var response = await ShowLlmPasteOverlayAsync("Import Priority Ranking");
-            if (response == null) return;
-            var parsedRanking = ParsePriorityRanking(response);
-            if (parsedRanking.Count == 0)
-            {
-                await DisplayAlert("No Ranking Found", "No parseable priority entries were found.", "OK");
-                return;
-            }
-            if (!await ShowPriorityApprovalAsync(parsedRanking)) return;
-            await ApplyPriorityRankingAsync(parsedRanking, unrunItems);
-            await RefreshAsync();
-        };
+        importRanking.Clicked += async (_, _) => await ConsultRankingAsync();
 
         var exportDataPoints = MakeButton("Export Stats for Data Points", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
-        exportDataPoints.Clicked += async (_, _) =>
+        async Task ConsultDataPointsAsync()
         {
             var allPlatformData = await _service.GetPlatformDataForExperimentAsync(experiment.Id);
             var platforms = await _service.GetPlatformsAsync(experiment.Id);
@@ -1871,44 +1924,21 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             builder.AppendLine("dataPoint[2] = \"Observation here\";");
             builder.AppendLine("(continue for all observations)");
 
-            await Clipboard.SetTextAsync(builder.ToString());
-            await DisplayAlert("Copied", "Data points from stats prompt copied to clipboard.", "OK");
-        };
-
-        var importDataPoints = MakeButton("Import Data Points from LLM", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
-        importDataPoints.Clicked += async (_, _) =>
-        {
-            var response = await ShowLlmPasteOverlayAsync("Import Data Points from LLM");
-            if (response == null) return;
-
-            var parsedDataPoints = ParseDataPoints(response);
-            if (parsedDataPoints.Count == 0)
-            {
-                await DisplayAlert("No Data Points Found", "No parseable dataPoint entries were found.", "OK");
-                return;
-            }
-
-            var importedCount = 0;
-            foreach (var parsedDataPoint in parsedDataPoints)
-            {
-                await _service.SaveDataPointAsync(new ClipsDataPoint
-                {
-                    Username = _auth.CurrentUsername,
-                    ExperimentId = experiment.Id,
-                    Text = parsedDataPoint.Text,
-                    CreatedDate = DateTime.UtcNow
+            await ConsultTrackAsync($"{experiment.Id}:observations", "Extract observations", builder.ToString(),
+                "dataPoint[1] = \"Observation here\"; (continue with consecutive indices)",
+                text => ParseDataPoints(text).Count == 0 ? "No dataPoint entries found." : null,
+                async text => {
+                    var points = ParseDataPoints(text);
+                    if (!await DisplayAlert("Review observations", _redact(string.Join("\n\n", points.Select(p => p.Text))), "Save", "Cancel")) return;
+                    foreach (var point in points) await _service.SaveDataPointAsync(new ClipsDataPoint {
+                        Username = _auth.CurrentUsername, ExperimentId = experiment.Id,
+                        Text = point.Text, CreatedDate = DateTime.UtcNow });
+                    await RefreshAsync();
                 });
-                importedCount++;
-            }
-
-            await DisplayAlert(
-                "Import Complete",
-                importedCount == 0
-                    ? "All parsed data point indices already exist."
-                    : $"Imported {importedCount} data point(s).",
-                "OK");
-            await RefreshAsync();
-        };
+        }
+        exportDataPoints.Clicked += async (_, _) => await ConsultDataPointsAsync();
+        var importDataPoints = MakeButton("Resume observations review", ThemeKey.HighlightViolet, ThemeKey.HighlightVioletText);
+        importDataPoints.Clicked += async (_, _) => await ConsultDataPointsAsync();
 
         var exportAllStats = MakeButton("Export All Stats & Data Points", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
         exportAllStats.Clicked += async (_, _) =>
@@ -1946,7 +1976,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             foreach (var dataPoint in dataPoints)
                 export.AppendLine($"- [{dataPoint.CreatedDate.ToLocalTime():yyyy-MM-dd}] {dataPoint.Text}");
 
-            await Clipboard.SetTextAsync(export.ToString());
+            await ClipboardFeedback.CopyAsync(this, TrackContext(export.ToString()));
             await DisplayAlert("Copied", "All stats and data points copied to clipboard.", "OK");
         };
 
@@ -1969,7 +1999,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 return;
             }
 
-            await Clipboard.SetTextAsync(BuildExperimentStatsReport(experiment, resultStatistics));
+            await ClipboardFeedback.CopyAsync(this, TrackContext(BuildExperimentStatsReport(experiment, resultStatistics)));
             await DisplayAlert(
                 "Copied",
                 $"Experiment stats for {resultStatistics.Count} experiment(s) copied to the clipboard.",
@@ -2771,7 +2801,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var copy = MakeButton("Copy", ThemeKey.InfoBackground, ThemeKey.InfoText);
         copy.Padding = new Thickness(5, 0);
         copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this,
-            prompt.PromptText, "Prompt copied.");
+            TrackContext(prompt.PromptText), "Prompt copied.");
         row.Add(copy, 1, 0);
         if (!_service.IsReadOnly)
         {
@@ -3008,42 +3038,17 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         UpdateDefineState();
         if (titleEntry != null)
             titleEntry.TextChanged += (_, _) => UpdateDefineState();
-        define.Clicked += async (_, _) =>
-        {
-            var title = getTitle().ReplaceLineEndings("\n").Trim();
-            var steps = getSteps().ReplaceLineEndings("\n").Trim();
-            await Clipboard.SetTextAsync(BuildDefineStepsPrompt(title, steps));
-            await DisplayAlert(
-                "Prompt Copied",
-                "The experiment steps interview prompt was copied to the clipboard.",
-                "OK");
-        };
-        import.Clicked += async (_, _) =>
-        {
-            var response = await LlmTableImportFlow.ShowPasteOverlayAsync(
-                this,
-                "Import Experiment Steps",
-                "Paste the LLM's final reply containing the BEGIN EXPERIMENT STEPS block.",
-                "Preview");
-            if (response == null) return;
-
-            if (!TryExtractExperimentSteps(response, out var importedSteps))
-            {
-                await DisplayAlert(
-                    "Steps Block Not Found",
-                    "No valid numbered steps were found between BEGIN EXPERIMENT STEPS and END EXPERIMENT STEPS. Nothing was changed.",
-                    "OK");
-                return;
-            }
-
-            var useSteps = await DisplayAlert(
-                "Preview Steps in Process",
-                importedSteps,
-                "Use Steps",
-                "Cancel");
-            if (!useSteps) return;
-            await applyStepsAsync(importedSteps);
-        };
+        async Task ConsultStepsAsync() => await ConsultTrackAsync(
+            $"{existingItem?.Id.ToString() ?? "new"}:steps", "Define experiment steps",
+            BuildDefineStepsPrompt(getTitle().ReplaceLineEndings("\n").Trim(), getSteps().ReplaceLineEndings("\n").Trim()),
+            "BEGIN EXPERIMENT STEPS\n1. First step\n2. Second step\nEND EXPERIMENT STEPS",
+            text => TryExtractExperimentSteps(text, out _) ? null : "No valid numbered experiment steps found.",
+            async text => {
+                TryExtractExperimentSteps(text, out var steps);
+                if (await DisplayAlert("Preview steps", _redact(steps), "Use steps", "Cancel")) await applyStepsAsync(steps);
+            });
+        define.Clicked += async (_, _) => await ConsultStepsAsync();
+        import.Clicked += async (_, _) => await ConsultStepsAsync();
 
         return new FlexLayout
         {
@@ -3156,7 +3161,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return identities;
     }
 
-    private static string BuildReviseStepsPrompt(string title,
+    private string BuildReviseStepsPrompt(string title,
         IReadOnlyList<(string Id, string Text)> steps,
         IReadOnlyList<ClipsExperimentPrompt> prompts, string notes)
     {
@@ -3186,7 +3191,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             "For each existing step you keep or edit, use its original ID in this exact format: " +
             "[S3] <text>. For every added step use: [NEW] <text>. Omit removed steps. " +
             "No commentary, headings, or code fences.");
-        return text.ToString();
+        return TrackContext(text.ToString());
     }
 
     private static bool TryParseRevisedSteps(string response,
@@ -3244,70 +3249,20 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         string title, string currentSteps, Action<string>? setVisibleSteps,
         Func<Task>? afterApplied)
     {
-        var oldSteps = ClipsExperimentService.StepTexts(currentSteps);
-        var identities = GetRevisionIds(item, oldSteps);
+        var identities = GetRevisionIds(item, ClipsExperimentService.StepTexts(currentSteps));
         var prompts = await _service.GetPromptsAsync(item);
-        var revisionState = LoadRevisionState(item);
-        var notes = MediaDialogs.StyleEditor(new Editor
-        {
-            Text = revisionState.Notes,
-            Placeholder = "How did you actually run this experiment?",
-            MinimumHeightRequest = 190, AutoSize = EditorAutoSizeOption.TextChanges
-        });
-        notes.TextChanged += (_, _) =>
-        {
-            var current = LoadRevisionState(item);
-            current.Notes = (notes.Text ?? "").ReplaceLineEndings("\n");
-            SaveRevisionState(item, current);
-        };
-        var result = MediaDialogs.StyleEditor(new Editor
-        {
-            Placeholder = "Paste the revised [S3] / [NEW] list here",
-            MinimumHeightRequest = 180, AutoSize = EditorAutoSizeOption.TextChanges
-        });
-        var body = new VerticalStackLayout { Spacing = 8,
-            Children = { MediaDialogs.Label("How did you actually run this experiment?"),
-                notes, MediaDialogs.Label("LLM revised list"), result } };
-        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End };
-        var copy = MediaDialogs.Button("Copy prompt", ThemeKey.InfoButtonBackground);
-        var paste = MediaDialogs.Button("Paste result", ThemeKey.SuccessButtonBackground);
-        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
-        footer.Children.Add(copy);
-        footer.Children.Add(paste);
-        footer.Children.Add(cancel);
-        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ViewportPopupHandle? dialog = null;
-        cancel.Clicked += async (_, _) =>
-        {
-            if (dialog != null) await dialog.CloseAsync();
-            closed.TrySetResult();
-        };
-        copy.Clicked += async (_, _) => await ClipboardFeedback.CopyAsync(this,
-            BuildReviseStepsPrompt(title, identities, prompts, notes.Text ?? ""),
-            "Step revision prompt copied.");
-        paste.Clicked += async (_, _) =>
-        {
-            string pasted = (result.Text ?? "").ReplaceLineEndings("\n");
-            if (string.IsNullOrWhiteSpace(pasted))
-                pasted = (await Clipboard.Default.GetTextAsync() ?? "").ReplaceLineEndings("\n");
-            if (!TryParseRevisedSteps(pasted, identities, out var revised, out string error))
-            {
-                await MediaDialogs.NoticeAsync(this, "Cannot review revised steps", error);
-                return;
-            }
-            await ReviewRevisedStepsAsync(item, identities, revised,
-                async description =>
-                {
+        var state = LoadRevisionState(item);
+        await ConsultTrackAsync($"{item.Id}:revise", "Revise experiment steps",
+            BuildReviseStepsPrompt(title, identities, prompts, state.Notes),
+            "Return the complete revised [S3] / [NEW] step list in the response string, preserving stable IDs for existing steps.",
+            text => TryParseRevisedSteps(text, identities, out _, out var error) ? null : error,
+            async text => {
+                TryParseRevisedSteps(text, identities, out var revised, out _);
+                await ReviewRevisedStepsAsync(item, identities, revised, async description => {
                     setVisibleSteps?.Invoke(description);
                     if (afterApplied != null) await afterApplied();
-                    if (dialog != null) await dialog.CloseAsync();
-                    closed.TrySetResult();
                 });
-        };
-        dialog = ViewportPopup.Show(this, body, footer,
-            MediaDialogs.Label("Revise steps with LLM", ThemeKey.CardText1, 18), 720, 720);
-        await closed.Task;
+            });
     }
 
     private async Task ReviewRevisedStepsAsync(ClipsExperimentItem item,
@@ -3412,7 +3367,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         await done.Task;
     }
 
-    private static string BuildDefineStepsPrompt(string title, string currentSteps)
+    private string BuildDefineStepsPrompt(string title, string currentSteps)
     {
         var prompt = new StringBuilder();
         prompt.AppendLine($"I'm running a short-form video experiment titled: {title}.");
@@ -3428,7 +3383,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         prompt.AppendLine("2. <step>");
         prompt.AppendLine("...");
         prompt.Append("END EXPERIMENT STEPS");
-        return prompt.ToString();
+        return TrackContext(prompt.ToString());
     }
 
     private static bool TryExtractExperimentSteps(string response, out string steps)
@@ -3739,53 +3694,6 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         await RefreshAsync();
     }
 
-    private async Task<string?> ShowLlmPasteOverlayAsync(string title)
-    {
-        var completion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        ViewportPopupHandle? popup = null;
-        var editor = (new Editor
-        {
-            Placeholder = "Paste the LLM response here...",
-            AutoSize = EditorAutoSizeOption.TextChanges,
-            MinimumHeightRequest = 260,
-            FontSize = 13
-        }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground);
-        void Complete(string? result)
-        {
-            popup?.Close();
-            completion.TrySetResult(result);
-        }
-
-        var import = MakeButton("Import", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
-        import.Clicked += (_, _) =>
-        {
-            if (!string.IsNullOrWhiteSpace(editor.Text))
-                Complete(editor.Text);
-        };
-        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
-        cancel.Clicked += (_, _) => Complete(null);
-        var header = (new Label
-        {
-            Text = title,
-            FontSize = 18,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
-        var actions = new FlexLayout
-        {
-            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
-            Children = { cancel, import }
-        };
-        popup = ViewportPopup.Show(
-            this,
-            editor,
-            actions,
-            header,
-            maximumWidth: 680,
-            maximumHeight: 620);
-        return await completion.Task;
-    }
 
     private async Task ShowExperimentIdeaApprovalsAsync(
         ClipsExperiment experiment,
@@ -4091,7 +3999,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private static string DecodeLlmValue(string value)
         => value.Replace("\\n", "\n").Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
 
-    private static string BuildExperimentIdeasPrompt(
+    private string BuildExperimentIdeasPrompt(
         ClipsExperiment container,
         IReadOnlyList<ClipsExperimentItemStatistics> statistics,
         List<ClipsPost> posts,
@@ -4102,7 +4010,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         List<ClipsExperimentItem> eventualItems)
     {
         var prompt = new StringBuilder();
-        prompt.AppendLine("Here are my AI clip experiment results. Suggest 10 new experiments I haven't tried yet, ordered by expected impact. Build on what performed best and avoid repeating what underperformed.");
+        prompt.AppendLine("Here are my video experiment results. Suggest 10 new experiments I haven't tried yet, ordered by expected impact. Build on what performed best and avoid repeating what underperformed.");
         prompt.AppendLine();
         prompt.AppendLine("Experiment results:");
         if (statistics.Count == 0)
@@ -4149,7 +4057,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         prompt.AppendLine("newExperiment[2].title = \"Title here\";");
         prompt.AppendLine("newExperiment[2].steps = \"1. First step\\n2. Second step\";");
         prompt.Append("(continue for all suggestions)");
-        return prompt.ToString();
+        return TrackContext(prompt.ToString());
     }
 
     private static List<ClipsExperimentItemStatistics> GetExperimentResultStatistics(
@@ -4160,14 +4068,14 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 item.Experiment.Status == ClipsExperimentItemStatus.Completed)
             .ToList();
 
-    private static string BuildPriorityRankingPrompt(
+    private string BuildPriorityRankingPrompt(
         List<ClipsPost> posts,
         List<ClipsDataPoint> dataPoints,
         List<ClipsExperimentItem> experimentItems,
         List<ClipsExperimentItem> unrunItems)
     {
         var prompt = new StringBuilder();
-        prompt.AppendLine("Here is my AI clip experiment data. Rank the following unrun experiments by priority based on my performance data.");
+        prompt.AppendLine("Here is my video experiment data. Rank the following unrun experiments by priority based on my performance data.");
         prompt.AppendLine();
         prompt.AppendLine("Posts with retention scores:");
         AppendPosts(prompt, posts, experimentItems);
@@ -4196,7 +4104,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         prompt.AppendLine("priority[2].title = \"Exact experiment title\";");
         prompt.AppendLine("priority[2].reason = \"One sentence reason\";");
         prompt.Append("(continue for all unrun experiments in priority order)");
-        return prompt.ToString();
+        return TrackContext(prompt.ToString());
     }
 
     private static void AppendPosts(

@@ -2,10 +2,20 @@ using SQLite;
 
 namespace Bannister.Models;
 
+public static class VideoExperimentTracks
+{
+    public const string VisualStories = "visual-stories";
+    public const string Vlogs = "vlogs";
+    public static string Label(string track) => track == Vlogs ? "Vlogs" : "Visual stories";
+    public static string Validate(string track) => track is VisualStories or Vlogs ? track :
+        throw new ArgumentException("Unknown video experiment track.", nameof(track));
+}
+
 public class ClipsExperiment
 {
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
+    [Indexed] public string Track { get; set; } = VideoExperimentTracks.VisualStories;
     public string Name { get; set; } = "";
     public int TotalPosts { get; set; }
     public bool IsArchived { get; set; }
@@ -38,6 +48,7 @@ public class ClipsExperimentItem
 {
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
+    public int Number { get; set; }
     public string Username { get; set; } = "";
     [Indexed]
     public int ExperimentId { get; set; }
@@ -132,4 +143,13 @@ public class ClipsPostPlatformData
     public double? Retention30s { get; set; }
     public int? TotalViews { get; set; }
     public DateTime UpdatedDate { get; set; } = DateTime.UtcNow;
+}
+
+[Table("video_experiment_queue_settings")]
+public class VideoExperimentQueueSettings
+{
+    [PrimaryKey] public string Key { get; set; } = "";
+    public string Username { get; set; } = "";
+    public string Track { get; set; } = VideoExperimentTracks.VisualStories;
+    public string SettingsJson { get; set; } = "";
 }

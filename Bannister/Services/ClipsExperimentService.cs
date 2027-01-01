@@ -1,6 +1,7 @@
 using Bannister.Models;
 using System.Text.RegularExpressions;
 using SQLite;
+using System.Text.Json;
 
 namespace Bannister.Services;
 
@@ -103,9 +104,32 @@ public class ClipsExperimentService
         await conn.ExecuteAsync(
             "UPDATE ClipsExperimentQueueSettings SET LastExperimentMode = '' " +
             "WHERE LastExperimentMode IS NULL");
+        await conn.CreateTableAsync<VideoExperimentQueueSettings>();
+        await conn.ExecuteAsync("UPDATE ClipsExperiment SET Track = ? WHERE Track IS NULL OR Track = ''", VideoExperimentTracks.VisualStories);
+        await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET Number = Id WHERE Number IS NULL OR Number <= 0");
+        foreach (var legacy in await conn.Table<ClipsExperimentQueueSettings>().ToListAsync())
+        {
+            string key = QueueKey(legacy.Username, VideoExperimentTracks.VisualStories);
+            if (await conn.FindAsync<VideoExperimentQueueSettings>(key) == null)
+                await conn.InsertAsync(new VideoExperimentQueueSettings { Key = key, Username = legacy.Username,
+                    Track = VideoExperimentTracks.VisualStories, SettingsJson = JsonSerializer.Serialize(legacy) });
+        }
         await MigrateExperimentItemStatusesAsync(conn);
         _initialized = true;
     }
+
+    public async Task<bool> HasTrackSchemaAsync()
+    {
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        // Inspect secondary snapshots without ever repairing or creating schema.
+        return (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
+            (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "Number") &&
+            await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='video_experiment_queue_settings'") == 1;
+    }
+
+    private static string QueueKey(string username, string track) =>
+        JsonSerializer.Serialize(new[] { username, VideoExperimentTracks.Validate(track) });
 
     private static async Task MigrateExperimentItemStatusesAsync(SQLite.ISQLiteAsyncConnection conn)
     {
@@ -163,27 +187,29 @@ public class ClipsExperimentService
         });
     }
 
-    public async Task<ClipsExperiment?> GetActiveExperimentAsync()
+    public async Task<ClipsExperiment?> GetActiveExperimentAsync(string track = VideoExperimentTracks.VisualStories)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         return await conn.Table<ClipsExperiment>()
-            .Where(e => !e.IsArchived)
+            .Where(e => !e.IsArchived && e.Track == track)
             .OrderByDescending(e => e.CreatedDate)
             .FirstOrDefaultAsync();
     }
 
-    public async Task<List<ClipsExperiment>> GetAllExperimentsAsync()
+    public async Task<List<ClipsExperiment>> GetAllExperimentsAsync(string track = VideoExperimentTracks.VisualStories)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         return await conn.Table<ClipsExperiment>()
+            .Where(e => e.Track == track)
             .OrderByDescending(e => e.CreatedDate)
             .ToListAsync();
     }
 
     public async Task SaveExperimentAsync(ClipsExperiment experiment)
     {
+        VideoExperimentTracks.Validate(experiment.Track);
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         if (experiment.Id == 0)
@@ -206,6 +232,12 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        if (post.ExperimentItemId is int itemId)
+        {
+            var item = await conn.FindAsync<ClipsExperimentItem>(itemId);
+            if (item == null || item.ExperimentId != post.ExperimentId)
+                throw new InvalidOperationException("Choose an experiment from this track.");
+        }
         if (post.Id == 0)
             await conn.InsertAsync(post);
         else
@@ -372,28 +404,26 @@ public class ClipsExperimentService
         }
     }
 
-    public async Task<ClipsExperimentQueueSettings> GetQueueSettingsAsync(string username)
+    public async Task<ClipsExperimentQueueSettings> GetQueueSettingsAsync(string username,
+        string track = VideoExperimentTracks.VisualStories)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ClipsExperimentQueueSettings>()
-                   .Where(item => item.Username == username)
-                   .FirstOrDefaultAsync()
-               ?? new ClipsExperimentQueueSettings { Username = username };
+        var row = await conn.FindAsync<VideoExperimentQueueSettings>(QueueKey(username, track));
+        return row == null ? new ClipsExperimentQueueSettings { Username = username } :
+            JsonSerializer.Deserialize<ClipsExperimentQueueSettings>(row.SettingsJson)
+                ?? new ClipsExperimentQueueSettings { Username = username };
     }
 
-    public async Task SaveQueueSettingsAsync(ClipsExperimentQueueSettings settings)
+    public async Task SaveQueueSettingsAsync(ClipsExperimentQueueSettings settings,
+        string track = VideoExperimentTracks.VisualStories)
     {
         await InitAsync();
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Video Experiments is read-only on this device.");
         var conn = await _db.GetConnectionAsync();
-        var username = settings.Username;
-        var existing = await conn.Table<ClipsExperimentQueueSettings>()
-            .Where(item => item.Username == username)
-            .FirstOrDefaultAsync();
-        if (existing == null)
-            await conn.InsertAsync(settings);
-        else
-            await conn.UpdateAsync(settings);
+        await conn.InsertOrReplaceAsync(new VideoExperimentQueueSettings {
+            Key = QueueKey(settings.Username, track), Username = settings.Username, Track = track,
+            SettingsJson = JsonSerializer.Serialize(settings) });
     }
 
     public async Task<ClipsExperimentItem?> GetActiveExperimentItemAsync(string username, int experimentId)
@@ -506,7 +536,7 @@ public class ClipsExperimentService
 
         changed |= NormalizeQueueList(upNext, ClipsExperimentQueuePlacement.UpNext);
         changed |= NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
-        if (changed)
+        if (changed && !IsReadOnly)
             await SaveQueueListsAsync(upNext, eventually);
         return (upNext, eventually);
     }
@@ -625,10 +655,21 @@ public class ClipsExperimentService
         if (string.IsNullOrWhiteSpace(experimentItem.Status))
             experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
         if (experimentItem.Id == 0)
-            await conn.InsertAsync(experimentItem);
+            await InsertNumberedItemAsync(conn, experimentItem);
         else
             await conn.UpdateAsync(experimentItem);
     }
+
+    private static Task InsertNumberedItemAsync(ISQLiteAsyncConnection conn, ClipsExperimentItem item) =>
+        conn.RunInTransactionAsync(db =>
+        {
+            var parent = db.Find<ClipsExperiment>(item.ExperimentId)
+                ?? throw new InvalidOperationException("The video experiment no longer exists.");
+            item.Number = db.ExecuteScalar<int>(
+                "SELECT COALESCE(MAX(i.Number), 0) + 1 FROM ClipsExperimentItem i " +
+                "JOIN ClipsExperiment e ON e.Id = i.ExperimentId WHERE e.Track = ?", parent.Track);
+            db.Insert(item);
+        });
 
     public async Task ApplyRevisedStepsAsync(ClipsExperimentItem item, string description,
         IReadOnlyDictionary<string, string> stepTextChanges)
@@ -668,6 +709,7 @@ public class ClipsExperimentService
         var excludedProperties = new HashSet<string>(StringComparer.Ordinal)
         {
             nameof(ClipsExperimentItem.Id),
+            nameof(ClipsExperimentItem.Number),
             nameof(ClipsExperimentItem.Status),
             nameof(ClipsExperimentItem.IsRun),
             nameof(ClipsExperimentItem.IsQueued),
@@ -697,7 +739,7 @@ public class ClipsExperimentService
         duplicate.CreatedDate = DateTime.UtcNow;
 
         var conn = await _db.GetConnectionAsync();
-        await conn.InsertAsync(duplicate);
+        await InsertNumberedItemAsync(conn, duplicate);
         foreach (var prompt in await GetPromptsAsync(source))
         {
             prompt.Id = 0;
@@ -782,16 +824,20 @@ public class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        var posts = await GetPostsAsync(experimentId);
-        var postIds = posts.Select(p => p.Id).ToHashSet();
-        var all = await conn.Table<ClipsPostPlatformData>().ToListAsync();
-        return all.Where(data => postIds.Contains(data.PostId)).ToList();
+        return await conn.QueryAsync<ClipsPostPlatformData>(
+            "SELECT d.* FROM ClipsPostPlatformData d JOIN ClipsPost p ON p.Id = d.PostId " +
+            "JOIN ClipsExperimentPlatform f ON f.Id = d.PlatformId " +
+            "WHERE p.ExperimentId = ? AND f.ExperimentId = p.ExperimentId", experimentId);
     }
 
     public async Task SavePostPlatformDataAsync(ClipsPostPlatformData data)
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        var post = await conn.FindAsync<ClipsPost>(data.PostId);
+        var platform = await conn.FindAsync<ClipsExperimentPlatform>(data.PlatformId);
+        if (post == null || platform == null || post.ExperimentId != platform.ExperimentId)
+            throw new InvalidOperationException("Choose a platform from this track.");
         if (data.Id == 0)
             await conn.InsertAsync(data);
         else
