@@ -181,16 +181,21 @@ public partial class ClipsExperimentPage
             popup = ViewportPopup.Show(this, BuildPostCard(post, items, platformData), close,
                 MediaDialogs.Label("Post details", ThemeKey.CardText1, 18), 850, 740);
         }
-        var list = VirtualRows(ordered, post => {
+        View MakeRow(ClipsPost post) {
             var row = new Grid { Padding = 6, ColumnSpacing = 8, ColumnDefinitions = {
                 new(new GridLength(230)), new(new GridLength(230)), new(new GridLength(100)),
-                new(new GridLength(135)), new(new GridLength(120)) } };
-            var title = MakeButton(_redact(post.Title), ThemeKey.CardBackground, ThemeKey.CardText1);
-            title.FontSize = 13; title.LineBreakMode = LineBreakMode.TailTruncation;
-            title.Clicked += (_, _) => Details(post);
+                new(new GridLength(135)), new(new GridLength(120)) } }
+                .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
+            row.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            var title = new Label { Text = _redact(post.Title), FontSize = 13,
+                LineBreakMode = LineBreakMode.WordWrap, Padding = 6 }
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+            var open = new TapGestureRecognizer(); open.Tapped += (_, _) => Details(post);
+            title.GestureRecognizers.Add(open);
+            SemanticProperties.SetDescription(title, "Open post details");
             row.Add(title, 0);
-            row.Add(new Label { Text = _redact(post.Concept), FontSize = 13, MaxLines = 2,
-                LineBreakMode = LineBreakMode.TailTruncation }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1);
+            row.Add(new Label { Text = _redact(post.Concept), FontSize = 13,
+                LineBreakMode = LineBreakMode.WordWrap }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1);
             var length = MediaDialogs.Label(VideoPostLength.Format(post.VideoLengthSeconds), ThemeKey.CardText1, 13);
             var date = MediaDialogs.Label(post.PostedDate.ToString("dd MMM yyyy"), ThemeKey.CardText1, 13);
             row.Add(length, 2); row.Add(date, 3);
@@ -201,8 +206,48 @@ public partial class ClipsExperimentPage
                 length.Text = VideoPostLength.Format(changed.VideoLengthSeconds);
                 date.Text = changed.PostedDate.ToString("dd MMM yyyy");
             });
+            // Hidden pages retain their rows. Refresh visible date/length labels when
+            // a row reattaches after an edit made on a different grid page.
+            row.Loaded += (_, _) => {
+                length.Text = VideoPostLength.Format(post.VideoLengthSeconds);
+                date.Text = post.PostedDate.ToString("dd MMM yyyy");
+            };
             return row;
-        });
+        }
+        var list = new VerticalStackLayout { Spacing = 6 };
+        var builtRows = new Dictionary<int, View>();
+        List<ClipsPost> sorted = ordered;
+        int page = 0, pageSize = 25;
+        var previous = MakeButton("Previous", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        var next = MakeButton("Next", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+        var status = MediaDialogs.Label("", ThemeKey.PageText1, 13);
+        var size = new Picker { ItemsSource = new[] { "25", "50", "100", "All" }, SelectedIndex = 0 }
+            .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
+            .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
+        SemanticProperties.SetDescription(size, "Posts per grid page");
+        void RenderRows(bool retainScroll = true) {
+            double y = _contentScroll.ScrollY;
+            int pages = Math.Max(1, (sorted.Count + pageSize - 1) / pageSize);
+            page = Math.Clamp(page, 0, pages - 1);
+            list.Children.Clear();
+            foreach (var post in sorted.Skip(page * pageSize).Take(pageSize)) {
+                if (!builtRows.TryGetValue(post.Id, out var row)) builtRows[post.Id] = row = MakeRow(post);
+                list.Children.Add(row);
+            }
+            previous.IsEnabled = page > 0; next.IsEnabled = page + 1 < pages;
+            status.Text = sorted.Count == 0 ? "No posts" :
+                $"{page * pageSize + 1}–{Math.Min(sorted.Count, (page + 1) * pageSize)} of {sorted.Count} posts";
+            if (retainScroll) RestoreScroll(y);
+        }
+        previous.Clicked += (_, _) => { page--; RenderRows(); };
+        next.Clicked += (_, _) => { page++; RenderRows(); };
+        size.SelectedIndexChanged += (_, _) => {
+            pageSize = size.SelectedIndex switch { 1 => 50, 2 => 100, 3 => Math.Max(1, sorted.Count), _ => 25 };
+            page = 0; RenderRows();
+        };
+        var pager = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
+            Children = { previous, status, next, MediaDialogs.Label("Rows:", ThemeKey.PageText1, 13), size } };
         var header = new Grid { ColumnSpacing = 8, Padding = 6, ColumnDefinitions = {
             new(new GridLength(230)), new(new GridLength(230)), new(new GridLength(100)),
             new(new GridLength(135)), new(new GridLength(120)) } };
@@ -210,7 +255,7 @@ public partial class ClipsExperimentPage
         var captions = new[] { "Post", "Concept", "Length", "Date", "Experiment" };
         for (int n = 0; n < captions.Length; n++) {
             int column = n;
-            var button = MakeButton(captions[n] + " ?", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+            var button = MakeButton(captions[n] + " \u2195", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
             button.FontSize = 12;
             button.Clicked += (_, _) => {
                 descending = sortColumn == column ? !descending : false; sortColumn = column;
@@ -218,10 +263,14 @@ public partial class ClipsExperimentPage
                     0 => p => _redact(p.Title), 1 => p => _redact(p.Concept),
                     2 => p => p.VideoLengthSeconds ?? -1, 3 => p => p.PostedDate,
                     _ => p => FindExperimentForPost(p, items)?.Number ?? -1 };
-                list.ItemsSource = descending ? ordered.OrderByDescending(key).ToList() : ordered.OrderBy(key).ToList();
+                sorted = descending ? ordered.OrderByDescending(key).ToList() : ordered.OrderBy(key).ToList();
+                page = 0; RenderRows();
             };
             header.Add(button, n);
         }
-        return WideGrid(new VerticalStackLayout { WidthRequest = 875, Spacing = 0, Children = { header, list } }, containsVerticalList: true);
+        RenderRows(retainScroll: false);
+        // Only horizontal scrolling lives here; every displayed row has natural height.
+        return new VerticalStackLayout { Spacing = 6, Children = { pager,
+            WideGrid(new VerticalStackLayout { WidthRequest = 875, Spacing = 0, Children = { header, list } }) } };
     }
 }

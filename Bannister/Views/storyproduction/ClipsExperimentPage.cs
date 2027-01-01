@@ -50,10 +50,30 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private Dictionary<int, List<ClipsPostPlatformData>> _cachedPlatformData { get => ViewState._cachedPlatformData; set => ViewState._cachedPlatformData = value; }
     private readonly HashSet<int> _expandedExperimentPosts = [];
 
+    private int _scrollRestoreVersion;
     private void RestoreScroll(double y)
     {
         var scroll = _contentScroll;
-        Dispatcher.Dispatch(async () => await RestoreScrollSafelyAsync(scroll, y, CancellationToken.None));
+        int version = ++_scrollRestoreVersion;
+        Dispatcher.Dispatch(async () => {
+            try {
+                // Native scroll anchoring runs during layout. Restore after that pass,
+                // otherwise the old no-op check can run before expansion moves the anchor.
+#if WINDOWS
+                var frame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Rendered(object? sender, object args) => frame.TrySetResult();
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += Rendered;
+                try { await frame.Task.WaitAsync(TimeSpan.FromMilliseconds(500)); }
+                catch (TimeoutException) { }
+                finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= Rendered; }
+#else
+                await Task.Delay(16);
+#endif
+                if (version != _scrollRestoreVersion || !ReferenceEquals(scroll, _activeView._contentScroll)) return;
+                await RestoreScrollSafelyAsync(scroll, y, CancellationToken.None);
+            }
+            catch (Exception ex) { _timingLog($"[Video Experiments timing] expansion scroll retention failed: {ex}"); }
+        });
     }
 
     private View ExperimentLabelCell(ClipsExperimentItem item, bool outlier)
@@ -90,7 +110,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return $"Exp {item.Number} · {name}" + (outlier ? " · outlier" : "");
     }
 
-    private View WideGrid(View grid, bool containsVerticalList = false)
+    private View WideGrid(View grid)
     {
         // The rows have natural height inside the one vertical page scroll. This viewer
         // owns horizontal scrolling only; no fixed height or nested vertical viewport.
@@ -107,8 +127,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             double delta = properties.MouseWheelDelta;
             bool across = properties.IsHorizontalMouseWheel ||
                 (args.KeyModifiers & global::Windows.System.VirtualKeyModifiers.Shift) != 0;
-            // Keep a wheel event consumed by the virtual list inside its own viewport.
-            if (!across && containsVerticalList && args.Handled) return;
             if (across)
                 wide.ChangeView(Math.Clamp(wide.HorizontalOffset + (properties.IsHorizontalMouseWheel ? delta : -delta),
                     0, wide.ScrollableWidth), null, null, true);
@@ -156,7 +174,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             toggle.Text = $"{(expanded ? "▼" : "▶")} Posts ({posts.Count})";
             if (expanded && !built)
             {
-                if (posts.Count > 0) details.Children.Add(VirtualRows(posts, post => BuildPostCard(post, _experimentItems, _cachedPlatformData), 250));
+                if (posts.Count > 0) details.Children.Add(NaturalRows(posts, post => BuildPostCard(post, _experimentItems, _cachedPlatformData)));
                 if (posts.Count == 0) details.Children.Add(new Label { Text = "No posts recorded yet." }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 built = true;
             }
@@ -990,7 +1008,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             header.Text = $"{(isExpanded ? "▼" : "▶")} {compactTitle} ({posts.Count})";
             if (isExpanded && !built)
             {
-                if (posts.Count > 0) details.Children.Add(VirtualRows(posts, post => BuildPostCard(post, experimentItems, platformDataByPost), 250));
+                if (posts.Count > 0) details.Children.Add(NaturalRows(posts, post => BuildPostCard(post, experimentItems, platformDataByPost)));
                 built = true;
             }
             details.IsVisible = isExpanded;

@@ -285,14 +285,15 @@ public partial class ClipsExperimentPage
 
     private static async Task RestoreScrollSafelyAsync(ScrollView scroll, double y, CancellationToken token)
     {
-        if (Math.Abs(scroll.ScrollY - y) < 1) return;
         try {
 #if WINDOWS
             if (scroll.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.ScrollViewer native) {
+                if (Math.Abs(native.VerticalOffset - y) < 1) return;
                 native.ChangeView(null, Math.Clamp(y, 0, native.ScrollableHeight), null, true);
                 return;
             }
 #endif
+            if (Math.Abs(scroll.ScrollY - y) < 1) return;
             await scroll.ScrollToAsync(0, y, false).WaitAsync(TimeSpan.FromMilliseconds(500), token);
         }
         catch (OperationCanceledException) { }

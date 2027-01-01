@@ -5,27 +5,12 @@ namespace Bannister.Views;
 
 public partial class ClipsExperimentPage
 {
-    private CollectionView VirtualRows<T>(IReadOnlyList<T> rows, Func<T, View> makeRow, double rowHeight = 85)
+    // These rows share the page's vertical scroll. A bounded CollectionView here
+    // cannot grow when an experiment or its posts expand.
+    private static VerticalStackLayout NaturalRows<T>(IReadOnlyList<T> rows, Func<T, View> makeRow)
     {
-        var state = ViewState;
-        var list = new CollectionView {
-            ItemsSource = rows, SelectionMode = SelectionMode.None,
-            // A real bounded viewport is required for virtualization inside the page scroll.
-            HeightRequest = Math.Min(600, Math.Max(70, rows.Count * rowHeight)),
-            ItemSizingStrategy = ItemSizingStrategy.MeasureAllItems,
-            ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Vertical) { ItemSpacing = 6 },
-            ItemTemplate = new DataTemplate(() => {
-                var holder = new ContentView();
-                holder.BindingContextChanged += (_, _) => {
-                    if (holder.BindingContext is not T item) { holder.Content = null; return; }
-                    var previous = _buildingView.Value;
-                    _buildingView.Value = state;
-                    try { holder.Content = makeRow(item); }
-                    finally { _buildingView.Value = previous; }
-                };
-                return holder;
-            })
-        };
+        var list = new VerticalStackLayout { Spacing = 6 };
+        foreach (var row in rows) list.Children.Add(makeRow(row));
         return list;
     }
 
@@ -71,7 +56,7 @@ public partial class ClipsExperimentPage
                     rows.Children.Add(settings);
                 }
                 if (items.Count == 0) rows.Children.Add(MediaDialogs.Label("None.", ThemeKey.CardText2, 13));
-                if (items.Count > 0) rows.Children.Add(VirtualRows(items, item => BuildCompactExperimentCard(item, items, upNextLimit), 160));
+                if (items.Count > 0) rows.Children.Add(NaturalRows(items, item => BuildCompactExperimentCard(item, items, upNextLimit)));
                 return rows;
             });
         _content.Children.Add(section);
@@ -82,7 +67,7 @@ public partial class ClipsExperimentPage
         _content.Children.Add(new Label { Text = $"Currently Running ({running.Count})", FontSize = 17,
             FontAttributes = FontAttributes.Bold }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         if (running.Count == 0) { _content.Children.Add(MediaDialogs.Label("No active experiment", ThemeKey.PageText2, 14)); return; }
-        _content.Children.Add(VirtualRows(running, item =>
+        _content.Children.Add(NaturalRows(running, item =>
         {
             var title = new Label { Text = _redact(item.Title), FontSize = 15, FontAttributes = FontAttributes.Bold,
                 MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation }
