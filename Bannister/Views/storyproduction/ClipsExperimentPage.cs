@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace Bannister.Views;
 
-public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
+public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 {
     private readonly ClipsExperimentService _service;
     private readonly AuthService _auth;
@@ -216,7 +216,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1), _trackPicker } }, 0, 0);
         _tabs = new HorizontalStackLayout { Spacing = 6 };
         BuildTabs();
-        _root.Add(_tabs, 0, 1);
+        _root.Add(new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _tabs,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Always }, 0, 1);
         _content = new VerticalStackLayout { Spacing = 12 };
         _contentScroll = new ScrollView
         {
@@ -229,7 +230,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private void BuildTabs()
     {
         _tabs.Children.Clear();
-        foreach (var tab in new[] { "Posts", "Data Points", "Experiments" })
+        foreach (var tab in new[] { "Posts", "Data Points", "Experiments", "Suspected correlations" })
         {
             var selectedTab = tab;
             var button = MakeButton(
@@ -256,7 +257,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             if (!await _service.HasTrackSchemaAsync())
             {
                 _content.Children.Clear();
-                _content.Children.Add(new Label { Text = "Video Experiments tracks need a fresh sync from your primary device.", FontSize = 16 }
+                _content.Children.Add(new Label { Text = "Video Experiments needs a fresh sync from your primary device.", FontSize = 16 }
                     .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
                 return;
             }
@@ -279,6 +280,10 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             if (_activeTab == "Data Points")
             {
                 await BuildDataPointsTabAsync(experiment);
+            }
+            else if (_activeTab == "Suspected correlations")
+            {
+                await BuildCorrelationsTabAsync(experiment);
             }
             else if (_activeTab == "Experiments")
             {
@@ -682,6 +687,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         ClipsExperiment experiment,
         List<ClipsExperimentItem> assignableExperimentItems)
     {
+        if (_service.IsReadOnly) return;
         _content.Children.Add((new Label
         {
             Text = "New Post",
@@ -695,6 +701,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(_titleEntry);
         _content.Children.Add(_conceptEntry);
         _content.Children.Add(_datePicker);
+        var lengthFields = CreateVideoLengthFields(null);
+        _content.Children.Add(lengthFields.Body);
 
         // Per-platform stat entries
         var platformStatRows = new Dictionary<int, (Editor r10, Editor r20, Editor r30, Editor views)>();
@@ -738,6 +746,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 assignLabel.Text = "Fill in title and concept first";
                 return;
             }
+            if (!lengthFields.TryRead(out var videoLength)) return;
             _busy = true;
             try
             {
@@ -746,6 +755,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentId = experiment.Id,
                     Title = _titleEntry.Text.Trim(),
                     Concept = _conceptEntry.Text.Trim(),
+                    VideoLengthSeconds = videoLength,
                     PostedDate = _datePicker.Date,
                     ExperimentItemId = selected.Id
                 };
@@ -773,6 +783,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             finally { _busy = false; }
             await RefreshAsync();
         };
+        assignBtn.IsVisible = !_service.IsReadOnly;
         _content.Children.Add(assignBtn);
         _content.Children.Add(assignLabel);
     }
@@ -795,6 +806,8 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             _content.Children.Add((new Label { Text = "No posts recorded yet.", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2));
         }
+
+        _content.Children.Add(BuildPostsOverview(posts, allExperimentItems, platformDataByPost));
 
         var toggleSelection = MakeButton(
             _postSelectionMode ? "Exit Selection" : "Select Posts",
@@ -1013,6 +1026,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var datePicker = new DatePicker
             {
                 Date = post.PostedDate,
+                IsEnabled = !_service.IsReadOnly,
                 Format = "dd MMM yyyy",
                 FontSize = 11,
                 HorizontalOptions = LayoutOptions.End,
@@ -1026,6 +1040,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             header.Add(datePicker, 1, 0);
         }
         stack.Children.Add(header);
+        stack.Children.Add(BuildPostLengthEditor(post));
         var matchingExperiment = FindExperimentForPost(post, experimentItems);
         if (matchingExperiment != null)
         {
@@ -1048,7 +1063,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await _service.SavePostAsync(post);
             await RefreshAsync();
         };
-        if (!_postSelectionMode)
+        if (!_postSelectionMode && !_service.IsReadOnly)
             stack.Children.Add(assignExperiment);
 
         var postData = platformDataByPost.TryGetValue(post.Id, out var loadedData)
@@ -1066,6 +1081,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 "Views",
                 true,
                 existing?.TotalViews.HasValue == true ? existing.TotalViews.Value : null);
+            foreach (var input in new[] { r10, r20, r30, views }) input.IsReadOnly = _service.IsReadOnly;
 
             var pid = platform.Id;
             var existingId = existing?.Id ?? 0;
@@ -1073,6 +1089,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
             async Task AutoSaveAsync()
             {
+                if (_service.IsReadOnly) return;
                 autoSaveDebounce?.Cancel();
                 autoSaveDebounce?.Dispose();
                 autoSaveDebounce = new CancellationTokenSource();
@@ -1139,6 +1156,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await _service.DeletePostAsync(post.Id);
             await RefreshAsync();
         };
+        deletePost.IsVisible = !_service.IsReadOnly;
         stack.Children.Add(deletePost);
 
         View cardContent = stack;
@@ -1898,7 +1916,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             builder.AppendLine("Posts and platform stats:");
             foreach (var post in posts)
             {
-                builder.AppendLine($"- \"{post.Title}\" | Hook: {post.Concept} | Date: {post.PostedDate:dd MMM yyyy}");
+                builder.AppendLine($"- \"{post.Title}\" | Hook: {post.Concept} | Length: {VideoPostLength.Format(post.VideoLengthSeconds)} | Date: {post.PostedDate:dd MMM yyyy}");
                 if (dataByPost.TryGetValue(post.Id, out var platformDataItems))
                 {
                     foreach (var platformData in platformDataItems)
@@ -1955,7 +1973,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             export.AppendLine("POSTS & STATS:");
             foreach (var post in posts)
             {
-                export.AppendLine($"- \"{post.Title}\" | Hook: {post.Concept} | {post.PostedDate:dd MMM yyyy}");
+                export.AppendLine($"- \"{post.Title}\" | Hook: {post.Concept} | Length: {VideoPostLength.Format(post.VideoLengthSeconds)} | {post.PostedDate:dd MMM yyyy}");
                 if (dataByPost.TryGetValue(post.Id, out var platformDataItems))
                 {
                     foreach (var platformData in platformDataItems)
@@ -4141,7 +4159,7 @@ public class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             foreach (var item in group)
             {
                 var post = item.Post;
-                prompt.AppendLine($"- {post.Title} | Hook: {post.Concept}");
+                prompt.AppendLine($"- {post.Title} | Hook: {post.Concept} | Length: {VideoPostLength.Format(post.VideoLengthSeconds)}");
             }
         }
     }

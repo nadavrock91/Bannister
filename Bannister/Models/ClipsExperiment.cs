@@ -30,6 +30,7 @@ public class ClipsPost
     public int? ExperimentItemId { get; set; }
     public string Title { get; set; } = "";
     public string Concept { get; set; } = "";
+    public long? VideoLengthSeconds { get; set; }
     public DateTime PostedDate { get; set; } = DateTime.Today;
 }
 
@@ -152,4 +153,45 @@ public class VideoExperimentQueueSettings
     public string Username { get; set; } = "";
     public string Track { get; set; } = VideoExperimentTracks.VisualStories;
     public string SettingsJson { get; set; } = "";
+}
+
+[Table("video_experiment_correlations")]
+public class ClipsSuspectedCorrelation
+{
+    [PrimaryKey, AutoIncrement] public int Id { get; set; }
+    [Indexed] public int ExperimentId { get; set; }
+    public string Username { get; set; } = "";
+    public string Text { get; set; } = "";
+    public int Happened { get; set; }
+    public int DidNotHappen { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? LastCounterUpdateUtc { get; set; }
+}
+
+public static class VideoPostLength
+{
+    // Numeric keyboards are a convenience; validate the complete pasted value too.
+    public static bool DigitsOnly(string text) => text.All(c => c is >= '0' and <= '9');
+
+    public static bool TryParse(string hours, string minutes, string seconds,
+        out long? totalSeconds, out string error)
+    {
+        totalSeconds = null; error = "";
+        if (hours.Length == 0 && minutes.Length == 0 && seconds.Length == 0) return true;
+        if (!DigitsOnly(hours) || !DigitsOnly(minutes) || !DigitsOnly(seconds))
+        { error = "Use digits only; pasted lines are preserved and must be corrected before saving."; return false; }
+        bool Number(string text, out long value)
+        { value = 0; return text.Length == 0 || long.TryParse(text, out value); }
+        if (!Number(hours, out long h) || !Number(minutes, out long m) || !Number(seconds, out long sec))
+        { error = "The video length is too large."; return false; }
+        if (m > 59 || sec > 59)
+        { error = "Minutes and seconds must each be between 0 and 59."; return false; }
+        try { totalSeconds = checked(h * 3600 + m * 60 + sec); return true; }
+        catch (OverflowException) { error = "The video length is too large."; return false; }
+    }
+
+    public static string Format(long? seconds) => seconds is not long value ? "" :
+        value >= 3600 ? FormattableString.Invariant($"{value / 3600}:{value / 60 % 60:00}:{value % 60:00}") :
+        FormattableString.Invariant($"{value / 60}:{value % 60:00}");
 }

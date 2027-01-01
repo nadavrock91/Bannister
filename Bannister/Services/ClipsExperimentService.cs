@@ -25,6 +25,7 @@ public class ClipsExperimentService
         await conn.CreateTableAsync<ClipsPost>();
         try { await conn.ExecuteAsync("ALTER TABLE ClipsPost ADD COLUMN ExperimentItemId INTEGER"); } catch { }
         await conn.CreateTableAsync<ClipsDataPoint>();
+        await conn.CreateTableAsync<ClipsSuspectedCorrelation>();
         await conn.CreateTableAsync<ClipsExperimentItem>();
         await conn.CreateTableAsync<ClipsExperimentPrompt>();
         await conn.ExecuteAsync("UPDATE clips_experiment_prompts SET SortOrder = 0 WHERE SortOrder IS NULL");
@@ -123,7 +124,9 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         // Inspect secondary snapshots without ever repairing or creating schema.
-        return (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
+        return (await conn.GetTableInfoAsync("ClipsPost")).Any(c => c.Name == "VideoLengthSeconds") &&
+            (await conn.GetTableInfoAsync("video_experiment_correlations")).Any(c => c.Name == "LastCounterUpdateUtc") &&
+            (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "Number") &&
             await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='video_experiment_queue_settings'") == 1;
     }
@@ -230,6 +233,8 @@ public class ClipsExperimentService
 
     public async Task SavePostAsync(ClipsPost post)
     {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Posts are read-only on this device.");
+        if (post.VideoLengthSeconds < 0) throw new ArgumentOutOfRangeException(nameof(post.VideoLengthSeconds));
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         if (post.ExperimentItemId is int itemId)
@@ -261,6 +266,68 @@ public class ClipsExperimentService
         var post = await conn.FindAsync<ClipsPost>(id);
         if (post != null)
             await conn.DeleteAsync(post);
+    }
+
+    public async Task<List<ClipsSuspectedCorrelation>> GetCorrelationsAsync(string username, int experimentId)
+    {
+        if (!await HasTrackSchemaAsync())
+            throw new InvalidOperationException("Video Experiments needs a fresh sync from your primary device.");
+        var conn = await _db.GetConnectionAsync();
+        return await conn.Table<ClipsSuspectedCorrelation>()
+            .Where(row => row.Username == username && row.ExperimentId == experimentId)
+            .OrderByDescending(row => row.UpdatedAtUtc).ThenByDescending(row => row.Id).ToListAsync();
+    }
+
+    public async Task SaveCorrelationTextAsync(string username, int experimentId, int id, string text)
+    {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Suspected correlations are read-only on this device.");
+        if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Enter a suspicion.", nameof(text));
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            if (db.Find<ClipsExperiment>(experimentId) == null)
+                throw new InvalidOperationException("The experiment no longer exists.");
+            var row = id == 0 ? new ClipsSuspectedCorrelation { Username = username, ExperimentId = experimentId } :
+                FindCorrelation(db, username, experimentId, id);
+            row.Text = text.ReplaceLineEndings("\n").Trim();
+            row.UpdatedAtUtc = DateTime.UtcNow;
+            if (id == 0) db.Insert(row); else db.Update(row);
+        });
+    }
+
+    private static ClipsSuspectedCorrelation FindCorrelation(SQLiteConnection db, string username, int experimentId, int id)
+    {
+        var row = db.Find<ClipsSuspectedCorrelation>(id);
+        if (row == null || row.Username != username || row.ExperimentId != experimentId)
+            throw new InvalidOperationException("The suspicion no longer exists in this track.");
+        return row;
+    }
+
+    public async Task UpdateCorrelationCounterAsync(string username, int experimentId, int id,
+        bool happened, int value, bool adjust = false)
+    {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Counters are read-only on this device.");
+        if (adjust ? value is not (-1 or 1) : value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db =>
+        {
+            var row = FindCorrelation(db, username, experimentId, id);
+            int current = happened ? row.Happened : row.DidNotHappen;
+            int updated = adjust ? (int)Math.Clamp((long)current + value, 0, int.MaxValue) : value;
+            if (happened) row.Happened = updated; else row.DidNotHappen = updated;
+            row.LastCounterUpdateUtc = row.UpdatedAtUtc = DateTime.UtcNow;
+            db.Update(row);
+        });
+    }
+
+    public async Task DeleteCorrelationAsync(string username, int experimentId, int id)
+    {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Suspected correlations are read-only on this device.");
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        await conn.RunInTransactionAsync(db => db.Delete(FindCorrelation(db, username, experimentId, id)));
     }
 
     public async Task<List<ClipsDataPoint>> GetDataPointsAsync(string username, int experimentId)
