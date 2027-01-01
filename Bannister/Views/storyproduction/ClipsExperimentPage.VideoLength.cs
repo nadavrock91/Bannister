@@ -7,7 +7,26 @@ namespace Bannister.Views;
 public partial class ClipsExperimentPage
 {
     private delegate bool ReadVideoLength(out long? seconds);
-    private sealed record VideoLengthFields(View Body, ReadVideoLength TryRead);
+    private sealed record VideoLengthFields(View Body, ReadVideoLength TryRead, Action<long?> SetSavedValue, Action Reset);
+    private event Action<ClipsPost>? PostChanged;
+
+    private void ObservePost(View owner, Action<ClipsPost> update)
+    {
+        // Subscribe only while attached; expanded cards/popups must not leak after navigation.
+        bool observing = false;
+        owner.Loaded += (_, _) => { if (!observing) { PostChanged += update; observing = true; } };
+        owner.Unloaded += (_, _) => { if (observing) { PostChanged -= update; observing = false; } };
+    }
+
+    private void PublishPostChange(ClipsPost post)
+    {
+        if (_cachedPosts.FirstOrDefault(p => p.Id == post.Id) is { } cached && !ReferenceEquals(cached, post))
+        {
+            cached.VideoLengthSeconds = post.VideoLengthSeconds; cached.PostedDate = post.PostedDate;
+            cached.ExperimentItemId = post.ExperimentItemId;
+        }
+        PostChanged?.Invoke(post);
+    }
 
     private static VideoLengthFields CreateVideoLengthFields(long? totalSeconds)
     {
@@ -35,9 +54,21 @@ public partial class ClipsExperimentPage
             fields.Children.Add(new VerticalStackLayout { Spacing = 2, Children = {
                 new Label { Text = label, FontSize = 12 }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2), editor } });
         Read(out _);
+        long? lastSaved = totalSeconds;
+        void SetSaved(long? value)
+        {
+            if (!hours.IsFocused && !minutes.IsFocused && !seconds.IsFocused && Read(out var current) && current == lastSaved)
+            {
+                hours.Text = (value / 3600)?.ToString(CultureInfo.InvariantCulture) ?? "";
+                minutes.Text = (value / 60 % 60)?.ToString(CultureInfo.InvariantCulture) ?? "";
+                seconds.Text = (value % 60)?.ToString(CultureInfo.InvariantCulture) ?? "";
+            }
+            lastSaved = value;
+        }
+        void Reset() { hours.Text = minutes.Text = seconds.Text = ""; lastSaved = null; Read(out _); }
         return new VideoLengthFields(new VerticalStackLayout { Spacing = 5, Children = {
             new Label { Text = "Video length (optional)", FontSize = 14 }
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), fields, error } }, Read);
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), fields, error } }, Read, SetSaved, Reset);
     }
 
     private View BuildPostLengthEditor(ClipsPost post)
@@ -50,12 +81,14 @@ public partial class ClipsExperimentPage
         var save = MakeButton("Save length", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         save.HorizontalOptions = LayoutOptions.Start;
         save.Clicked += async (_, _) => {
-            if (_busy || !fields.TryRead(out var length)) return;
+            if (_busy || _refreshing || !fields.TryRead(out var length)) return;
             _busy = true; _trackPicker.IsEnabled = false; long? previous = post.VideoLengthSeconds;
             try {
                 post.VideoLengthSeconds = length;
                 await _service.SavePostAsync(post);
+                fields.SetSavedValue(length);
                 label.Text = "Length: " + (VideoPostLength.Format(length) is { Length: > 0 } value ? value : "Not set");
+                PublishPostChange(post);
             }
             catch (Exception ex) {
                 post.VideoLengthSeconds = previous;
@@ -63,10 +96,78 @@ public partial class ClipsExperimentPage
                 await DisplayAlert("Could not save length", _redact(ex.Message), "OK"); return;
             }
             finally { _busy = false; _trackPicker.IsEnabled = true; }
-            await RefreshAsync();
+
         };
+        ObservePost(body, changed => {
+            if (changed.Id != post.Id) return;
+            post.VideoLengthSeconds = changed.VideoLengthSeconds;
+            label.Text = "Length: " + (VideoPostLength.Format(changed.VideoLengthSeconds) is { Length: > 0 } value ? value : "Not set");
+            fields.SetSavedValue(changed.VideoLengthSeconds);
+        });
         body.Children.Add(fields.Body); body.Children.Add(save);
         return body;
+    }
+
+    private async Task RenderPostRegionAsync(ContentView host, Func<Task> render)
+    {
+        var outer = _content;
+        var staged = new VerticalStackLayout { Spacing = 12 };
+        _content = staged;
+        try { await render(); }
+        finally { _content = outer; }
+        host.Content = staged;
+    }
+
+    private async Task RefreshPostListAsync()
+    {
+        if (_postListRegion == null) { await RefreshAsync(); return; }
+        var experiment = await _service.GetActiveExperimentAsync(_track);
+        if (experiment == null) { await RefreshAsync(); return; }
+        double y = _contentScroll.ScrollY;
+        await RenderPostRegionAsync(_postListRegion, () => {
+            BuildPostsSection(experiment, _visiblePosts, _visiblePostExperiments, _experimentItems, _cachedPlatformData);
+            return Task.CompletedTask;
+        });
+        RestoreScroll(y);
+    }
+
+    private async Task RefreshPostSectionsAsync()
+    {
+        if (_activeTab != "Posts" || _postListRegion == null || _postSummaryRegion == null || _postAveragesRegion == null)
+        { await RefreshAsync(); return; }
+        if (_busy || _refreshing) return;
+        _refreshing = true; _trackPicker.IsEnabled = _tabs.IsEnabled = _contentScroll.IsEnabled = false;
+        double y = _contentScroll.ScrollY;
+        try {
+            var experiment = await _service.GetActiveExperimentAsync(_track);
+            if (experiment == null) return;
+            _cachedPosts = await _service.GetPostsAsync(experiment.Id);
+            _experimentItems = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, experiment.Id);
+            var active = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
+            _visiblePostExperiments = GetPostsTabExperimentItems(_experimentItems, active);
+            var allIds = _experimentItems.Select(i => i.Id).ToHashSet();
+            var visibleIds = _visiblePostExperiments.Select(i => i.Id).ToHashSet();
+            _visiblePosts = _cachedPosts.Where(p => !p.ExperimentItemId.HasValue || !allIds.Contains(p.ExperimentItemId.Value) || visibleIds.Contains(p.ExperimentItemId.Value)).ToList();
+            _cachedPlatformData = (await _service.GetPlatformDataForExperimentAsync(experiment.Id)).GroupBy(p => p.PostId).ToDictionary(g => g.Key, g => g.ToList());
+            var statistics = await _service.GetExperimentItemStatisticsAsync(_auth.CurrentUsername, experiment.Id);
+            await RenderPostRegionAsync(_postSummaryRegion, () => {
+                BuildActiveItemBanner(active); BuildExperimentSummaryTable(_visiblePostExperiments, statistics);
+                return Task.CompletedTask;
+            });
+            await RenderPostRegionAsync(_postListRegion, () => {
+                BuildPostsSection(experiment, _visiblePosts, _visiblePostExperiments, _experimentItems, _cachedPlatformData);
+                return Task.CompletedTask;
+            });
+            await RenderPostRegionAsync(_postAveragesRegion, () => BuildAveragesSectionAsync(experiment, _visiblePosts));
+        }
+        catch (Exception ex) {
+            System.Diagnostics.Debug.WriteLine($"[Video Experiments] Post regions refresh failed: {ex}");
+            await DisplayAlert("Could not refresh posts", _redact(ex.Message), "OK");
+        }
+        finally {
+            _refreshing = false; _trackPicker.IsEnabled = _tabs.IsEnabled = _contentScroll.IsEnabled = true;
+            RestoreScroll(y);
+        }
     }
 
     private View BuildPostsOverview(List<ClipsPost> posts, List<ClipsExperimentItem> items,
@@ -95,6 +196,14 @@ public partial class ClipsExperimentPage
                 };
                 return button;
             }).Build();
+        ObservePost(grid.GridView, changed => {
+            int index = ordered.FindIndex(post => post.Id == changed.Id);
+            if (index < 0) return;
+            ordered[index].VideoLengthSeconds = changed.VideoLengthSeconds;
+            ordered[index].PostedDate = changed.PostedDate;
+            grid.UpdateOriginalCellDisplay(index, 2, VideoPostLength.Format(changed.VideoLengthSeconds));
+            grid.UpdateOriginalCellDisplay(index, 3, changed.PostedDate.ToString("dd MMM yyyy"));
+        });
         return WideGrid(grid.GridView);
     }
 }

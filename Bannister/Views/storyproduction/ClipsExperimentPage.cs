@@ -34,6 +34,12 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private string _activeTab = "Posts";
     private bool _busy;
     private bool _refreshing;
+    private readonly Dictionary<(string Track, string Tab), double> _viewScroll = new();
+    private string _renderedTrack = "", _renderedTab = "";
+    private ContentView? _postSummaryRegion, _postListRegion, _postAveragesRegion;
+    private List<ClipsPost> _visiblePosts = [];
+    private List<ClipsExperimentItem> _visiblePostExperiments = [];
+    private event Action? PostSelectionChanged;
     private bool _returningFromConsult;
     private string _track = VideoExperimentTracks.VisualStories;
     private Picker _trackPicker = null!;
@@ -201,7 +207,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
         _trackPicker.SelectedIndexChanged += async (_, _) =>
         {
-            if (_busy || _refreshing)
+            if (_busy || _refreshing || _pendingCorrelationWrites > 0)
             { _trackPicker.SelectedIndex = _track == VideoExperimentTracks.Vlogs ? 1 : 0; return; }
             _track = _trackPicker.SelectedIndex == 1 ? VideoExperimentTracks.Vlogs : VideoExperimentTracks.VisualStories;
             Preferences.Default.Set("video_experiments_track_" + _auth.CurrentUsername, _trackPicker.SelectedIndex);
@@ -229,7 +235,13 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private void BuildTabs()
     {
-        _tabs.Children.Clear();
+        if (_tabs.Children.Count > 0)
+        {
+            foreach (var button in _tabs.Children.OfType<Button>())
+                button.ThemeColor(VisualElement.BackgroundColorProperty, button.Text == _activeTab ? ThemeKey.ButtonPrimaryBackground : ThemeKey.Separator)
+                    .ThemeColor(Button.TextColorProperty, button.Text == _activeTab ? ThemeKey.ButtonPrimaryText : ThemeKey.CardText2);
+            return;
+        }
         foreach (var tab in new[] { "Posts", "Data Points", "Experiments", "Suspected correlations" })
         {
             var selectedTab = tab;
@@ -239,6 +251,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 tab == _activeTab ? ThemeKey.ButtonPrimaryText : ThemeKey.CardText2);
             button.Clicked += async (_, _) =>
             {
+                if (_refreshing || _busy || _pendingCorrelationWrites > 0) return;
                 _activeTab = selectedTab;
                 BuildTabs();
                 await RefreshAsync();
@@ -249,8 +262,12 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task RefreshAsync()
     {
-        if (_busy || _refreshing) return;
-        _refreshing = true; _trackPicker.IsEnabled = false;
+        if (_busy || _refreshing || _pendingCorrelationWrites > 0) return;
+        if (_renderedTrack.Length > 0) _viewScroll[(_renderedTrack, _renderedTab)] = _contentScroll.ScrollY;
+        // Build offscreen while the old content remains attached; commit one ready view.
+        _refreshing = true; _trackPicker.IsEnabled = _tabs.IsEnabled = _contentScroll.IsEnabled = false;
+        _content = new VerticalStackLayout { Spacing = 12 };
+        _postSummaryRegion = _postListRegion = _postAveragesRegion = null;
         try
         {
             await _service.InitAsync();
@@ -306,19 +323,24 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 var platformDataByPost = allPlatformData
                     .GroupBy(data => data.PostId)
                     .ToDictionary(group => group.Key, group => group.ToList());
-                BuildActiveItemBanner(activeItem);
-                var experimentStatistics = await _service.GetExperimentItemStatisticsAsync(
-                    _auth.CurrentUsername,
-                    experiment.Id);
-                BuildExperimentSummaryTable(postsTabExperimentItems, experimentStatistics);
+                _visiblePosts = postsTabPosts;
+                _visiblePostExperiments = postsTabExperimentItems;
+                var experimentStatistics = await _service.GetExperimentItemStatisticsAsync(_auth.CurrentUsername, experiment.Id);
+                _postSummaryRegion = new ContentView();
+                _content.Children.Add(_postSummaryRegion);
+                await RenderPostRegionAsync(_postSummaryRegion, () => {
+                    BuildActiveItemBanner(activeItem);
+                    BuildExperimentSummaryTable(postsTabExperimentItems, experimentStatistics);
+                    return Task.CompletedTask;
+                });
                 BuildNewPostSection(experiment, postsTabExperimentItems);
-                BuildPostsSection(
-                    experiment,
-                    postsTabPosts,
-                    postsTabExperimentItems,
-                    experimentItems,
-                    platformDataByPost);
-                await BuildAveragesSectionAsync(experiment, postsTabPosts);
+                _postListRegion = new ContentView(); _content.Children.Add(_postListRegion);
+                await RenderPostRegionAsync(_postListRegion, () => {
+                    BuildPostsSection(experiment, postsTabPosts, postsTabExperimentItems, experimentItems, platformDataByPost);
+                    return Task.CompletedTask;
+                });
+                _postAveragesRegion = new ContentView(); _content.Children.Add(_postAveragesRegion);
+                await RenderPostRegionAsync(_postAveragesRegion, () => BuildAveragesSectionAsync(experiment, postsTabPosts));
             }
         }
         catch (Exception ex)
@@ -328,7 +350,13 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _content.Children.Add(new Label { Text = "Could not load Video Experiments. " + _redact(ex.Message), FontSize = 16 }
                 .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         }
-        finally { _refreshing = false; _trackPicker.IsEnabled = true; }
+        finally {
+            _contentScroll.Content = _content;
+            _renderedTrack = _track; _renderedTab = _activeTab;
+            _refreshing = false;
+            _trackPicker.IsEnabled = _tabs.IsEnabled = _contentScroll.IsEnabled = true;
+            RestoreScroll(_viewScroll.GetValueOrDefault((_track, _activeTab)));
+        }
     }
 
     private async Task ConsultTrackAsync(string key, string topic, string context,
@@ -557,7 +585,14 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var statistics = await _service.GetExperimentItemStatisticsAsync(
             _auth.CurrentUsername,
             experiment.Id);
-        BuildExperimentSummaryTable(visibleItems, statistics, _experimentSummaryContainer);
+        double y = _contentScroll.ScrollY;
+        if (_postSummaryRegion != null)
+            await RenderPostRegionAsync(_postSummaryRegion, () => {
+                BuildActiveItemBanner(activeItem); BuildExperimentSummaryTable(visibleItems, statistics);
+                return Task.CompletedTask;
+            });
+        else BuildExperimentSummaryTable(visibleItems, statistics, _experimentSummaryContainer);
+        RestoreScroll(y);
     }
 
     private static string FormatGridNumber(double? value) =>
@@ -781,7 +816,13 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 }
             }
             finally { _busy = false; }
-            await RefreshAsync();
+            _titleEntry.Text = _conceptEntry.Text = "";
+            _datePicker.Date = DateTime.Today;
+            lengthFields.Reset();
+            foreach (var fields in platformStatRows.Values)
+                fields.r10.Text = fields.r20.Text = fields.r30.Text = fields.views.Text = "";
+            assignLabel.Text = "No experiment assigned";
+            await RefreshPostSectionsAsync();
         };
         assignBtn.IsVisible = !_service.IsReadOnly;
         _content.Children.Add(assignBtn);
@@ -818,7 +859,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             _postSelectionMode = !_postSelectionMode;
             _selectedPostIds.Clear();
-            await RefreshAsync();
+            await RefreshPostListAsync();
         };
         _content.Children.Add(toggleSelection);
 
@@ -830,7 +871,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 foreach (var post in posts)
                     _selectedPostIds.Add(post.Id);
-                await RefreshAsync();
+                PostSelectionChanged?.Invoke();
+                UpdateAssignSelectedPostsButton();
+                await Task.CompletedTask;
             };
             _content.Children.Add(selectAll);
 
@@ -850,7 +893,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
                 _selectedPostIds.Clear();
                 _postSelectionMode = false;
-                await RefreshAsync();
+                await RefreshPostSectionsAsync();
             };
             _content.Children.Add(_assignSelectedPostsButton);
             UpdateAssignSelectedPostsButton();
@@ -1032,10 +1075,27 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 HorizontalOptions = LayoutOptions.End,
                 VerticalOptions = LayoutOptions.Center
             };
-            datePicker.DateSelected += async (_, _) =>
+            bool updatingDate = false;
+            ObservePost(datePicker, changed => {
+                if (changed.Id != post.Id || datePicker.Date == changed.PostedDate) return;
+                updatingDate = true;
+                post.PostedDate = datePicker.Date = changed.PostedDate;
+                updatingDate = false;
+            });
+            datePicker.DateSelected += async (_, args) =>
             {
-                post.PostedDate = datePicker.Date;
-                await _service.SavePostAsync(post);
+                if (updatingDate || _service.IsReadOnly) return;
+                var previous = post.PostedDate;
+                try {
+                    post.PostedDate = datePicker.Date;
+                    await _service.SavePostAsync(post);
+                    PublishPostChange(post);
+                }
+                catch (Exception ex) {
+                    updatingDate = true; post.PostedDate = datePicker.Date = previous; updatingDate = false;
+                    System.Diagnostics.Debug.WriteLine($"[Video Experiments] Post date save failed: {ex}");
+                    await DisplayAlert("Could not save post date", _redact(ex.Message), "OK");
+                }
             };
             header.Add(datePicker, 1, 0);
         }
@@ -1061,7 +1121,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             if (selectedExperiment == null) return;
             post.ExperimentItemId = selectedExperiment.Id;
             await _service.SavePostAsync(post);
-            await RefreshAsync();
+            await RefreshPostSectionsAsync();
         };
         if (!_postSelectionMode && !_service.IsReadOnly)
             stack.Children.Add(assignExperiment);
@@ -1154,7 +1214,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             if (!await DisplayAlert("Delete Post", $"Delete '{post.Title}'?", "Delete", "Cancel")) return;
             await _service.DeletePostAsync(post.Id);
-            await RefreshAsync();
+            await RefreshPostSectionsAsync();
         };
         deletePost.IsVisible = !_service.IsReadOnly;
         stack.Children.Add(deletePost);
@@ -1167,6 +1227,12 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 IsChecked = _selectedPostIds.Contains(post.Id),
                 VerticalOptions = LayoutOptions.Start
             };
+            void SyncSelection() {
+                bool selected = _selectedPostIds.Contains(post.Id);
+                if (checkBox.IsChecked != selected) checkBox.IsChecked = selected;
+            }
+            checkBox.Loaded += (_, _) => PostSelectionChanged += SyncSelection;
+            checkBox.Unloaded += (_, _) => PostSelectionChanged -= SyncSelection;
             checkBox.CheckedChanged += (_, args) =>
             {
                 if (args.Value)
@@ -1314,74 +1380,61 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task BuildDataPointsTabAsync(ClipsExperiment experiment)
     {
-        _content.Children.Add((new Label
+        var cards = new VerticalStackLayout { Spacing = 12 };
+        var heading = new Label { FontSize = 16, FontAttributes = FontAttributes.Bold }
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
+        var empty = new Label { Text = "No data points recorded yet.", FontSize = 14 }
+            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2);
+        void UpdateCount() { heading.Text = $"Data Points ({cards.Children.Count})"; empty.IsVisible = cards.Children.Count == 0; }
+        View Card(ClipsDataPoint point)
         {
-            Text = "Add Data Point",
-            FontSize = 16,
-            FontAttributes = FontAttributes.Bold,
-            Margin = new Thickness(0, 12, 0, 0)
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-        var observationEditor = MakeEditor("Write an observation about clip performance...");
-        _content.Children.Add(observationEditor);
-        var save = MakeButton("Save Data Point", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
-        save.Clicked += async (_, _) =>
-        {
-            if (_busy || string.IsNullOrWhiteSpace(observationEditor.Text)) return;
-            _busy = true;
-            try
+            var body = new VerticalStackLayout { Spacing = 6, Children = {
+                MediaDialogs.Label(_redact(point.Text), ThemeKey.CardText1, 14),
+                MediaDialogs.Label(point.CreatedDate.ToLocalTime().ToString("dd MMM yyyy HH:mm"), ThemeKey.CardText2, 12) } };
+            var card = MakeCard(body);
+            if (!_service.IsReadOnly)
             {
-                await _service.SaveDataPointAsync(new ClipsDataPoint
-                {
-                    Username = _auth.CurrentUsername,
-                    ExperimentId = experiment.Id,
-                    Text = observationEditor.Text.Trim(),
-                    CreatedDate = DateTime.UtcNow
-                });
+                var delete = MakeButton("Delete", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
+                delete.Clicked += async (_, _) => {
+                    if (_busy || !await DisplayAlert("Delete Data Point", "Delete this observation?", "Delete", "Cancel")) return;
+                    _busy = true;
+                    try { await _service.DeleteDataPointAsync(point.Id); cards.Children.Remove(card); UpdateCount(); }
+                    catch (Exception ex) {
+                        System.Diagnostics.Debug.WriteLine($"[Video Experiments] Delete observation failed: {ex}");
+                        await DisplayAlert("Could not delete observation", _redact(ex.Message), "OK");
+                    }
+                    finally { _busy = false; }
+                };
+                body.Children.Add(delete);
             }
-            finally { _busy = false; }
-            await RefreshAsync();
-        };
-        _content.Children.Add(save);
-
-        var dataPoints = await _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id);
-        _content.Children.Add((new Label
-        {
-            Text = $"Data Points ({dataPoints.Count})",
-            FontSize = 16,
-            FontAttributes = FontAttributes.Bold,
-            Margin = new Thickness(0, 12, 0, 0)
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-        if (dataPoints.Count == 0)
-        {
-            _content.Children.Add((new Label { Text = "No data points recorded yet.", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2));
-            return;
+            return card;
         }
-
-        foreach (var dataPoint in dataPoints)
+        if (!_service.IsReadOnly)
         {
-            var stack = new VerticalStackLayout { Spacing = 6 };
-            stack.Children.Add((new Label
-            {
-                Text = dataPoint.Text,
-                FontSize = 13,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-            stack.Children.Add((new Label
-            {
-                Text = dataPoint.CreatedDate.ToLocalTime().ToString("dd MMM yyyy HH:mm"),
-                FontSize = 11
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3));
-            var delete = MakeButton("Delete", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
-            delete.HorizontalOptions = LayoutOptions.Start;
-            delete.Clicked += async (_, _) =>
-            {
-                if (!await DisplayAlert("Delete Data Point", "Delete this observation?", "Delete", "Cancel")) return;
-                await _service.DeleteDataPointAsync(dataPoint.Id);
-                await RefreshAsync();
+            _content.Children.Add(new Label { Text = "Add Data Point", FontSize = 16 }
+                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
+            var editor = MediaDialogs.StyleEditor(new Editor { Placeholder = "Write an observation about clip performance...",
+                MinimumHeightRequest = 100, AutoSize = EditorAutoSizeOption.TextChanges });
+            var save = MakeButton("Save Data Point", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
+            save.Clicked += async (_, _) => {
+                if (_busy || string.IsNullOrWhiteSpace(editor.Text)) return;
+                _busy = true;
+                try {
+                    var point = new ClipsDataPoint { Username = _auth.CurrentUsername, ExperimentId = experiment.Id,
+                        Text = editor.Text.Trim(), CreatedDate = DateTime.UtcNow };
+                    await _service.SaveDataPointAsync(point);
+                    cards.Children.Insert(0, Card(point)); editor.Text = ""; UpdateCount();
+                }
+                catch (Exception ex) {
+                    System.Diagnostics.Debug.WriteLine($"[Video Experiments] Save observation failed: {ex}");
+                    await DisplayAlert("Could not save observation", _redact(ex.Message), "OK");
+                }
+                finally { _busy = false; }
             };
-            stack.Children.Add(delete);
-            _content.Children.Add(MakeCard(stack));
+            _content.Children.Add(editor); _content.Children.Add(save);
         }
+        foreach (var point in await _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id)) cards.Children.Add(Card(point));
+        UpdateCount(); _content.Children.Add(heading); _content.Children.Add(empty); _content.Children.Add(cards);
     }
 
     private void BuildQueuedExperimentSection(

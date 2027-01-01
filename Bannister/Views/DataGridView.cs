@@ -274,6 +274,18 @@ public class DataGridView : ContentView
         }
     }
 
+    /// <summary>Updates one source cell without sorting, rebuilding, or changing selection/page.</summary>
+    public void UpdateOriginalCellDisplay(int originalRow, int column, string value)
+    {
+        int absolute = _allOriginalRowIndices.IndexOf(originalRow);
+        if (absolute < 0 || column < 0 || column >= _columnCount) return;
+        if (_originalRows != null && originalRow < _originalRows.Count && column < _originalRows[originalRow].Count)
+            _originalRows[originalRow][column] = GetDisplayValue(column, value);
+        if (_originalFullRows != null && originalRow < _originalFullRows.Count && column < _originalFullRows[originalRow].Count)
+            _originalFullRows[originalRow][column] = value;
+        UpdateCellDisplay(absolute, column, value);
+    }
+
     private string GetDisplayValue(int columnIndex, string value) =>
         _wrappedColumns.ContainsKey(columnIndex) || value.Length <= 50
             ? value

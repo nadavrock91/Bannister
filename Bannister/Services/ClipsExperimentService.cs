@@ -278,12 +278,13 @@ public class ClipsExperimentService
             .OrderByDescending(row => row.UpdatedAtUtc).ThenByDescending(row => row.Id).ToListAsync();
     }
 
-    public async Task SaveCorrelationTextAsync(string username, int experimentId, int id, string text)
+    public async Task<ClipsSuspectedCorrelation> SaveCorrelationTextAsync(string username, int experimentId, int id, string text)
     {
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Suspected correlations are read-only on this device.");
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Enter a suspicion.", nameof(text));
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        ClipsSuspectedCorrelation saved = null!;
         await conn.RunInTransactionAsync(db =>
         {
             if (db.Find<ClipsExperiment>(experimentId) == null)
@@ -293,7 +294,9 @@ public class ClipsExperimentService
             row.Text = text.ReplaceLineEndings("\n").Trim();
             row.UpdatedAtUtc = DateTime.UtcNow;
             if (id == 0) db.Insert(row); else db.Update(row);
+            saved = row;
         });
+        return saved;
     }
 
     private static ClipsSuspectedCorrelation FindCorrelation(SQLiteConnection db, string username, int experimentId, int id)
@@ -304,13 +307,14 @@ public class ClipsExperimentService
         return row;
     }
 
-    public async Task UpdateCorrelationCounterAsync(string username, int experimentId, int id,
+    public async Task<ClipsSuspectedCorrelation> UpdateCorrelationCounterAsync(string username, int experimentId, int id,
         bool happened, int value, bool adjust = false)
     {
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Counters are read-only on this device.");
         if (adjust ? value is not (-1 or 1) : value < 0) throw new ArgumentOutOfRangeException(nameof(value));
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        ClipsSuspectedCorrelation saved = null!;
         await conn.RunInTransactionAsync(db =>
         {
             var row = FindCorrelation(db, username, experimentId, id);
@@ -319,7 +323,9 @@ public class ClipsExperimentService
             if (happened) row.Happened = updated; else row.DidNotHappen = updated;
             row.LastCounterUpdateUtc = row.UpdatedAtUtc = DateTime.UtcNow;
             db.Update(row);
+            saved = row;
         });
+        return saved;
     }
 
     public async Task DeleteCorrelationAsync(string username, int experimentId, int id)
