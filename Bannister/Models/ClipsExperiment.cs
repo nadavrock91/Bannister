@@ -50,6 +50,8 @@ public class ClipsDataPoint
 
 public class ClipsExperimentItem
 {
+    public int? IdeaId { get; set; }
+    public string JarvisReason { get; set; } = "";
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
     public bool IsDuplicate { get; set; }
@@ -84,6 +86,14 @@ public class ClipsExperimentPrompt
     public string PromptText { get; set; } = "";
     public int SortOrder { get; set; }
     public bool IsMigrationMarker { get; set; }
+}
+
+// Applied batches are recorded atomically with their experiment Ideas for safe retries.
+[Table("video_experiment_idea_sessions")]
+public class VideoExperimentIdeaSession
+{
+    [PrimaryKey] public string Key { get; set; } = "";
+    public int IdeaId { get; set; }
 }
 
 public static class ClipsExperimentItemStatus

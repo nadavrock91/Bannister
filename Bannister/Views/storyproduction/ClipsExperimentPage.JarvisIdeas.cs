@@ -55,7 +55,7 @@ public partial class ClipsExperimentPage
                 prompts.Add(new(IdeaText(prompt, "title"), text, step));
             }
         }
-        idea = new(title, steps, placement, position, prompts);
+        idea = new(title, steps, placement, position, prompts, reason);
         return ClipsExperimentService.ValidateIdea(idea);
     }
 
@@ -117,7 +117,7 @@ public partial class ClipsExperimentPage
                             _ => "For ideas without an explicit placement, let Jarvis decide from the linked evidence: strongest expected value to upNext within today's limit (overflow to doEventually), other well-supported ideas to doEventually, speculative or weakly supported ideas to notYetRun. Rank positions within each section by expected value rather than listing order. Explain placement and position in each reason, cite evidence or say no evidence, and state assumptions."
                         }),
                     RecommendationList: new("experiments", Describe, Validate, "Apply selected ideas"),
-                    TryApplyRecommendation: async result => {
+                    TryApplySessionRecommendation: async (result, session) => {
                         try {
                         if (_service.IsReadOnly) throw new ReadOnlyDatabaseException("Import ideas on your primary device.");
                         if (_track != track) throw new InvalidOperationException("Return to the original track to import these ideas.");
@@ -129,7 +129,8 @@ public partial class ClipsExperimentPage
                             else { ParseJarvisIdea(item, out var idea); validated.Add(idea!); }
                         }
                         if (validated.Count == 0) { await DisplayAlert("No valid ideas", errors.Count > 0 ? string.Join("\n", errors) : "Select at least one valid idea.", "OK"); return false; }
-                        var imported = await _service.ImportIdeasAsync(_auth.CurrentUsername, parent.Id, track, validated);
+                        var imported = await _service.ImportIdeasAsync(_auth.CurrentUsername, parent.Id, track, validated,
+                            new(session.SessionId, _redact($"Topic: {session.Topic}\nDate: {DateTime.Now:yyyy-MM-dd}\n\nIdeas and guidance:\n{session.Input}\n\nConversation:\n{session.Conversation}")));
                         await RefreshExperimentTabsAsync();
                         await RequestViewAsync(track, "Lined up", "Loading Lined up...", userInitiated: false);
                         await DisplayAlert("Ideas added", $"{imported.Added} experiment(s) added to {VideoExperimentTracks.Label(track)}." +

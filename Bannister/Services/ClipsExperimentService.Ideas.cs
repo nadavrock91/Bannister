@@ -6,7 +6,8 @@ public partial class ClipsExperimentService
 {
     public sealed record IdeaPrompt(string Title, string Text, int? Step = null);
     public sealed record IdeaImport(string Title, IReadOnlyList<string> Steps, string Placement,
-        int? Position = null, IReadOnlyList<IdeaPrompt>? Prompts = null);
+        int? Position = null, IReadOnlyList<IdeaPrompt>? Prompts = null, string Reason = "");
+    public sealed record IdeaSession(string Id, string Body);
     public sealed record IdeaImportResult(int Added, int UpNextOverflow);
 
     public static string? ValidateIdea(IdeaImport idea)
@@ -23,7 +24,7 @@ public partial class ClipsExperimentService
     }
 
     /// <summary>Adds a reviewed batch and its prompts atomically, without changing track storage.</summary>
-    public async Task<IdeaImportResult> ImportIdeasAsync(string username, int parentId, string track, IReadOnlyList<IdeaImport> proposals)
+    public async Task<IdeaImportResult> ImportIdeasAsync(string username, int parentId, string track, IReadOnlyList<IdeaImport> proposals, IdeaSession? session = null)
     {
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Import ideas on your primary device.");
         VideoExperimentTracks.Validate(track);
@@ -37,8 +38,11 @@ public partial class ClipsExperimentService
         int limit = Math.Max(0, settings.GetLimit(DateTime.Today.DayOfWeek));
         var conn = await _db.GetConnectionAsync();
         int overflow = 0;
+        bool alreadyApplied = false;
         using var notification = ObserveWrite("item", () => parentId);
         await conn.RunInTransactionAsync(db => {
+            string sessionKey = System.Text.Json.JsonSerializer.Serialize(new[] { username, track, session?.Id });
+            if (session != null && db.Find<VideoExperimentIdeaSession>(sessionKey) != null) { alreadyApplied = true; return; }
             var parent = db.Find<ClipsExperiment>(parentId);
             if (parent == null || parent.IsArchived || parent.Track != track)
                 throw new InvalidOperationException("The original track's series changed or was removed. Reopen Add ideas with Jarvis.");
@@ -60,7 +64,7 @@ public partial class ClipsExperimentService
                     Status = idea.Placement == "notYetRun" ? ClipsExperimentItemStatus.NotYetRun : ClipsExperimentItemStatus.Queued,
                     QueuePlacement = idea.Placement == "upNext" ? ClipsExperimentQueuePlacement.UpNext : ClipsExperimentQueuePlacement.Eventually,
                     IsQueued = idea.Placement != "notYetRun", IsExplicitlyNotYetRun = idea.Placement == "notYetRun",
-                    IsQueueParked = idea.Placement == "doEventually" };
+                    IsQueueParked = idea.Placement == "doEventually", JarvisReason = idea.Reason };
                 InsertNumberedItem(db, item);
                 db.Insert(new ClipsExperimentPrompt { Username = username, ExperimentItemId = item.Id, IsMigrationMarker = true });
                 int order = 0;
@@ -94,7 +98,17 @@ public partial class ClipsExperimentService
             NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
             for (int n = 0; n < unrun.Count; n++) unrun[n].SortOrder = n;
             foreach (var item in upNext.Concat(eventually).Concat(unrun)) db.Update(item);
+            foreach (var item in existing.Where(i => i.IdeaId.HasValue)) SyncExperimentIdea(db, item, create: false);
+            foreach (var row in added) SyncExperimentIdea(db, row.Item, create: true);
+            if (session != null) {
+                string list = string.Join("\n", added.Select(a => $"Idea #{a.Item.IdeaId}: {a.Item.Title} (VE-EXP{a.Item.Id})"));
+                int ideaId = IdeaLoggerService.SaveLinkedArtifact(db, null, username,
+                    $"Experiment ideas · {VideoExperimentTracks.Label(track)} · {DateTime.Now:yyyy-MM-dd}",
+                    session.Body + "\n\nExperiment Ideas created in this session:\n" + list,
+                    IdeasService.CompanionInterviewCategory, DateTime.Now, true);
+                db.Insert(new VideoExperimentIdeaSession { Key = sessionKey, IdeaId = ideaId });
+            }
         });
-        return new(ideas.Length, overflow);
+        return new(alreadyApplied ? 0 : ideas.Length, overflow);
     }
 }

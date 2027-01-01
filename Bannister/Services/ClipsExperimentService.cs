@@ -41,6 +41,9 @@ public partial class ClipsExperimentService
         await conn.CreateTableAsync<ClipsDataPoint>();
         await conn.CreateTableAsync<ClipsSuspectedCorrelation>();
         await conn.CreateTableAsync<ClipsExperimentItem>();
+        await conn.CreateTableAsync<IdeaItem>();
+        await conn.CreateTableAsync<IdeaCategoryClassification>();
+        await conn.CreateTableAsync<VideoExperimentIdeaSession>();
         await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET IsDuplicate = 0 WHERE IsDuplicate IS NULL");
         await conn.CreateTableAsync<ClipsExperimentPrompt>();
         await conn.ExecuteAsync("UPDATE clips_experiment_prompts SET SortOrder = 0 WHERE SortOrder IS NULL");
@@ -146,6 +149,9 @@ public partial class ClipsExperimentService
             (await conn.GetTableInfoAsync("video_experiment_correlations")).Any(c => c.Name == "LastCounterUpdateUtc") &&
             (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "Number") &&
+            (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "IdeaId") &&
+            (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "JarvisReason") &&
+            await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='video_experiment_idea_sessions'") == 1 &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "IsDuplicate") &&
             await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='video_experiment_queue_settings'") == 1;
     }
@@ -501,8 +507,10 @@ public partial class ClipsExperimentService
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        if (prompt.Id == 0) await conn.InsertAsync(prompt);
-        else await conn.UpdateAsync(prompt);
+        await conn.RunInTransactionAsync(db => {
+            if (prompt.Id == 0) db.Insert(prompt); else db.Update(prompt);
+            if (db.Find<ClipsExperimentItem>(prompt.ExperimentItemId) is { } item) SyncExperimentIdea(db, item, create: false);
+        });
     }
 
     public async Task DeletePromptAsync(ClipsExperimentPrompt prompt)
@@ -511,7 +519,10 @@ public partial class ClipsExperimentService
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        await conn.DeleteAsync(prompt);
+        await conn.RunInTransactionAsync(db => {
+            db.Delete(prompt);
+            if (db.Find<ClipsExperimentItem>(prompt.ExperimentItemId) is { } item) SyncExperimentIdea(db, item, create: false);
+        });
     }
 
     private async Task ReconcilePromptStepsAsync(ClipsExperimentItem item)
@@ -780,10 +791,14 @@ public partial class ClipsExperimentService
             experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
         if (experimentItem.Status is ClipsExperimentItemStatus.Queued or ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.Completed)
             experimentItem.IsDuplicate = false;
-        if (experimentItem.Id == 0)
-            await InsertNumberedItemAsync(conn, experimentItem);
-        else
-            await conn.UpdateAsync(experimentItem);
+        await conn.RunInTransactionAsync(db => {
+            var stored = experimentItem.Id > 0 ? db.Find<ClipsExperimentItem>(experimentItem.Id) : null;
+            if (experimentItem.Id > 0 && stored == null) throw new InvalidOperationException("The experiment was removed.");
+            experimentItem.IdeaId = stored?.IdeaId;
+            if (stored != null) experimentItem.JarvisReason = stored.JarvisReason;
+            if (experimentItem.Id == 0) InsertNumberedItem(db, experimentItem); else db.Update(experimentItem);
+            SyncExperimentIdea(db, experimentItem, create: stored == null || stored.IsDuplicate);
+        });
     }
 
     private static Task InsertNumberedItemAsync(ISQLiteAsyncConnection conn, ClipsExperimentItem item) =>
@@ -811,6 +826,9 @@ public partial class ClipsExperimentService
         int itemId = item.Id;
         await conn.RunInTransactionAsync(db =>
         {
+            var stored = db.Find<ClipsExperimentItem>(itemId) ?? throw new InvalidOperationException("The experiment was removed.");
+            item.IdeaId = stored.IdeaId;
+            item.JarvisReason = stored.JarvisReason;
             var prompts = db.Table<ClipsExperimentPrompt>()
                 .Where(prompt => prompt.ExperimentItemId == itemId).ToList();
             foreach (var prompt in prompts)
@@ -823,6 +841,7 @@ public partial class ClipsExperimentService
             }
             item.Description = description;
             db.Update(item);
+            SyncExperimentIdea(db, item, create: false);
         });
     }
 
@@ -841,6 +860,7 @@ public partial class ClipsExperimentService
         {
             nameof(ClipsExperimentItem.Id),
             nameof(ClipsExperimentItem.Number),
+            nameof(ClipsExperimentItem.IdeaId),
             nameof(ClipsExperimentItem.IsDuplicate),
             nameof(ClipsExperimentItem.Status),
             nameof(ClipsExperimentItem.IsRun),
@@ -889,15 +909,20 @@ public partial class ClipsExperimentService
 
     public async Task DeleteExperimentItemAsync(int id)
     {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Delete experiments on your primary device.");
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
-        var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
-        using var notification = ObserveWrite("item", () => experimentItem?.ExperimentId);
-        if (experimentItem != null)
-        {
-            await conn.ExecuteAsync("DELETE FROM clips_experiment_prompts WHERE ExperimentItemId = ?", id);
-            await conn.DeleteAsync(experimentItem);
-        }
+        using var notification = ObserveWrite("item");
+        await conn.RunInTransactionAsync(db => {
+            var item = db.Find<ClipsExperimentItem>(id);
+            if (item == null) return;
+            if (item.IdeaId is int ideaId && db.Find<IdeaItem>(ideaId) is { } idea) {
+                idea.FullIdea += $"\n\nExperiment deleted on {DateTime.Now:yyyy-MM-dd}";
+                idea.ModifiedAt = DateTime.Now; db.Update(idea);
+            }
+            db.Execute("DELETE FROM clips_experiment_prompts WHERE ExperimentItemId = ?", id);
+            db.Delete(item);
+        });
     }
 
     public async Task MarkExperimentItemRunAsync(int id)
@@ -909,7 +934,7 @@ public partial class ClipsExperimentService
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.Completed;
         experimentItem.IsDuplicate = false;
-        await conn.UpdateAsync(experimentItem);
+        await SaveExperimentItemAsync(experimentItem);
     }
 
     public async Task UnmarkExperimentItemRunAsync(int id)
@@ -920,7 +945,7 @@ public partial class ClipsExperimentService
         using var notification = ObserveWrite("item", () => experimentItem?.ExperimentId);
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
-        await conn.UpdateAsync(experimentItem);
+        await SaveExperimentItemAsync(experimentItem);
     }
 
     public async Task<List<ClipsExperimentPlatform>> GetPlatformsAsync(int experimentId)

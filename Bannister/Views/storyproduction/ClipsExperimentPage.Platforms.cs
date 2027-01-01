@@ -10,16 +10,31 @@ public partial class ClipsExperimentPage
         if (_busy || _refreshing) return;
         try {
             var choices = new List<string> { "Add ideas with Jarvis", "Manage platforms\u2026" };
-            if (!_service.IsReadOnly) choices.Add("Context Game for this track");
+            if (!_service.IsReadOnly) {
+                choices.Add("Context Game for this track");
+                choices.Add("Log existing experiments as Ideas");
+            }
             string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel, choices.ToArray());
             if (choice == "Add ideas with Jarvis") await AddIdeasWithJarvisAsync();
             else if (choice == "Context Game for this track") await ChangeTrackContextGameAsync();
+            else if (choice == "Log existing experiments as Ideas") await BackfillExperimentIdeasAsync();
             else if (choice != null) await ShowManagePlatformsAsync();
         }
         catch (Exception ex) {
             System.Diagnostics.Debug.WriteLine($"[Video Experiments] Menu failed: {ex}");
             await DisplayAlert("Could not open menu", _redact(ex.Message), "OK");
         }
+    }
+
+    private async Task BackfillExperimentIdeasAsync()
+    {
+        if (_service.IsReadOnly) return;
+        string track = _track;
+        var preview = await _service.PreviewIdeaBackfillAsync(_auth.CurrentUsername, track);
+        if (!await DisplayAlert("Log existing experiments", $"{preview.Pending} experiments will be logged as Ideas in {ClipsExperimentService.ExperimentIdeaCategory(track)}.\n{preview.Skipped} already linked or in Duplicates will be skipped. No EXP is awarded.", "Copy", "Cancel")) return;
+        var result = await _service.BackfillIdeasAsync(_auth.CurrentUsername, track);
+        await RefreshExperimentTabsAsync();
+        await DisplayAlert("Ideas backfill", $"Created: {result.Created} · Skipped: {result.Skipped} · Failed: {result.Failed}", "OK");
     }
 
     private async Task ShowManagePlatformsAsync()

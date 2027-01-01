@@ -40,7 +40,9 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     ConsultJarvisPresentation Presentation = ConsultJarvisPresentation.Full,
     string? InputTitle = null, string InitialInput = "", bool RequireInput = false,
     string? ContextLinkScope = null, Func<Task<IReadOnlyList<ContextGameDataLink>>>? AutomaticContextLinks = null,
-    string EvidenceVersion = "", ConsultJarvisInputChoice? InputChoice = null);
+    string EvidenceVersion = "", ConsultJarvisInputChoice? InputChoice = null,
+    // Caller owns atomic Apply-time artifact/session logging; review does not persist an interview.
+    Func<JsonElement, ConsultJarvisSession, Task<bool>>? TryApplySessionRecommendation = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -509,6 +511,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private async Task PrepareReviewInterviewAsync()
     {
+        if (_request.TryApplySessionRecommendation != null) return;
         // Clipboard actions must not depend on database writes or Ideas logging.
         // Prepare the same interview record when the user actually reviews the answer.
         if (_draft.DataSaved || _draft.FinishedAtUtc != null) return;
@@ -566,7 +569,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 if (_request.RecommendationList is { } list) {
                     card.Children.Add(ConsultJarvisListReview.Build(recommendation, list, _redact,
                         ReadOnly || validation != null || _draft.FinishedAtUtc != null ||
-                        (_request.ApplyRecommendation == null && _request.TryApplyRecommendation == null),
+                        (_request.ApplyRecommendation == null && _request.TryApplyRecommendation == null && _request.TryApplySessionRecommendation == null),
                         async selected => {
                             _apply = selected; _saveRecommendation = false;
                             if (options.CloseAsync != null) await options.CloseAsync();
@@ -578,7 +581,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                     if (validation != null) card.Children.Add(CardText(validation, 14));
                     var apply = Action(_request.ApplyRecommendationLabel, async () =>
                     { _apply = recommendation; _saveRecommendation = false; if (options.CloseAsync != null) await options.CloseAsync(); }, allowDuringReview: true);
-                    apply.IsEnabled = !ReadOnly && validation == null && (_request.ApplyRecommendation != null || _request.TryApplyRecommendation != null);
+                    apply.IsEnabled = !ReadOnly && validation == null && (_request.ApplyRecommendation != null || _request.TryApplyRecommendation != null || _request.TryApplySessionRecommendation != null);
                     card.Children.Add(apply);
                     if (_request.SaveRecommendation != null || _request.TrySaveRecommendation != null)
                     {
@@ -604,6 +607,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         else if (_apply == null) { Notice("Review closed. No data points were saved."); Render(); }
         var recommendationAction = _saveRecommendation ? _request.SaveRecommendation : _request.ApplyRecommendation;
         var tryRecommendation = _saveRecommendation ? _request.TrySaveRecommendation : _request.TryApplyRecommendation;
+        if (!_saveRecommendation && _request.TryApplySessionRecommendation is { } applySession)
+            tryRecommendation = chosen => applySession(chosen, _draft.Snapshot());
         if (_apply is { } chosen && (recommendationAction != null || tryRecommendation != null))
         {
             if (!IsQuick) await Navigation.PopAsync();

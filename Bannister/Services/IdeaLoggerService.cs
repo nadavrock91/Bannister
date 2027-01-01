@@ -213,6 +213,27 @@ public class IdeaLoggerService
         }
     }
 
+    /// <summary>Silent artifact logging in the caller's transaction, with no EXP or interactive side effects.</summary>
+    internal static int SaveLinkedArtifact(SQLite.SQLiteConnection db, int? ideaId, string username,
+        string title, string body, string category, DateTime createdAt, bool isLlmSource)
+    {
+        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(body))
+            throw new ArgumentException("Ideas require a username, title and body.");
+        var idea = ideaId.HasValue ? db.Find<IdeaItem>(ideaId.Value) : null;
+        if (ideaId.HasValue && idea == null)
+            throw new InvalidOperationException("The linked Idea was deleted. Restore it before updating the experiment.");
+        if (idea != null && idea.Username != username) throw new InvalidOperationException("The linked Idea belongs to another user.");
+        bool create = idea == null;
+        idea ??= new IdeaItem { Username = username, CreatedAt = createdAt };
+        idea.Title = title.Trim(); idea.FullIdea = body.Trim(); idea.Category = category;
+        idea.ModifiedAt = DateTime.Now;
+        if (create) db.Insert(idea); else db.Update(idea);
+        if (db.ExecuteScalar<int>("SELECT COUNT(*) FROM idea_category_classifications WHERE Username = ? AND CategoryName = ? COLLATE NOCASE", username, category) == 0)
+            db.Insert(new IdeaCategoryClassification { Username = username, CategoryName = category,
+                Classification = isLlmSource ? "llm" : "normal" });
+        return idea.Id;
+    }
+
     public async Task<int?> LogIdeaAsync(IdeaLogRequest request, IdeaLogMode mode, Page? page = null)
     {
         await EnsureLoadedAsync(request.Username);
