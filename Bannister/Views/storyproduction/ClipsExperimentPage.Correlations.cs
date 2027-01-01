@@ -38,10 +38,16 @@ public partial class ClipsExperimentPage
         else _content.Children.Add(new Label { Text = "View only on this device. Update observations on your primary device.", FontSize = 14 }
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
         // Order is read only on tab opening/refresh. Updates never move existing cards.
-        var rows = await _service.GetCorrelationsAsync(_auth.CurrentUsername, experiment.Id);
+        var rows = await MeasureLoadAsync("load track correlations", () => _service.GetCorrelationsAsync(_auth.CurrentUsername, experiment.Id));
         empty.IsVisible = rows.Count == 0;
         _content.Children.Add(empty); _content.Children.Add(cards);
-        foreach (var row in rows) cards.Children.Add(BuildCorrelationCard(row, cards, empty));
+        var renderWatch = System.Diagnostics.Stopwatch.StartNew();
+        int rendered = 0;
+        foreach (var row in rows) {
+            cards.Children.Add(BuildCorrelationCard(row, cards, empty));
+            if (++rendered % 24 == 0) await YieldLoadAsync();
+        }
+        _loadContext?.Record("render correlation cards", renderWatch.Elapsed.TotalMilliseconds);
     }
 
     private View BuildCorrelationCard(ClipsSuspectedCorrelation initial,

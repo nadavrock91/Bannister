@@ -451,6 +451,49 @@ public class ClipsExperimentService
         }
     }
 
+    /// <summary>Loads only this parent's prompts in one read, preserving legacy migration semantics.</summary>
+    public async Task<Dictionary<int, List<ClipsExperimentPrompt>>> GetPromptsForExperimentAsync(
+        string username, int experimentId, IReadOnlyList<ClipsExperimentItem> items,
+        CancellationToken cancellationToken = default)
+    {
+        await InitAsync(); cancellationToken.ThrowIfCancellationRequested();
+        var scoped = items.Where(i => i.Username == username && i.ExperimentId == experimentId).ToList();
+        var conn = await _db.GetConnectionAsync();
+        List<ClipsExperimentPrompt> rows;
+        try {
+            rows = await conn.QueryAsync<ClipsExperimentPrompt>(
+                "SELECT p.* FROM clips_experiment_prompts p JOIN ClipsExperimentItem i ON i.Id = p.ExperimentItemId " +
+                "WHERE i.Username = ? AND i.ExperimentId = ?", username, experimentId);
+        }
+        catch (SQLiteException ex) when (IsReadOnly &&
+            (ex.Message.Contains("no such table", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("no such column", StringComparison.OrdinalIgnoreCase)))
+        { return scoped.ToDictionary(i => i.Id, LegacyPrompts); }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsReadOnly)
+        {
+            var marked = rows.Where(p => p.IsMigrationMarker).Select(p => p.ExperimentItemId).ToHashSet();
+            var missing = scoped.Where(i => !marked.Contains(i.Id)).ToList();
+            if (missing.Count > 0) {
+                await conn.RunInTransactionAsync(db => {
+                    foreach (var item in missing) {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (db.ExecuteScalar<int>("SELECT COUNT(*) FROM clips_experiment_prompts WHERE ExperimentItemId = ? AND IsMigrationMarker = 1", item.Id) > 0) continue;
+                        foreach (var legacy in LegacyPrompts(item)) { db.Insert(legacy); rows.Add(legacy); }
+                        var marker = new ClipsExperimentPrompt { ExperimentItemId = item.Id, Username = item.Username, IsMigrationMarker = true };
+                        db.Insert(marker); rows.Add(marker);
+                    }
+                });
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return await Task.Run(() => {
+            var byItem = rows.GroupBy(p => p.ExperimentItemId).ToDictionary(g => g.Key, g => g.ToList());
+            return scoped.ToDictionary(i => i.Id, i => byItem.TryGetValue(i.Id, out var found)
+                ? found.Where(p => !p.IsMigrationMarker).OrderBy(p => p.SortOrder).ThenBy(p => p.Id).ToList()
+                : IsReadOnly ? LegacyPrompts(i) : new List<ClipsExperimentPrompt>());
+        }, cancellationToken);
+    }
+
     public async Task SavePromptAsync(ClipsExperimentPrompt prompt)
     {
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
@@ -941,6 +984,13 @@ public class ClipsExperimentService
         var platforms = await GetPlatformsAsync(experimentId);
         var allData = await GetPlatformDataForExperimentAsync(experimentId);
 
+        return await Task.Run(() => CalculateConceptAveragesByPlatform(posts, platforms, allData));
+    }
+
+    public static Dictionary<string, Dictionary<string, (double avg10, double avg20, double avg30, int totalViews, int count)>>
+        CalculateConceptAveragesByPlatform(IReadOnlyList<ClipsPost> posts, IReadOnlyList<ClipsExperimentPlatform> platforms,
+            IReadOnlyList<ClipsPostPlatformData> allData)
+    {
         var platformMap = platforms.ToDictionary(platform => platform.Id, platform => platform.Name);
         var dataByPost = allData.GroupBy(data => data.PostId)
             .ToDictionary(group => group.Key, group => group.ToList());
@@ -988,6 +1038,13 @@ public class ClipsExperimentService
         var platforms = await GetPlatformsAsync(experimentId);
         var allPlatformData = await GetPlatformDataForExperimentAsync(experimentId);
 
+        return await Task.Run(() => CalculateExperimentItemStatistics(experimentItems, posts, platforms, allPlatformData));
+    }
+
+    public static List<ClipsExperimentItemStatistics> CalculateExperimentItemStatistics(
+        IReadOnlyList<ClipsExperimentItem> experimentItems, IReadOnlyList<ClipsPost> posts,
+        IReadOnlyList<ClipsExperimentPlatform> platforms, IReadOnlyList<ClipsPostPlatformData> allPlatformData)
+    {
         var postsByItem = posts
             .Where(post => post.ExperimentItemId.HasValue)
             .GroupBy(post => post.ExperimentItemId!.Value)
