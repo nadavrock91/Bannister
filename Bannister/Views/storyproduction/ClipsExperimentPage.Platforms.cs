@@ -13,11 +13,13 @@ public partial class ClipsExperimentPage
             if (!_service.IsReadOnly) {
                 choices.Add("Context Game for this track");
                 choices.Add("Log existing experiments as Ideas");
+                choices.Add("Reorganize with Jarvis");
             }
             string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel, choices.ToArray());
             if (choice == "Add ideas with Jarvis") await AddIdeasWithJarvisAsync();
             else if (choice == "Context Game for this track") await ChangeTrackContextGameAsync();
             else if (choice == "Log existing experiments as Ideas") await BackfillExperimentIdeasAsync();
+            else if (choice == "Reorganize with Jarvis") await ReorganizeWithJarvisAsync();
             else if (choice != null) await ShowManagePlatformsAsync();
         }
         catch (Exception ex) {

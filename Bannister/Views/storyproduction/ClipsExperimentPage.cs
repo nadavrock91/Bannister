@@ -1435,6 +1435,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var addIdeasButton = MakeButton("Add ideas with Jarvis", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
             addIdeasButton.Clicked += async (_, _) => await AddIdeasWithJarvisAsync();
             _content.Children.Add(addIdeasButton);
+            if (!_service.IsReadOnly) {
+                var reorganize = MakeButton("Reorganize with Jarvis", ThemeKey.SecondaryButtonBackground, ThemeKey.ButtonPrimaryText);
+                reorganize.Clicked += async (_, _) => await ReorganizeWithJarvisAsync();
+                _content.Children.Add(reorganize);
+            }
             ViewState.OnActivate = ResetLinedUpSections;
             RenderCatalogSections();
             BuildQueueActions(catalog);

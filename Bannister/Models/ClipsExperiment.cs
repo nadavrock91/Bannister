@@ -52,6 +52,7 @@ public class ClipsExperimentItem
 {
     public int? IdeaId { get; set; }
     public string JarvisReason { get; set; } = "";
+    public DateTime? NotRelevantOn { get; set; }
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
     public bool IsDuplicate { get; set; }
@@ -99,6 +100,7 @@ public class VideoExperimentIdeaSession
 public static class ClipsExperimentItemStatus
 {
     public const string NotYetRun = "NotYetRun";
+    public const string NotRelevant = "NotRelevant";
     public const string Queued = "Queued";
     public const string Running = "Running";
     public const string Completed = "Completed";

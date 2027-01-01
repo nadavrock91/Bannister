@@ -107,7 +107,7 @@ public partial class ClipsExperimentPage
                     PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Quick,
                     InputTitle: "Your ideas and guidance", RequireInput: true,
                     EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
-                    ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "evidence-placement-v2",
+                    ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "not-relevant-v3",
                     AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
                     DirectInstructions: "Explicit placements and order in the user's guidance always win over inferred choices. Respect today's Up Next limit; overflow goes to doEventually in expected-value order. Every reason must explain why BOTH the placement and position were chosen, citing VE-EXP/CG-DP/VE-CORR references, or saying no evidence when guessing. Existing experiments are identified by VE-EXP IDs: return that ID in duplicateOf, not their shortened title. Keep a short assumptions field describing any placement or ordering assumptions.",
                     InputChoice: new("When I don't say", [new("decide", "Let Jarvis decide"), new("notYetRun", "Not Yet Run"), new("doEventually", "Do Eventually")], "decide",

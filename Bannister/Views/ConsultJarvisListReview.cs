@@ -89,9 +89,25 @@ internal static class ConsultJarvisListReview
             var heading = new Grid { ColumnSpacing = 8, ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
             heading.Add(row.Check, 0); heading.Add(title, 1);
             var card = new VerticalStackLayout { Spacing = 7, Children = { heading } };
-            foreach (string line in description.Lines) card.Children.Add(Text(line));
+            var details = new VerticalStackLayout { Spacing = 5 };
+            foreach (string line in description.Lines) details.Children.Add(Text(line));
+            card.Children.Add(details);
             var warning = Text(description.Warning ?? ""); warning.IsVisible = !string.IsNullOrWhiteSpace(description.Warning);
             warning.ThemeColor(Label.TextColorProperty, ThemeKey.WarningText); card.Children.Add(warning);
+            void UpdateDescription() {
+                if (row.Value == null) return;
+                try {
+                    var updated = schema.DescribeItem(JsonSerializer.SerializeToElement(row.Value));
+                    title.Text = redact(updated.Title); warning.Text = redact(updated.Warning ?? "");
+                    warning.IsVisible = !string.IsNullOrWhiteSpace(updated.Warning);
+                    for (int n = 0; n < updated.Lines.Count; n++) {
+                        if (n < details.Children.Count && details.Children[n] is Label label) label.Text = redact(updated.Lines[n]);
+                        else details.Children.Add(Text(updated.Lines[n]));
+                    }
+                    while (details.Children.Count > updated.Lines.Count) details.Children.RemoveAt(details.Children.Count - 1);
+                }
+                catch { /* Validation below reports malformed fields. */ }
+            }
             foreach (var field in description.Fields ?? []) {
                 card.Children.Add(Text(field.Label));
                 if (field.Kind == ConsultJarvisFieldKind.Choice) {
@@ -102,6 +118,7 @@ internal static class ConsultJarvisListReview
                         SelectedIndex = choices.ToList().FindIndex(c => string.Equals(c.Value, value, StringComparison.OrdinalIgnoreCase)) });
                     picker.SelectedIndexChanged += (_, _) => {
                         if (row.Value != null && picker.SelectedIndex >= 0) row.Value[field.Property] = choices[picker.SelectedIndex].Value;
+                        UpdateDescription();
                         Refresh();
                     };
                     card.Children.Add(picker);
@@ -120,12 +137,7 @@ internal static class ConsultJarvisListReview
                             else row.FieldErrors[field.Property] = field.Label + " must be a whole number. All pasted lines are kept; correct this value before applying.";
                         }
                         else row.Value[field.Property] = value;
-                        try {
-                            var updated = schema.DescribeItem(JsonSerializer.SerializeToElement(row.Value));
-                            title.Text = redact(updated.Title); warning.Text = redact(updated.Warning ?? "");
-                            warning.IsVisible = !string.IsNullOrWhiteSpace(updated.Warning);
-                        }
-                        catch { /* The validation below shows malformed fields. */ }
+                        UpdateDescription();
                         Refresh();
                     };
                     card.Children.Add(editor);

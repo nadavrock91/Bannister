@@ -33,6 +33,7 @@ public partial class ClipsExperimentService
         string Number(double? value) => value?.ToString("0.##", CultureInfo.InvariantCulture) ?? "unknown";
         string Section(ClipsExperimentItem item) => item.IsDuplicate ? "duplicates" : item.Status switch {
             ClipsExperimentItemStatus.Running => "running", ClipsExperimentItemStatus.Completed => "completed",
+            ClipsExperimentItemStatus.NotRelevant => "notRelevant",
             ClipsExperimentItemStatus.Queued => item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext ? "upNext" : "doEventually", _ => "notYetRun" };
         var scopedItems = items.Where(i => i.ExperimentId == collection.Id && i.Username == username).ToList();
         var scopedPosts = posts.Where(p => p.ExperimentId == collection.Id).ToList();

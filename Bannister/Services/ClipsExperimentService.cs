@@ -150,6 +150,7 @@ public partial class ClipsExperimentService
             (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "Number") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "IdeaId") &&
+            (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "NotRelevantOn") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "JarvisReason") &&
             await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='video_experiment_idea_sessions'") == 1 &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "IsDuplicate") &&
@@ -796,6 +797,9 @@ public partial class ClipsExperimentService
             if (experimentItem.Id > 0 && stored == null) throw new InvalidOperationException("The experiment was removed.");
             experimentItem.IdeaId = stored?.IdeaId;
             if (stored != null) experimentItem.JarvisReason = stored.JarvisReason;
+            experimentItem.NotRelevantOn = stored?.NotRelevantOn;
+            if (experimentItem.Status == ClipsExperimentItemStatus.NotRelevant && stored?.Status != ClipsExperimentItemStatus.NotRelevant)
+                experimentItem.NotRelevantOn = DateTime.Now;
             if (experimentItem.Id == 0) InsertNumberedItem(db, experimentItem); else db.Update(experimentItem);
             SyncExperimentIdea(db, experimentItem, create: stored == null || stored.IsDuplicate);
         });
@@ -829,6 +833,7 @@ public partial class ClipsExperimentService
             var stored = db.Find<ClipsExperimentItem>(itemId) ?? throw new InvalidOperationException("The experiment was removed.");
             item.IdeaId = stored.IdeaId;
             item.JarvisReason = stored.JarvisReason;
+            item.NotRelevantOn = stored.NotRelevantOn;
             var prompts = db.Table<ClipsExperimentPrompt>()
                 .Where(prompt => prompt.ExperimentItemId == itemId).ToList();
             foreach (var prompt in prompts)
@@ -861,6 +866,7 @@ public partial class ClipsExperimentService
             nameof(ClipsExperimentItem.Id),
             nameof(ClipsExperimentItem.Number),
             nameof(ClipsExperimentItem.IdeaId),
+            nameof(ClipsExperimentItem.NotRelevantOn),
             nameof(ClipsExperimentItem.IsDuplicate),
             nameof(ClipsExperimentItem.Status),
             nameof(ClipsExperimentItem.IsRun),

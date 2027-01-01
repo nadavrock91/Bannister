@@ -98,6 +98,9 @@ public partial class ClipsExperimentPage
                 $"Duplicates ({duplicates.Count})", duplicates, catalog.Limit));
             RenderCatalogRegion("unrun", catalog.Unrun, () => AddCompactExperimentSection("Not Yet Run",
                 $"Not Yet Run ({catalog.Unrun.Count})", catalog.Unrun, catalog.Limit));
+            var notRelevant = catalog.Items.Where(i => !i.IsDuplicate && i.Status == ClipsExperimentItemStatus.NotRelevant).ToList();
+            RenderCatalogRegion("not-relevant", notRelevant, () => AddCompactExperimentSection("Not relevant",
+                $"Not relevant ({notRelevant.Count})", notRelevant, catalog.Limit));
         }
         else {
             var running = catalog.Items.Where(i => !i.IsDuplicate && i.Status == ClipsExperimentItemStatus.Running).ToList();

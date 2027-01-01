@@ -10,6 +10,7 @@ public partial class ClipsExperimentService
     private static string IdeaSection(ClipsExperimentItem item) => item.Status switch {
         ClipsExperimentItemStatus.Running => "Currently Running",
         ClipsExperimentItemStatus.Completed => "Completed",
+        ClipsExperimentItemStatus.NotRelevant => "Not relevant",
         ClipsExperimentItemStatus.Queued => item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext ? "Up Next" : "Do Eventually",
         _ => "Not Yet Run"
     };
@@ -33,6 +34,7 @@ public partial class ClipsExperimentService
         if (real.Count > 0) foreach (var prompt in real) text.AppendLine($"{prompt.Title}\nStep: {prompt.StepText}\n{prompt.PromptText}\n");
         else text.AppendLine(prompts.Any(p => p.IsMigrationMarker) ? "None." : stored.Prompts);
         if (!string.IsNullOrWhiteSpace(stored.JarvisReason)) text.AppendLine("\nJarvis reason: " + stored.JarvisReason);
+        if (stored.NotRelevantOn is { } marked) text.AppendLine($"\nMarked not relevant on {marked:yyyy-MM-dd}");
         item.IdeaId = IdeaLoggerService.SaveLinkedArtifact(db, stored.IdeaId, stored.Username, stored.Title,
             text.ToString(), ExperimentIdeaCategory(parent.Track), stored.CreatedDate, !string.IsNullOrWhiteSpace(stored.JarvisReason));
         db.Execute("UPDATE ClipsExperimentItem SET IdeaId = ? WHERE Id = ?", item.IdeaId, item.Id);

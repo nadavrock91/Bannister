@@ -139,10 +139,14 @@ public partial class ClipsExperimentPage
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Direction = Microsoft.Maui.Layouts.FlexDirection.Row, AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
         var menu = new List<(string Label, Func<Task> Action)>();
+        async Task MoveToSection(string section) {
+            var result = await _service.ReorganizeExperimentsAsync(_auth.CurrentUsername, item.ExperimentId, _track,
+                [new(item.Id, section, 1)], manualMove: true);
+            await RefreshExperimentTabsAsync();
+            if (result.UpNextOverflow > 0) await DisplayAlert("Up Next limit", $"{result.UpNextOverflow} experiment(s) overflowed to Do Eventually.", "OK");
+        }
         async Task Move(string placement) {
-            await PlaceExperimentInQueueAsync(item, upNextLimit, placement,
-                parked: placement == ClipsExperimentQueuePlacement.Eventually);
-            await RefreshAsync();
+            await MoveToSection(placement == ClipsExperimentQueuePlacement.UpNext ? "upNext" : "doEventually");
         }
         async Task ChangeStatus(string status) {
             item.Status = status; await _service.SaveExperimentItemAsync(item); await RefreshAsync();
@@ -179,10 +183,12 @@ public partial class ClipsExperimentPage
             if (!item.IsDuplicate && (item.Status is ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.NotYetRun))
                 actions.Children.Add(SmallExperimentButton("Complete", () => ChangeStatus(ClipsExperimentItemStatus.Completed)));
             actions.Children.Add(SmallExperimentButton("Edit", () => EditExperimentItemAsync(item)));
+            menu.Add(("Move to Up Next", () => MoveToSection("upNext")));
+            menu.Add(("Move to Do Eventually", () => MoveToSection("doEventually")));
+            menu.Add(("Move to Not Yet Run", () => MoveToSection("notYetRun")));
+            menu.Add(("Move to Not relevant", () => MoveToSection("notRelevant")));
             menu.Add(("Duplicate", () => DuplicateExperimentItemAsync(item)));
-            if (queued) menu.Add(("Remove from Queue", () => ChangeStatus(ClipsExperimentItemStatus.NotYetRun)));
-            if (item.Status is ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.Completed)
-                menu.Add(("Move to Not Yet Run", () => ChangeStatus(ClipsExperimentItemStatus.NotYetRun)));
+            if (queued) menu.Add(("Remove from Queue", () => MoveToSection("notYetRun")));
             menu.Add(("Edit dates", () => EditExperimentDatesAsync(item)));
             if (NormalizeExperimentMode(item.Mode) == "Dynamic" && !item.IsDuplicate &&
                 (item.Status == ClipsExperimentItemStatus.Running || queued && item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext)) {
