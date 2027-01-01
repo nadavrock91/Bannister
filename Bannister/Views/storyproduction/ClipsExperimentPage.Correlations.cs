@@ -37,6 +37,15 @@ public partial class ClipsExperimentPage
         }
         else _content.Children.Add(new Label { Text = "View only on this device. Update observations on your primary device.", FontSize = 14 }
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2));
+        // Reorder retained cards only when the tab is reopened, never while tapping.
+        ViewState.OnActivate = () => {
+            var sorted = cards.Children.OfType<View>().OrderByDescending(v => (v.BindingContext as ClipsSuspectedCorrelation)?.UpdatedAtUtc)
+                .ThenByDescending(v => (v.BindingContext as ClipsSuspectedCorrelation)?.Id).ToList();
+            for (int index = 0; index < sorted.Count; index++) {
+                if (ReferenceEquals(cards.Children[index], sorted[index])) continue;
+                cards.Children.Remove(sorted[index]); cards.Children.Insert(index, sorted[index]);
+            }
+        };
         // Order is read only on tab opening/refresh. Updates never move existing cards.
         var rows = await MeasureLoadAsync("load track correlations", () => _service.GetCorrelationsAsync(_auth.CurrentUsername, experiment.Id));
         empty.IsVisible = rows.Count == 0;
@@ -54,6 +63,7 @@ public partial class ClipsExperimentPage
         VerticalStackLayout cards, Label empty)
     {
         var row = initial;
+        View? card = null;
         var textLabel = MediaDialogs.Label(_redact(row.Text), ThemeKey.CardText1, 17);
         var ratio = MediaDialogs.Label("", ThemeKey.CardText1, 15);
         var dates = MediaDialogs.Label("", ThemeKey.CardText2, 13);
@@ -62,6 +72,7 @@ public partial class ClipsExperimentPage
         void Update(ClipsSuspectedCorrelation saved)
         {
             row = saved;
+            if (card != null) card.BindingContext = saved;
             textLabel.Text = _redact(row.Text);
             long total = (long)row.Happened + row.DidNotHappen;
             ratio.Text = total == 0 ? "Happened 0 of 0 (no observations yet)" :
@@ -99,7 +110,7 @@ public partial class ClipsExperimentPage
             controls[happened] = (count, plus, minus);
             body.Children.Add(counter);
         }
-        var card = MakeCard(body);
+        card = MakeCard(body);
         if (!_service.IsReadOnly)
         {
             var edit = MakeButton("Edit text", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);

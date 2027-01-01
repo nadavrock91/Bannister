@@ -12,6 +12,15 @@ public class ClipsExperimentService
 
     private readonly DatabaseService _db;
     private bool _initialized;
+    // In-memory notifications only: view caches can discard hidden snapshots after a write.
+    public sealed record DataChange(string Kind, int? ExperimentId = null, string? Track = null, int? ItemId = null);
+    public event Action<DataChange>? DataChanged;
+    private IDisposable ObserveWrite(string kind, Func<int?>? parent = null, string? track = null, int? itemId = null) =>
+        new WriteNotification(() => DataChanged?.Invoke(new(kind, parent?.Invoke(), track, itemId)));
+    private sealed class WriteNotification(Action notify) : IDisposable
+    {
+        public void Dispose() => notify();
+    }
 
     public ClipsExperimentService(DatabaseService db) => _db = db;
     public bool IsReadOnly => _db.IsReadOnly;
@@ -214,6 +223,7 @@ public class ClipsExperimentService
 
     public async Task SaveExperimentAsync(ClipsExperiment experiment)
     {
+        using var notification = ObserveWrite("root", () => experiment.Id, track: experiment.Track);
         VideoExperimentTracks.Validate(experiment.Track);
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
@@ -235,6 +245,7 @@ public class ClipsExperimentService
 
     public async Task SavePostAsync(ClipsPost post)
     {
+        using var notification = ObserveWrite("post", () => post.ExperimentId);
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Posts are read-only on this device.");
         if (post.VideoLengthSeconds < 0) throw new ArgumentOutOfRangeException(nameof(post.VideoLengthSeconds));
         await InitAsync();
@@ -266,6 +277,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var post = await conn.FindAsync<ClipsPost>(id);
+        using var notification = ObserveWrite("post", () => post?.ExperimentId);
         if (post != null)
             await conn.DeleteAsync(post);
     }
@@ -282,6 +294,7 @@ public class ClipsExperimentService
 
     public async Task<ClipsSuspectedCorrelation> SaveCorrelationTextAsync(string username, int experimentId, int id, string text)
     {
+        using var notification = ObserveWrite("correlation", () => experimentId);
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Suspected correlations are read-only on this device.");
         if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Enter a suspicion.", nameof(text));
         await InitAsync();
@@ -312,6 +325,7 @@ public class ClipsExperimentService
     public async Task<ClipsSuspectedCorrelation> UpdateCorrelationCounterAsync(string username, int experimentId, int id,
         bool happened, int value, bool adjust = false)
     {
+        using var notification = ObserveWrite("correlation", () => experimentId);
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Counters are read-only on this device.");
         if (adjust ? value is not (-1 or 1) : value < 0) throw new ArgumentOutOfRangeException(nameof(value));
         await InitAsync();
@@ -332,6 +346,7 @@ public class ClipsExperimentService
 
     public async Task DeleteCorrelationAsync(string username, int experimentId, int id)
     {
+        using var notification = ObserveWrite("correlation", () => experimentId);
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Suspected correlations are read-only on this device.");
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
@@ -350,6 +365,7 @@ public class ClipsExperimentService
 
     public async Task SaveDataPointAsync(ClipsDataPoint dataPoint)
     {
+        using var notification = ObserveWrite("point", () => dataPoint.ExperimentId);
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         if (dataPoint.Id == 0)
@@ -363,6 +379,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var dataPoint = await conn.FindAsync<ClipsDataPoint>(id);
+        using var notification = ObserveWrite("point", () => dataPoint?.ExperimentId);
         if (dataPoint != null)
             await conn.DeleteAsync(dataPoint);
     }
@@ -496,6 +513,7 @@ public class ClipsExperimentService
 
     public async Task SavePromptAsync(ClipsExperimentPrompt prompt)
     {
+        using var notification = ObserveWrite("prompt", itemId: prompt.ExperimentItemId);
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
@@ -505,6 +523,7 @@ public class ClipsExperimentService
 
     public async Task DeletePromptAsync(ClipsExperimentPrompt prompt)
     {
+        using var notification = ObserveWrite("prompt", itemId: prompt.ExperimentItemId);
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiment prompts are read-only on this device.");
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
@@ -536,6 +555,7 @@ public class ClipsExperimentService
     public async Task SaveQueueSettingsAsync(ClipsExperimentQueueSettings settings,
         string track = VideoExperimentTracks.VisualStories)
     {
+        using var notification = ObserveWrite("queue", track: track);
         await InitAsync();
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Video Experiments is read-only on this device.");
         var conn = await _db.GetConnectionAsync();
@@ -668,6 +688,7 @@ public class ClipsExperimentService
         bool parked,
         bool atTopOfEventually = false)
     {
+        using var notification = ObserveWrite("item", () => experimentId);
         var lists = await BalanceQueueAsync(username, experimentId, upNextLimit);
         if (item.Id != 0)
         {
@@ -757,6 +778,7 @@ public class ClipsExperimentService
 
     public async Task SaveExperimentItemAsync(ClipsExperimentItem experimentItem)
     {
+        using var notification = ObserveWrite("item", () => experimentItem.ExperimentId);
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException("Experiments are read-only on this device.");
@@ -796,6 +818,7 @@ public class ClipsExperimentService
     public async Task ApplyRevisedStepsAsync(ClipsExperimentItem item, string description,
         IReadOnlyDictionary<string, string> stepTextChanges)
     {
+        using var notification = ObserveWrite("item", () => item.ExperimentId);
         if (_db.IsReadOnly) throw new ReadOnlyDatabaseException(
             "Experiment steps are read-only on this device.");
         await InitAsync();
@@ -823,6 +846,7 @@ public class ClipsExperimentService
         ClipsExperimentItem source,
         string newTitle)
     {
+        using var notification = ObserveWrite("item", () => source.ExperimentId);
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Duplication is read-only on this device.");
         await InitAsync();
         var title = newTitle.ReplaceLineEndings("\n").Trim();
@@ -884,6 +908,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
+        using var notification = ObserveWrite("item", () => experimentItem?.ExperimentId);
         if (experimentItem != null)
         {
             await conn.ExecuteAsync("DELETE FROM clips_experiment_prompts WHERE ExperimentItemId = ?", id);
@@ -896,6 +921,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
+        using var notification = ObserveWrite("item", () => experimentItem?.ExperimentId);
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.Completed;
         experimentItem.IsDuplicate = false;
@@ -907,6 +933,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
+        using var notification = ObserveWrite("item", () => experimentItem?.ExperimentId);
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
         await conn.UpdateAsync(experimentItem);
@@ -924,6 +951,7 @@ public class ClipsExperimentService
 
     public async Task SavePlatformAsync(ClipsExperimentPlatform platform)
     {
+        using var notification = ObserveWrite("platform", () => platform.ExperimentId);
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         if (platform.Id == 0)
@@ -937,6 +965,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var platform = await conn.FindAsync<ClipsExperimentPlatform>(id);
+        using var notification = ObserveWrite("platform", () => platform?.ExperimentId);
         if (platform != null)
             await conn.DeleteAsync(platform);
         var data = await conn.Table<ClipsPostPlatformData>()
@@ -961,6 +990,7 @@ public class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         var post = await conn.FindAsync<ClipsPost>(data.PostId);
+        using var notification = ObserveWrite("metrics", () => post?.ExperimentId);
         var platform = await conn.FindAsync<ClipsExperimentPlatform>(data.PlatformId);
         if (post == null || platform == null || post.ExperimentId != platform.ExperimentId)
             throw new InvalidOperationException("Choose a platform from this track.");

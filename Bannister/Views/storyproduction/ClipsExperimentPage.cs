@@ -12,46 +12,49 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private readonly ClipsExperimentService _service;
     private readonly AuthService _auth;
     private Grid _root = null!;
-    private VerticalStackLayout _content = null!;
-    private ScrollView _contentScroll = null!;
+    private VerticalStackLayout _content { get => ViewState._content; set => ViewState._content = value; }
+    private ScrollView _contentScroll { get => ViewState._contentScroll; set => ViewState._contentScroll = value; }
     private HorizontalStackLayout _tabs = null!;
-    private Editor _nameEntry = null!;
-    private Editor _totalPostsEntry = null!;
-    private Editor _titleEntry = null!;
-    private Editor _conceptEntry = null!;
-    private DatePicker _datePicker = null!;
-    private List<ClipsExperimentPlatform> _platforms = new();
-    private List<ClipsExperimentItem> _experimentItems = new();
+    private Editor _nameEntry { get => ViewState._nameEntry; set => ViewState._nameEntry = value; }
+    private Editor _totalPostsEntry { get => ViewState._totalPostsEntry; set => ViewState._totalPostsEntry = value; }
+    private Editor _titleEntry { get => ViewState._titleEntry; set => ViewState._titleEntry = value; }
+    private Editor _conceptEntry { get => ViewState._conceptEntry; set => ViewState._conceptEntry = value; }
+    private DatePicker _datePicker { get => ViewState._datePicker; set => ViewState._datePicker = value; }
+    private List<ClipsExperimentPlatform> _platforms { get => ViewState._platforms; set => ViewState._platforms = value; }
+    private List<ClipsExperimentItem> _experimentItems { get => ViewState._experimentItems; set => ViewState._experimentItems = value; }
     private readonly HashSet<string> _expandedPostGroups = new();
     private readonly HashSet<string> _expandedExperimentSections = new();
     private readonly HashSet<int> _expandedExperimentPrompts = new();
     private readonly HashSet<string> _expandedPromptSteps = new(StringComparer.Ordinal);
-    private Dictionary<int, List<ClipsExperimentPrompt>> _promptEntriesByItem = new();
-    private readonly HashSet<int> _selectedPostIds = new();
-    private Button? _assignSelectedPostsButton;
-    private VerticalStackLayout? _experimentSummaryContainer;
-    private bool _postSelectionMode;
-    private string _activeTab = "Posts";
+    private Dictionary<int, List<ClipsExperimentPrompt>> _promptEntriesByItem { get => ViewState._promptEntriesByItem; set => ViewState._promptEntriesByItem = value; }
+    private HashSet<int> _selectedPostIds { get => ViewState._selectedPostIds; set => ViewState._selectedPostIds = value; }
+    private Button? _assignSelectedPostsButton { get => ViewState._assignSelectedPostsButton; set => ViewState._assignSelectedPostsButton = value; }
+    private VerticalStackLayout? _experimentSummaryContainer { get => ViewState._experimentSummaryContainer; set => ViewState._experimentSummaryContainer = value; }
+    private bool _postSelectionMode { get => ViewState._postSelectionMode; set => ViewState._postSelectionMode = value; }
+    private string _activeTab { get => ViewState._activeTab; set => ViewState._activeTab = value; }
     private bool _busy;
     private bool _refreshing;
-    private readonly Dictionary<(string Track, string Tab), double> _viewScroll = new();
-    private string _renderedTrack = "", _renderedTab = "";
-    private ContentView? _postSummaryRegion, _postListRegion, _postAveragesRegion;
-    private List<ClipsPost> _visiblePosts = [];
-    private List<ClipsExperimentItem> _visiblePostExperiments = [];
-    private event Action? PostSelectionChanged;
+    private string _renderedTrack = "";
+    private ContentView? _postSummaryRegion { get => ViewState._postSummaryRegion; set => ViewState._postSummaryRegion = value; }
+    private ContentView? _postListRegion { get => ViewState._postListRegion; set => ViewState._postListRegion = value; }
+    private ContentView? _postAveragesRegion { get => ViewState._postAveragesRegion; set => ViewState._postAveragesRegion = value; }
+    private List<ClipsPost> _visiblePosts { get => ViewState._visiblePosts; set => ViewState._visiblePosts = value; }
+    private List<ClipsExperimentItem> _visiblePostExperiments { get => ViewState._visiblePostExperiments; set => ViewState._visiblePostExperiments = value; }
     private bool _returningFromConsult;
-    private string _track = VideoExperimentTracks.VisualStories;
+    private string _track { get => ViewState._track; set => ViewState._track = value; }
     private Picker _trackPicker = null!;
     private string TrackLabel => VideoExperimentTracks.Label(_track);
     private string TrackContext(string text) => _redact($"Video Experiments - track: {TrackLabel}. Use only this track's evidence.\n\n{text}");
-    private Func<string, string> _redact = text => text;
-    private List<ClipsPost> _cachedPosts = [];
-    private Dictionary<int, List<ClipsPostPlatformData>> _cachedPlatformData = [];
+    private Func<string, string> _redact { get => ViewState._redact; set => ViewState._redact = value; }
+    private List<ClipsPost> _cachedPosts { get => ViewState._cachedPosts; set => ViewState._cachedPosts = value; }
+    private Dictionary<int, List<ClipsPostPlatformData>> _cachedPlatformData { get => ViewState._cachedPlatformData; set => ViewState._cachedPlatformData = value; }
     private readonly HashSet<int> _expandedExperimentPosts = [];
 
-    private void RestoreScroll(double y) => Dispatcher.Dispatch(async () =>
-    { await Task.Yield(); await _contentScroll.ScrollToAsync(0, y, false); });
+    private void RestoreScroll(double y)
+    {
+        var scroll = _contentScroll;
+        Dispatcher.Dispatch(async () => await RestoreScrollSafelyAsync(scroll, y, CancellationToken.None));
+    }
 
     private View ExperimentLabelCell(ClipsExperimentItem item, bool outlier)
     {
@@ -87,7 +90,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return $"Exp {item.Number} · {name}" + (outlier ? " · outlier" : "");
     }
 
-    private View WideGrid(View grid)
+    private View WideGrid(View grid, bool containsVerticalList = false)
     {
         // The rows have natural height inside the one vertical page scroll. This viewer
         // owns horizontal scrolling only; no fixed height or nested vertical viewport.
@@ -104,6 +107,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             double delta = properties.MouseWheelDelta;
             bool across = properties.IsHorizontalMouseWheel ||
                 (args.KeyModifiers & global::Windows.System.VirtualKeyModifiers.Shift) != 0;
+            // Keep a wheel event consumed by the virtual list inside its own viewport.
+            if (!across && containsVerticalList && args.Handled) return;
             if (across)
                 wide.ChangeView(Math.Clamp(wide.HorizontalOffset + (properties.IsHorizontalMouseWheel ? delta : -delta),
                     0, wide.ScrollableWidth), null, null, true);
@@ -151,7 +156,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             toggle.Text = $"{(expanded ? "▼" : "▶")} Posts ({posts.Count})";
             if (expanded && !built)
             {
-                foreach (var post in posts) details.Children.Add(BuildPostCard(post, _experimentItems, _cachedPlatformData));
+                if (posts.Count > 0) details.Children.Add(VirtualRows(posts, post => BuildPostCard(post, _experimentItems, _cachedPlatformData), 250));
                 if (posts.Count == 0) details.Children.Add(new Label { Text = "No posts recorded yet." }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText2));
                 built = true;
             }
@@ -183,14 +188,19 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     {
         base.OnAppearing();
         _pageVisible = true;
+        if (_pageLifetime.IsCancellationRequested) { _pageLifetime.Dispose(); _pageLifetime = new(); }
+        _service.DataChanged -= OnVideoDataChanged;
+        _service.DataChanged += OnVideoDataChanged;
         // Keep unsaved experiment fields and popup editors intact across the round trip.
         if (_returningFromConsult) { _returningFromConsult = false; return; }
+        InvalidateCachedTabs();
         await RefreshAsync();
     }
 
     protected override void OnDisappearing()
     {
-        _pageVisible = false; _loads.Cancel();
+        _pageVisible = false; _loads.Cancel(); _pageLifetime.Cancel();
+        _service.DataChanged -= OnVideoDataChanged;
         base.OnDisappearing();
     }
 
@@ -231,7 +241,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             Content = _content
         };
-        _root.Add(_contentScroll, 0, 2);
+        _tabHost = new Grid();
+        _tabHost.Children.Add(_contentScroll);
+        _root.Add(_tabHost, 0, 2);
         BuildLoadingHost();
     }
 
@@ -257,7 +269,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
     }
 
-    private Task RefreshAsync() => RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false);
+    private Task RefreshAsync() => RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
 
     private async Task BuildRequestedContentAsync()
     {
@@ -270,6 +282,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }
         var experiment = await MeasureLoadAsync("load selected track", () => _service.GetActiveExperimentAsync(_track));
         if (experiment == null) { BuildCreateExperimentSection(); return; }
+        ViewState.ParentId = experiment.Id;
         _platforms = await MeasureLoadAsync("load track platforms", () => _service.GetPlatformsAsync(experiment.Id));
         _redact = await MeasureLoadAsync("privacy names and matcher", () => ConsultJarvisFlow.RedactorAsync(this, _auth.CurrentUsername));
         bool videoTab = _activeTab is "Posts" or "Experiments";
@@ -501,7 +514,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 summaryRows[row].HasOutlier) : null)
             .WithCellPadding(7)
             .WithFontSize(12, 12)
-            .WithPageSize(0)
+            .WithPageSize(25)
             .WithSortableNumberColumn("Experiment", index => summaryRows[index].Experiment.Number)
             .WithSortableDateColumn("Dates", index =>
                 summaryRows[index].Experiment.StartDate ?? summaryRows[index].Experiment.EndDate)
@@ -831,7 +844,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 foreach (var post in posts)
                     _selectedPostIds.Add(post.Id);
-                PostSelectionChanged?.Invoke();
+                ViewState.SelectionChanged?.Invoke();
                 UpdateAssignSelectedPostsButton();
                 await Task.CompletedTask;
             };
@@ -977,7 +990,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             header.Text = $"{(isExpanded ? "▼" : "▶")} {compactTitle} ({posts.Count})";
             if (isExpanded && !built)
             {
-                foreach (var post in posts) details.Children.Add(BuildPostCard(post, experimentItems, platformDataByPost));
+                if (posts.Count > 0) details.Children.Add(VirtualRows(posts, post => BuildPostCard(post, experimentItems, platformDataByPost), 250));
                 built = true;
             }
             details.IsVisible = isExpanded;
@@ -1188,12 +1201,13 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 IsChecked = _selectedPostIds.Contains(post.Id),
                 VerticalOptions = LayoutOptions.Start
             };
+            var selectionOwner = ViewState;
             void SyncSelection() {
-                bool selected = _selectedPostIds.Contains(post.Id);
+                bool selected = selectionOwner._selectedPostIds.Contains(post.Id);
                 if (checkBox.IsChecked != selected) checkBox.IsChecked = selected;
             }
-            checkBox.Loaded += (_, _) => PostSelectionChanged += SyncSelection;
-            checkBox.Unloaded += (_, _) => PostSelectionChanged -= SyncSelection;
+            checkBox.Loaded += (_, _) => selectionOwner.SelectionChanged += SyncSelection;
+            checkBox.Unloaded += (_, _) => selectionOwner.SelectionChanged -= SyncSelection;
             checkBox.CheckedChanged += (_, args) =>
             {
                 if (args.Value)

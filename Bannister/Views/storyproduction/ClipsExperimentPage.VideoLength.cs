@@ -174,36 +174,54 @@ public partial class ClipsExperimentPage
         Dictionary<int, List<ClipsPostPlatformData>> platformData)
     {
         var ordered = posts.OrderByDescending(p => p.PostedDate).ThenByDescending(p => p.Id).ToList();
-        var rows = ordered.Select(post => new List<string> { _redact(post.Title), _redact(post.Concept),
-            VideoPostLength.Format(post.VideoLengthSeconds), post.PostedDate.ToString("dd MMM yyyy"),
-            FindExperimentForPost(post, items) is { } item ? $"Exp {item.Number}" : "Unassigned" }).ToList();
-        var grid = DataGridView.Create(new List<string> { "Post", "Concept", "Length", "Date", "Experiment" }, rows)
-            .WithHeaderStyle(ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText)
-            .WithAlternateRowColor(AppColors.Get(ThemeKey.RowAltBackground))
-            .WithColumnWidths(90, 230).WithWrappedColumn("Post", 230).WithWrappedColumn("Concept", 230)
-            .WithFontSize(13, 13).WithPageSize(0)
-            .WithSortableNumberColumn("Length", index => ordered[index].VideoLengthSeconds)
-            .WithSortableDateColumn("Date", index => ordered[index].PostedDate)
-            .WithCellView((row, column) => {
-                if (column != 0) return null;
-                var button = MakeButton(_redact(ordered[row].Title), ThemeKey.CardBackground, ThemeKey.CardText1);
-                button.Clicked += (_, _) => {
-                    ViewportPopupHandle? popup = null;
-                    var close = MakeButton("Close", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
-                    close.Clicked += (_, _) => popup?.Close();
-                    popup = ViewportPopup.Show(this, BuildPostCard(ordered[row], items, platformData), close,
-                        MediaDialogs.Label("Post details", ThemeKey.CardText1, 18), 850, 740);
-                };
-                return button;
-            }).Build();
-        ObservePost(grid.GridView, changed => {
-            int index = ordered.FindIndex(post => post.Id == changed.Id);
-            if (index < 0) return;
-            ordered[index].VideoLengthSeconds = changed.VideoLengthSeconds;
-            ordered[index].PostedDate = changed.PostedDate;
-            grid.UpdateOriginalCellDisplay(index, 2, VideoPostLength.Format(changed.VideoLengthSeconds));
-            grid.UpdateOriginalCellDisplay(index, 3, changed.PostedDate.ToString("dd MMM yyyy"));
+        void Details(ClipsPost post) {
+            ViewportPopupHandle? popup = null;
+            var close = MakeButton("Close", ThemeKey.NeutralButtonBackground, ThemeKey.NeutralButtonText);
+            close.Clicked += (_, _) => popup?.Close();
+            popup = ViewportPopup.Show(this, BuildPostCard(post, items, platformData), close,
+                MediaDialogs.Label("Post details", ThemeKey.CardText1, 18), 850, 740);
+        }
+        var list = VirtualRows(ordered, post => {
+            var row = new Grid { Padding = 6, ColumnSpacing = 8, ColumnDefinitions = {
+                new(new GridLength(230)), new(new GridLength(230)), new(new GridLength(100)),
+                new(new GridLength(135)), new(new GridLength(120)) } };
+            var title = MakeButton(_redact(post.Title), ThemeKey.CardBackground, ThemeKey.CardText1);
+            title.FontSize = 13; title.LineBreakMode = LineBreakMode.TailTruncation;
+            title.Clicked += (_, _) => Details(post);
+            row.Add(title, 0);
+            row.Add(new Label { Text = _redact(post.Concept), FontSize = 13, MaxLines = 2,
+                LineBreakMode = LineBreakMode.TailTruncation }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1), 1);
+            var length = MediaDialogs.Label(VideoPostLength.Format(post.VideoLengthSeconds), ThemeKey.CardText1, 13);
+            var date = MediaDialogs.Label(post.PostedDate.ToString("dd MMM yyyy"), ThemeKey.CardText1, 13);
+            row.Add(length, 2); row.Add(date, 3);
+            row.Add(MediaDialogs.Label(FindExperimentForPost(post, items) is { } item ? $"Exp {item.Number}" : "Unassigned", ThemeKey.CardText1, 13), 4);
+            ObservePost(row, changed => {
+                if (changed.Id != post.Id) return;
+                post.VideoLengthSeconds = changed.VideoLengthSeconds; post.PostedDate = changed.PostedDate;
+                length.Text = VideoPostLength.Format(changed.VideoLengthSeconds);
+                date.Text = changed.PostedDate.ToString("dd MMM yyyy");
+            });
+            return row;
         });
-        return WideGrid(grid.GridView);
+        var header = new Grid { ColumnSpacing = 8, Padding = 6, ColumnDefinitions = {
+            new(new GridLength(230)), new(new GridLength(230)), new(new GridLength(100)),
+            new(new GridLength(135)), new(new GridLength(120)) } };
+        int sortColumn = 3; bool descending = true;
+        var captions = new[] { "Post", "Concept", "Length", "Date", "Experiment" };
+        for (int n = 0; n < captions.Length; n++) {
+            int column = n;
+            var button = MakeButton(captions[n] + " ?", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+            button.FontSize = 12;
+            button.Clicked += (_, _) => {
+                descending = sortColumn == column ? !descending : false; sortColumn = column;
+                Func<ClipsPost, IComparable> key = column switch {
+                    0 => p => _redact(p.Title), 1 => p => _redact(p.Concept),
+                    2 => p => p.VideoLengthSeconds ?? -1, 3 => p => p.PostedDate,
+                    _ => p => FindExperimentForPost(p, items)?.Number ?? -1 };
+                list.ItemsSource = descending ? ordered.OrderByDescending(key).ToList() : ordered.OrderBy(key).ToList();
+            };
+            header.Add(button, n);
+        }
+        return WideGrid(new VerticalStackLayout { WidthRequest = 875, Spacing = 0, Children = { header, list } }, containsVerticalList: true);
     }
 }
