@@ -43,6 +43,9 @@ public class ClipsDataPoint
     public int ExperimentId { get; set; }
     public string Text { get; set; } = "";
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
+    public int? MigratedPointId { get; set; }
+    public string? MigratedGameId { get; set; }
+    public DateTime? MigratedAtUtc { get; set; }
 }
 
 public class ClipsExperimentItem

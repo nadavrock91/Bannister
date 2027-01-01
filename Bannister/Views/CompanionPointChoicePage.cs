@@ -136,7 +136,7 @@ internal sealed class CompanionPointChoicePage : ModeThemedPage
             {
                 bool isPrivate = privateNames.Any(name => !string.IsNullOrWhiteSpace(name) &&
                     query.Contains(name, StringComparison.OrdinalIgnoreCase));
-                results.Children.Add(ChoiceButton(isPrivate ? "Create private category" : $"Create '{query}'", query));
+                results.Children.Add(ChoiceButton(isPrivate ? $"Create private {title.ToLowerInvariant()}" : $"Create '{query}'", query));
             }
         }
 

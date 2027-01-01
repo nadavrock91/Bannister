@@ -70,7 +70,7 @@ namespace Bannister.Services
 
         public static event Action<Game, Game>? GameUpdated;
 
-        public async Task<Game> CreateGameAsync(string username, string displayName)
+        public async Task<Game> CreateGameAsync(string username, string displayName, int? visibility = null)
         {
             var conn = await _db.GetConnectionAsync();
             string gameId = displayName.ToLowerInvariant().Replace(" ", "_").Replace("-", "_");
@@ -85,6 +85,7 @@ namespace Bannister.Services
                 Username = username,
                 GameId = gameId,
                 DisplayName = displayName,
+                GameVisibility = visibility ?? 1,
                 SortOrder = sortOrder,
                 IsActive = true,
                 UseEscalationCaps = escalationSetting != "0",

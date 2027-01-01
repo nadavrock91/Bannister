@@ -11,7 +11,7 @@ public partial class ClipsExperimentPage
     private sealed class ExperimentCatalog
     {
         public List<ClipsExperimentItem> Items = [], Unrun = [], UpNext = [], Eventually = [], Queued = [];
-        public List<ClipsDataPoint> Points = [];
+        public List<CompanionDataPoint> Points = [];
         public List<ClipsPost> Posts = [];
         public ClipsExperimentQueueSettings Settings = new();
         public int Limit;
@@ -21,7 +21,7 @@ public partial class ClipsExperimentPage
         Dictionary<int, List<ClipsExperimentPrompt>> Prompts, ClipsExperimentQueueSettings Settings,
         List<ClipsExperimentItem> UpNext, List<ClipsExperimentItem> Eventually,
         List<ClipsPost> Posts, Dictionary<int, List<ClipsPostPlatformData>> Metrics,
-        List<ClipsExperimentPlatform> Platforms, List<ClipsDataPoint> Points);
+        List<ClipsExperimentPlatform> Platforms, List<CompanionDataPoint> Points);
 
     private async Task<ExperimentSnapshot> ReadExperimentSnapshotAsync(ClipsExperiment parent, bool reuseLoadedPosts = false)
     {

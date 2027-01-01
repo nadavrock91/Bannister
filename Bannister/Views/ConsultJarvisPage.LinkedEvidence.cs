@@ -7,7 +7,9 @@ public sealed record ConsultJarvisEvidenceQuery(string Username, ActivityDisplay
 
 public sealed partial class ConsultJarvisPage
 {
-    private string PromptContext => _draft.LinkedEvidence.AppendTo(_draft.Context, _request.InputTitle, _draft.Input);
+    private string PromptContext => (_draft.LinkedEvidence with {
+        Sections = _draft.LinkedEvidence.Sections.Concat(_draft.ContextLinkSections).ToList()
+    }).AppendTo(_draft.Context, _request.InputTitle, _draft.Input);
 
     private void ValidateCallerInput()
     {
@@ -17,14 +19,16 @@ public sealed partial class ConsultJarvisPage
 
     private async Task LoadLinkedEvidenceAsync(bool refresh = false)
     {
+        await LoadContextLinksAsync();
         if (_request.EvidenceProvider == null) { _draft.LinkedEvidence = new([]); _draft.LinkedEvidenceLoaded = false; return; }
-        if (!_draft.LinkedEvidenceLoaded || refresh) {
+        if (!_draft.LinkedEvidenceLoaded || refresh || _draft.LinkedEvidenceVersion != _request.EvidenceVersion) {
             if (_loading) _loadingStep.Text = "Loading linked page data…";
             else TraceAction("Loading linked page data");
             var evidence = await _request.EvidenceProvider(new(_request.Username, _mode));
             if (!await ConfirmCopyModeAsync(_mode)) throw new InvalidOperationException("Display mode changed while loading linked data.");
             _draft.LinkedEvidence = evidence;
             _draft.LinkedEvidenceLoaded = true;
+            _draft.LinkedEvidenceVersion = _request.EvidenceVersion;
         }
         var snapshot = _draft.LinkedEvidence;
         _draft.LinkedEvidence = snapshot with {
@@ -35,8 +39,9 @@ public sealed partial class ConsultJarvisPage
 
     private void RenderLinkedEvidence()
     {
-        if (_request.EvidenceProvider == null) return;
         _body.Children.Add(PageText("Linked data", 17));
+        RenderContextLinks();
+        if (_request.EvidenceProvider == null) return;
         foreach (var section in _draft.LinkedEvidence.Sections)
             _body.Children.Add(PageText($"{section.Label}: {section.ItemCount} included" +
                 (section.OmittedCount > 0 ? $" · {section.OmittedCount} omitted" : "")));

@@ -25,12 +25,16 @@ public sealed partial class ConsultJarvisPage
     {
         TraceAction("Checking evidence visibility before copying");
         using var timing = new ConsultJarvisTiming(extraction ? "extraction privacy notice" : "discussion privacy notice");
+        await LoadContextLinksAsync();
         if (_request.AllowEvidence) await RefreshEvidencePrivacyAsync(timing);
         else _visibility = new(0, 0, 0, 0);
         if (!await ConfirmCopyModeAsync(_mode)) return false;
-        int hidden = _visibility.Hidden + _draft.LinkedEvidence.HiddenItems;
+        int hidden = _visibility.Hidden + _draft.LinkedEvidence.HiddenItems + _contextLinks.Sum(l => l.Hidden);
         if (hidden == 0 && !FocusEvidenceRequested) return true;
         string message = _request.AllowEvidence ? _visibility.CopyNotice(_mode) : "";
+        int privateContext = _contextLinks.SelectMany(l => l.HiddenPrivateIds).Distinct().Count();
+        int publicContext = _contextLinks.SelectMany(l => l.HiddenPublicIds).Distinct().Count();
+        if (privateContext + publicContext > 0) message += $"\n\n{privateContext + publicContext} {(publicContext == 0 ? "private " : privateContext == 0 ? "public " : "")}points won't be included because you're in {ConsultJarvisVisibilitySummary.ModeName(_mode)} mode.";
         if (_request.EvidenceProvider != null) message += "\n\n" + LinkedPrivacyNotice;
         if (_draft.IncludeFocus)
             message += "\n\nFocus Context has no privacy filter. " + (extraction

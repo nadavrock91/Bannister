@@ -9,9 +9,11 @@ public partial class ClipsExperimentPage
     {
         if (_busy || _refreshing) return;
         try {
-            string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel,
-                new[] { "Add ideas with Jarvis", "Manage platforms\u2026" });
+            var choices = new List<string> { "Add ideas with Jarvis", "Manage platforms\u2026" };
+            if (!_service.IsReadOnly) choices.Add("Context Game for this track");
+            string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel, choices.ToArray());
             if (choice == "Add ideas with Jarvis") await AddIdeasWithJarvisAsync();
+            else if (choice == "Context Game for this track") await ChangeTrackContextGameAsync();
             else if (choice != null) await ShowManagePlatformsAsync();
         }
         catch (Exception ex) {

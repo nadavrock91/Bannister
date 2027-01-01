@@ -144,6 +144,7 @@ public static class MauiProgram
             return service;
         });
         builder.Services.AddSingleton<CompanionService>();
+        builder.Services.AddSingleton<ContextDataLinkService>();
         builder.Services.AddSingleton<AssetLibraryService>();
         builder.Services.AddSingleton<AssetThumbnailService>();
         builder.Services.AddSingleton<MusicProductionService>();

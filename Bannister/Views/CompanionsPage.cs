@@ -1096,7 +1096,7 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
 
     private CompanionDataPointEditPage(CompanionDataPoint? point, List<Game> games,
         List<string> categories, IReadOnlyList<CompanionDataPoint> knownPoints,
-        IReadOnlySet<string> privateActivityNames, PrivacyModeService privacy, string username, string? initialGameId, string? initialCategory)
+        IReadOnlySet<string> privateActivityNames, PrivacyModeService privacy, string username, string? initialGameId, string? initialCategory, bool lockGame)
     {
         Title = point == null ? "Add Data Point" : "Edit Data Point";
         var titleLabel = (new Label
@@ -1184,6 +1184,7 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
         {
             if (selectedCategory != null) ActivityNameView.ShowFullName(this, selectedCategory);
         };
+        gamePicker.IsEnabled = !lockGame;
         gamePicker.Clicked += async (_, _) =>
         {
             var choice = await CompanionPointChoicePage.ShowAsync(Navigation, "Game", gameChoices, selectedGameId, privacy, username);
@@ -1281,10 +1282,10 @@ internal sealed class CompanionDataPointEditPage : ModeThemedPage
     public static async Task<CompanionDataPointEditResult?> ShowAsync(
         INavigation navigation, CompanionDataPoint? point, List<Game> games, List<string> categories,
         IReadOnlyList<CompanionDataPoint> knownPoints, IReadOnlySet<string> privateActivityNames,
-        PrivacyModeService privacy, string username, string? initialGameId = null, string? initialCategory = null)
+        PrivacyModeService privacy, string username, string? initialGameId = null, string? initialCategory = null, bool lockGame = false)
     {
         var page = new CompanionDataPointEditPage(point, games, categories, knownPoints,
-            privateActivityNames, privacy, username, initialGameId, initialCategory);
+            privateActivityNames, privacy, username, initialGameId, initialCategory, lockGame);
         await navigation.PushModalAsync(page);
         return await page._completion.Task;
     }

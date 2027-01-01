@@ -11,6 +11,9 @@ public partial class ClipsExperimentService
     public const double ViralOutlierTotalShareThreshold = 0.5d;
 
     private readonly DatabaseService _db;
+    private readonly CompanionService? _companions;
+    private readonly ContextDataLinkService? _contextLinks;
+    private readonly PrivacyModeService? _privacy;
     private bool _initialized;
     // In-memory notifications only: view caches can discard hidden snapshots after a write.
     public sealed record DataChange(string Kind, int? ExperimentId = null, string? Track = null, int? ItemId = null);
@@ -22,7 +25,9 @@ public partial class ClipsExperimentService
         public void Dispose() => notify();
     }
 
-    public ClipsExperimentService(DatabaseService db) => _db = db;
+    public ClipsExperimentService(DatabaseService db, CompanionService? companions = null,
+        ContextDataLinkService? contextLinks = null, PrivacyModeService? privacy = null)
+    { _db = db; _companions = companions; _contextLinks = contextLinks; _privacy = privacy; }
     public bool IsReadOnly => _db.IsReadOnly;
 
     public async Task InitAsync()
@@ -135,6 +140,9 @@ public partial class ClipsExperimentService
         var conn = await _db.GetConnectionAsync();
         // Inspect secondary snapshots without ever repairing or creating schema.
         return (await conn.GetTableInfoAsync("ClipsPost")).Any(c => c.Name == "VideoLengthSeconds") &&
+            (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedPointId") &&
+            (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedGameId") &&
+            (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedAtUtc") &&
             (await conn.GetTableInfoAsync("video_experiment_correlations")).Any(c => c.Name == "LastCounterUpdateUtc") &&
             (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "Number") &&
@@ -353,35 +361,11 @@ public partial class ClipsExperimentService
         await conn.RunInTransactionAsync(db => db.Delete(FindCorrelation(db, username, experimentId, id)));
     }
 
-    public async Task<List<ClipsDataPoint>> GetDataPointsAsync(string username, int experimentId)
+    public async Task<List<CompanionDataPoint>> GetDataPointsAsync(string username, int experimentId)
     {
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        return await conn.Table<ClipsDataPoint>()
-            .Where(item => item.Username == username && item.ExperimentId == experimentId)
-            .OrderByDescending(item => item.CreatedDate)
-            .ToListAsync();
-    }
-
-    public async Task SaveDataPointAsync(ClipsDataPoint dataPoint)
-    {
-        using var notification = ObserveWrite("point", () => dataPoint.ExperimentId);
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        if (dataPoint.Id == 0)
-            await conn.InsertAsync(dataPoint);
-        else
-            await conn.UpdateAsync(dataPoint);
-    }
-
-    public async Task DeleteDataPointAsync(int id)
-    {
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        var dataPoint = await conn.FindAsync<ClipsDataPoint>(id);
-        using var notification = ObserveWrite("point", () => dataPoint?.ExperimentId);
-        if (dataPoint != null)
-            await conn.DeleteAsync(dataPoint);
+        var game = await GetContextGameIdAsync(username, experimentId);
+        return game == null ? [] : await ContextLinks.ReadGamePointsAsync(username, game,
+            (_privacy ?? new PrivacyModeService()).GetDisplayMode(username));
     }
 
     public async Task<List<ClipsExperimentItem>> GetExperimentItemsAsync(string username, int experimentId)

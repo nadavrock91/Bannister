@@ -34,7 +34,9 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     bool PreferDirect = false, string? DirectInstructions = null, bool AllowEvidence = false,
     Func<ConsultJarvisEvidenceQuery, Task<ConsultJarvisLinkedEvidence>>? EvidenceProvider = null,
     ConsultJarvisPresentation Presentation = ConsultJarvisPresentation.Full,
-    string? InputTitle = null, string InitialInput = "", bool RequireInput = false);
+    string? InputTitle = null, string InitialInput = "", bool RequireInput = false,
+    string? ContextLinkScope = null, Func<Task<IReadOnlyList<ContextGameDataLink>>>? AutomaticContextLinks = null,
+    string EvidenceVersion = "");
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -179,7 +181,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             _restoredAt = saved != null && (saved.UsedDirectPrompt || !string.IsNullOrEmpty(saved.Input) || !string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
             _draft = saved ?? Fresh();
             if (!_request.AllowEvidence) {
-                _draft.IncludeFocus = _request.IncludeFocus && _draft.IncludeFocus; _draft.ExpandEvidence = false;
+                _draft.ExpandEvidence = false;
                 _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear();
             }
             Loading("Preparing privacy...", 0.15);
@@ -225,7 +227,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     }
 
     private bool ContextEvidenceRequested => _request.AllowEvidence && (RequestedEvidenceIds == null || RequestedEvidenceIds.Count > 0);
-    private bool FocusEvidenceRequested => (_request.AllowEvidence || _request.IncludeFocus) && _draft.IncludeFocus;
+    private bool FocusEvidenceRequested => _draft.IncludeFocus;
 
     private IReadOnlyList<int>? RequestedEvidenceIds => _draft.ExpandEvidence ? null : _request.PointIds;
 
@@ -288,7 +290,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             page++;
         } while ((page - 1) * 200 < total);
         timing.Info($"prompt points={selected.Count}; systems={selected.Select(p => p.GameId).Distinct().Count()}");
-        return selected;
+        return selected.Where(p => !_linkedContextPointIds.Contains(p.Id)).ToList();
     }
 
     private void Render()
@@ -306,11 +308,6 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         Field("Page context", _draft.Context, value => _draft.Context = value);
         if (_request.InputTitle != null) Field(_request.InputTitle, _draft.Input, value => _draft.Input = value, 160, true);
         RenderLinkedEvidence();
-        if (!_request.AllowEvidence && _request.IncludeFocus) {
-            var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
-            focus.CheckedChanged += async (_, args) => { _draft.IncludeFocus = args.Value; await SaveAsync(); };
-            _body.Children.Add(new HorizontalStackLayout { Children = { focus, PageText("Include Focus Context · no privacy filter", 14) } });
-        }
         _body.Children.Add(Action("Refresh page context", async () =>
         {
             using var timing = new ConsultJarvisTiming("refresh page context");
@@ -325,12 +322,6 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             var target = Pick("Import data points to", new[] { "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
                 Math.Max(0, _games.FindIndex(g => g.GameId == _draft.TargetGameId) + 1));
             target.SelectedIndexChanged += async (_, _) => { _draft.TargetGameId = target.SelectedIndex > 0 ? _games[target.SelectedIndex - 1].GameId : null; await SaveAsync(); };
-            var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
-            focus.CheckedChanged += async (_, args) =>
-            { _draft.IncludeFocus = args.Value; _focusPrivacyNotice.IsVisible = args.Value; await SaveAsync(); };
-            var focusRow = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
-            focusRow.Add(focus, 0, 0); focusRow.Add(PageText("Include active Focus Context", 14), 1, 0);
-            _body.Children.Add(focusRow);
             _body.Children.Add(PageText($"Evidence checklist / {_evidenceTotal} matching points", 18));
             _body.Children.Add(_evidencePrivacyNotice);
             if (_visibility.Hidden > 0)
@@ -543,7 +534,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         await PrepareReviewInterviewAsync();
         await SaveAsync(); _apply = null; _saveRecommendation = false;
         using var timing = new ConsultJarvisTiming("review answer");
-        var selectedIds = (await SelectedPointsAsync(timing)).Select(p => p.Id).ToHashSet();
+        var selectedIds = (await SelectedPointsAsync(timing)).Select(p => p.Id).Concat(_linkedContextPointIds).ToHashSet();
         var options = new ConsultJarvisReviewOptions { ChooseTarget = true, TargetGameId = _draft.TargetGameId,
             TargetChanged = id => { _draft.TargetGameId = id; _ = SaveAsync(); }, ReadOnly = ReadOnly || _draft.DataSaved,
             AllowEmpty = _request.RecommendationSchema != null || _draft.UsedDirectPrompt,

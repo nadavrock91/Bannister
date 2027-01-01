@@ -208,6 +208,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _service.DataChanged -= OnVideoDataChanged;
         _service.DataChanged += OnVideoDataChanged;
         // Keep unsaved experiment fields and popup editors intact across the round trip.
+        if (ConsultJarvisPage.IsQuickOpen(this)) return;
         if (_returningFromConsult) { _returningFromConsult = false; if (_activeTab == "Lined up") _activeView.OnActivate?.Invoke(); return; }
         InvalidateCachedTabs();
         await RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
@@ -371,6 +372,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Topic: $"Video Experiments / {TrackLabel}: {topic}", Context: TrackContext(context),
             PointIds: [], IncludeFocus: false, AllowEvidence: false,
             EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, collection.Id, track),
+            ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "context-store-v1",
+            AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
             RecommendationSchema: "Return a JSON object with a response string. Its contents must follow this format:\n" + replyFormat,
             ValidateRecommendation: Validate,
             FormatRecommendation: result => new[] { _redact(result.GetProperty("response").GetString() ?? "") },
@@ -1312,70 +1315,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _assignSelectedPostsButton.IsEnabled = count > 0;
     }
 
-    private async Task BuildDataPointsTabAsync(ClipsExperiment experiment)
-    {
-        var cards = new VerticalStackLayout { Spacing = 12 };
-        var heading = new Label { FontSize = 16, FontAttributes = FontAttributes.Bold }
-            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
-        var empty = new Label { Text = "No data points recorded yet.", FontSize = 14 }
-            .ThemeColor(Label.TextColorProperty, ThemeKey.PageText2);
-        void UpdateCount() { heading.Text = $"Data Points ({cards.Children.Count})"; empty.IsVisible = cards.Children.Count == 0; }
-        View Card(ClipsDataPoint point)
-        {
-            var body = new VerticalStackLayout { Spacing = 6, Children = {
-                MediaDialogs.Label(_redact(point.Text), ThemeKey.CardText1, 14),
-                MediaDialogs.Label(point.CreatedDate.ToLocalTime().ToString("dd MMM yyyy HH:mm"), ThemeKey.CardText2, 12) } };
-            var card = MakeCard(body);
-            if (!_service.IsReadOnly)
-            {
-                var delete = MakeButton("Delete", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
-                delete.Clicked += async (_, _) => {
-                    if (_busy || !await DisplayAlert("Delete Data Point", "Delete this observation?", "Delete", "Cancel")) return;
-                    _busy = true;
-                    try { await _service.DeleteDataPointAsync(point.Id); cards.Children.Remove(card); UpdateCount(); }
-                    catch (Exception ex) {
-                        System.Diagnostics.Debug.WriteLine($"[Video Experiments] Delete observation failed: {ex}");
-                        await DisplayAlert("Could not delete observation", _redact(ex.Message), "OK");
-                    }
-                    finally { _busy = false; }
-                };
-                body.Children.Add(delete);
-            }
-            return card;
-        }
-        if (!_service.IsReadOnly)
-        {
-            _content.Children.Add(new Label { Text = "Add Data Point", FontSize = 16 }
-                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
-            var editor = MediaDialogs.StyleEditor(new Editor { Placeholder = "Write an observation about clip performance...",
-                MinimumHeightRequest = 100, AutoSize = EditorAutoSizeOption.TextChanges });
-            var save = MakeButton("Save Data Point", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
-            save.Clicked += async (_, _) => {
-                if (_busy || string.IsNullOrWhiteSpace(editor.Text)) return;
-                _busy = true;
-                try {
-                    var point = new ClipsDataPoint { Username = _auth.CurrentUsername, ExperimentId = experiment.Id,
-                        Text = editor.Text.Trim(), CreatedDate = DateTime.UtcNow };
-                    await _service.SaveDataPointAsync(point);
-                    cards.Children.Insert(0, Card(point)); editor.Text = ""; UpdateCount();
-                }
-                catch (Exception ex) {
-                    System.Diagnostics.Debug.WriteLine($"[Video Experiments] Save observation failed: {ex}");
-                    await DisplayAlert("Could not save observation", _redact(ex.Message), "OK");
-                }
-                finally { _busy = false; }
-            };
-            _content.Children.Add(editor); _content.Children.Add(save);
-        }
-        var points = await MeasureLoadAsync("load track data points", () => _service.GetDataPointsAsync(_auth.CurrentUsername, experiment.Id));
-        var renderWatch = System.Diagnostics.Stopwatch.StartNew();
-        int rendered = 0;
-        foreach (var point in points) {
-            cards.Children.Add(Card(point)); if (++rendered % 24 == 0) await YieldLoadAsync();
-        }
-        _loadContext?.Record("render data-point cards", renderWatch.Elapsed.TotalMilliseconds);
-        UpdateCount(); _content.Children.Add(heading); _content.Children.Add(empty); _content.Children.Add(cards);
-    }
+    private Task BuildDataPointsTabAsync(ClipsExperiment experiment) => BuildContextPointsTabAsync(experiment);
 
     private Task PlaceExperimentInQueueAsync(
         ClipsExperimentItem item,
@@ -1615,7 +1555,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var statistics = await _service.GetExperimentItemStatisticsAsync(_auth.CurrentUsername, experiment.Id);
             await ConsultTrackAsync($"{experiment.Id}:ideas", "Suggest experiments",
                 BuildExperimentIdeasPrompt(experiment, GetExperimentResultStatistics(statistics), catalog.Posts,
-                    dataPoints, allItems, unrunItems, upNextItems, eventualItems),
+                    allItems, unrunItems, upNextItems, eventualItems),
                 "Use the newExperiment indexed assignments requested in the context.",
                 text => ParseExperimentIdeas(text).Count == 0 ? "No newExperiment entries found." : null,
                 async text => { await ShowExperimentIdeaApprovalsAsync(experiment, ParseExperimentIdeas(text), allItems); await RefreshAsync(); });
@@ -1625,7 +1565,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         importIdeas.Clicked += async (_, _) => await ConsultIdeasAsync();
         var ranking = MakeButton("Export for LLM Priority Ranking", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
         async Task ConsultRankingAsync() => await ConsultTrackAsync($"{experiment.Id}:ranking", "Prioritize experiments",
-            BuildPriorityRankingPrompt(catalog.Posts, dataPoints, allItems, unrunItems),
+            BuildPriorityRankingPrompt(catalog.Posts, allItems, unrunItems),
             "Use the priority indexed assignments requested in the context.",
             text => ParsePriorityRanking(text).Count == 0 ? "No priority entries found." : null,
             async text => {
@@ -1671,10 +1611,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 }
             }
             builder.AppendLine();
-            builder.AppendLine("Existing data points (do not repeat these):");
-            foreach (var dataPoint in dataPoints)
-                builder.AppendLine($"- [{dataPoint.CreatedDate.ToLocalTime():yyyy-MM-dd}] {dataPoint.Text}");
-            builder.AppendLine();
+            builder.AppendLine("Use the linked Context Game points to avoid repeats.");
             builder.AppendLine("Return new observations only, each as a single sentence. Return them in this exact format:");
             builder.AppendLine("dataPoint[1] = \"Observation here\";");
             builder.AppendLine("dataPoint[2] = \"Observation here\";");
@@ -1686,9 +1623,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 async text => {
                     var points = ParseDataPoints(text);
                     if (!await DisplayAlert("Review observations", _redact(string.Join("\n\n", points.Select(p => p.Text))), "Save", "Cancel")) return;
-                    foreach (var point in points) await _service.SaveDataPointAsync(new ClipsDataPoint {
-                        Username = _auth.CurrentUsername, ExperimentId = experiment.Id,
-                        Text = point.Text, CreatedDate = DateTime.UtcNow });
+                    foreach (var point in points) await _service.AddContextObservationAsync(_auth.CurrentUsername, experiment.Id, point.Text);
                     await RefreshAsync();
                 });
         }
@@ -1730,7 +1665,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             export.AppendLine();
             export.AppendLine("DATA POINTS:");
             foreach (var dataPoint in dataPoints)
-                export.AppendLine($"- [{dataPoint.CreatedDate.ToLocalTime():yyyy-MM-dd}] {dataPoint.Text}");
+                export.AppendLine($"- [{dataPoint.CreatedAt.ToLocalTime():yyyy-MM-dd}] {dataPoint.Text}");
 
             await ClipboardFeedback.CopyAsync(this, TrackContext(export.ToString()));
             await DisplayAlert("Copied", "All stats and data points copied to clipboard.", "OK");
@@ -3525,7 +3460,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         ClipsExperiment container,
         IReadOnlyList<ClipsExperimentItemStatistics> statistics,
         List<ClipsPost> posts,
-        List<ClipsDataPoint> dataPoints,
         List<ClipsExperimentItem> experimentItems,
         List<ClipsExperimentItem> unrunItems,
         List<ClipsExperimentItem> upNextItems,
@@ -3545,8 +3479,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             prompt.AppendLine(BuildExperimentStatsReport(container, statistics));
         }
         prompt.AppendLine();
-        prompt.AppendLine("Data points (observations):");
-        AppendDataPoints(prompt, dataPoints);
+        prompt.AppendLine("Use the linked Context Game evidence section for data points.");
         prompt.AppendLine();
         prompt.AppendLine("Not Yet Run experiments (do not repeat these):");
         if (unrunItems.Count == 0)
@@ -3592,7 +3525,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private string BuildPriorityRankingPrompt(
         List<ClipsPost> posts,
-        List<ClipsDataPoint> dataPoints,
         List<ClipsExperimentItem> experimentItems,
         List<ClipsExperimentItem> unrunItems)
     {
@@ -3602,8 +3534,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         prompt.AppendLine("Posts with retention scores:");
         AppendPosts(prompt, posts, experimentItems);
         prompt.AppendLine();
-        prompt.AppendLine("Data points:");
-        AppendDataPoints(prompt, dataPoints);
+        prompt.AppendLine("Use the linked Context Game evidence section for data points.");
         prompt.AppendLine();
         prompt.AppendLine("Unrun experiments to rank:");
         if (unrunItems.Count == 0)
@@ -3808,18 +3739,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return start.Year == end.Year
             ? $"{start:MMM d} – {end:MMM d, yyyy}"
             : $"{start:MMM d, yyyy} – {end:MMM d, yyyy}";
-    }
-
-    private static void AppendDataPoints(StringBuilder prompt, List<ClipsDataPoint> dataPoints)
-    {
-        if (dataPoints.Count == 0)
-        {
-            prompt.AppendLine("None.");
-            return;
-        }
-
-        foreach (var dataPoint in dataPoints)
-            prompt.AppendLine($"- {dataPoint.CreatedDate.ToLocalTime():yyyy-MM-dd}: {dataPoint.Text}");
     }
 
     private async Task BuildAveragesSectionAsync(ClipsExperiment experiment, List<ClipsPost> posts)

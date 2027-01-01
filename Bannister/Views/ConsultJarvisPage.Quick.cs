@@ -6,6 +6,9 @@ public enum ConsultJarvisPresentation { Full, Quick }
 
 public sealed partial class ConsultJarvisPage
 {
+    private static readonly BindableProperty QuickFlowActiveProperty = BindableProperty.CreateAttached(
+        "QuickFlowActive", typeof(bool), typeof(ConsultJarvisPage), false);
+    public static bool IsQuickOpen(ModeThemedPage owner) => (bool)owner.GetValue(QuickFlowActiveProperty);
     private ModeThemedPage? _quickOwner;
     private ViewportPopupHandle? _quickPopup;
     private readonly TaskCompletionSource _quickClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -41,6 +44,7 @@ public sealed partial class ConsultJarvisPage
         _actionProgress.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         _loadingStep.ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         _quickPopup = ViewportPopup.Show(HostPage, content, footer, CardText("Consult Jarvis · quick", 20), 820, 820);
+        HostPage.SetValue(QuickFlowActiveProperty, true);
         HostPage.NavigatedFrom += QuickOwnerNavigatedFrom;
         await InitializeAsync();
     }
@@ -59,6 +63,7 @@ public sealed partial class ConsultJarvisPage
         ClosePrivacyChoice(null);
         HostPage.NavigatedFrom -= QuickOwnerNavigatedFrom;
         if (_quickPopup != null) { await _quickPopup.CloseAsync(); _quickPopup = null; }
+        HostPage.SetValue(QuickFlowActiveProperty, false);
         _quickClosed.TrySetResult();
     }
 
@@ -68,6 +73,7 @@ public sealed partial class ConsultJarvisPage
         if (!await SaveAsync()) return;
         HostPage.NavigatedFrom -= QuickOwnerNavigatedFrom;
         if (_quickPopup != null) { await _quickPopup.CloseAsync(); _quickPopup = null; }
+        HostPage.SetValue(QuickFlowActiveProperty, false);
         await HostPage.Navigation.PushAsync(new ConsultJarvisPage(_request with { Presentation = ConsultJarvisPresentation.Full }));
         _quickClosed.TrySetResult();
     }
