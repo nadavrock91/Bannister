@@ -23,20 +23,22 @@ public sealed partial class ConsultJarvisPage
 
     private async Task<bool> ConfirmEvidencePrivacyAsync(bool extraction, bool direct = false)
     {
-        if (!_request.AllowEvidence) return await ConfirmCopyModeAsync(_mode);
         TraceAction("Checking evidence visibility before copying");
         using var timing = new ConsultJarvisTiming(extraction ? "extraction privacy notice" : "discussion privacy notice");
-        await RefreshEvidencePrivacyAsync(timing);
+        if (_request.AllowEvidence) await RefreshEvidencePrivacyAsync(timing);
+        else _visibility = new(0, 0, 0, 0);
         if (!await ConfirmCopyModeAsync(_mode)) return false;
-        if (_visibility.Hidden == 0 && !_draft.IncludeFocus) return true;
-        string message = _visibility.CopyNotice(_mode);
+        int hidden = _visibility.Hidden + _draft.LinkedEvidence.HiddenItems;
+        if (hidden == 0 && !FocusEvidenceRequested) return true;
+        string message = _request.AllowEvidence ? _visibility.CopyNotice(_mode) : "";
+        if (_request.EvidenceProvider != null) message += "\n\n" + LinkedPrivacyNotice;
         if (_draft.IncludeFocus)
             message += "\n\nFocus Context has no privacy filter. " + (extraction
                 ? "Active Focus Context points and any Focus Context text in the pasted conversation will be included."
                 : "Active Focus Context points will be included.");
-        string copy = _visibility.Hidden > 0 ? "Copy anyway" : "Copy prompt";
+        string copy = hidden > 0 ? "Copy anyway" : "Copy prompt";
         string? choice = await PrivacyChoiceAsync(direct ? "Copy direct prompt?" : extraction ? "Copy extraction prompt?" : "Copy discussion prompt?",
-            message, _visibility.Hidden > 0 ? [copy, "Switch mode"] : [copy]);
+            message, hidden > 0 ? [copy, "Switch mode"] : [copy]);
         if (choice == "Switch mode") { await SwitchPrivacyModeAsync(); return false; }
         if (choice == copy) { TraceAction("Privacy confirmation accepted"); return true; }
         Notice("Copy canceled. Nothing was copied.");
@@ -82,7 +84,7 @@ public sealed partial class ConsultJarvisPage
             footer.Children.Add(button);
         }
         TraceAction("Waiting for " + title.ToLowerInvariant());
-        try { _privacyPopup = ViewportPopup.Show(this, body, footer, CardText(title, 20), 650, 480); }
+        try { _privacyPopup = ViewportPopup.Show(HostPage, body, footer, CardText(title, 20), 650, 480); }
         catch { ClosePrivacyChoice(null); throw; }
         Debug.WriteLine("[Consult Jarvis] Privacy confirmation displayed in the permanent page overlay host");
         return completion.Task;

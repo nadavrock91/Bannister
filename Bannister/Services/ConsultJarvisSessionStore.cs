@@ -10,6 +10,9 @@ public sealed class ConsultJarvisSession
     public DateTime? FinishedAtUtc { get; set; }
     public string Topic { get; set; } = "";
     public string Context { get; set; } = "";
+    public string Input { get; set; } = "";
+    public ConsultJarvisLinkedEvidence LinkedEvidence { get; set; } = new([]);
+    public bool LinkedEvidenceLoaded { get; set; }
     public string Conversation { get; set; } = "";
     public string Answer { get; set; } = "";
     public string DiscussionPrompt { get; set; } = "";
@@ -31,6 +34,7 @@ public sealed class ConsultJarvisSession
         var copy = (ConsultJarvisSession)MemberwiseClone();
         copy.PointIds = PointIds.ToList();
         copy.ExcludedPointIds = ExcludedPointIds.ToList();
+        copy.LinkedEvidence = LinkedEvidence with { Sections = LinkedEvidence.Sections.ToList() };
         return copy;
     }
 }

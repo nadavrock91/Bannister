@@ -727,7 +727,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
             await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
                 _auth.CurrentUsername, "context-game-interview:" + game.GameId,
                 "Interview about this system", "Ask questions about my abilities, limitations and next steps in the selected system.",
-                TargetGameId: game.GameId, EvidenceGameId: game.GameId)));
+                TargetGameId: game.GameId, EvidenceGameId: game.GameId, AllowEvidence: true)));
         };
     }
 
@@ -747,7 +747,7 @@ public partial class CompanionsPage : Bannister.Views.ModeThemedPage
         Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
             _auth.CurrentUsername, "context-game-interview:filter:" + (_pointGameFilterIsNoGame ? "none" : _pointGameFilter ?? "all"), "Discuss my development and next steps",
             "Interview me about my demonstrated abilities, limitations and next steps. Use the selected evidence and ask useful questions.",
-            TargetGameId: _pointGameFilter, EvidenceGameId: _pointGameFilterIsNoGame ? "" : _pointGameFilter)));
+            TargetGameId: _pointGameFilter, EvidenceGameId: _pointGameFilterIsNoGame ? "" : _pointGameFilter, AllowEvidence: true)));
     private Task ContinueInterviewAsync(Companion companion, CompanionInterview interview, string scope, List<Game> games) =>
         RunConsultJarvisAsync(() => CreateConsultJarvisEngine().ContinueInterviewAsync(companion, interview, scope, games));
     private List<CompanionDataPoint> FilterCurrentlyDisplayedPoints(IEnumerable<CompanionDataPoint> points) =>

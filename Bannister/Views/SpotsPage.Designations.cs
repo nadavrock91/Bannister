@@ -251,7 +251,7 @@ public sealed partial class SpotsPage
             return null;
         }
         await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(_username,
-            "in-between-designation", "What should I designate my spots for?", "",
+            "in-between-designation", "What should I designate my spots for?", "", AllowEvidence: true,
             RecommendationSchema: "{\"scope\":\"All\",\"designation\":\"one clear designation\",\"durationDays\":90,\"exemptSpotIds\":[1,2],\"reasons\":[\"evidence-based reason\"]}\nUse only SPOT IDs provided above; an empty exemption array is allowed. durationDays is an integer, 1–3650. Recommend the duration, exemptions and reasons from evidence, not from these example numbers.",
             ValidateRecommendation: Validate, TryApplyRecommendation: async json =>
             { if (IsReadOnly) return false; await LoadAsync(); return await StartDesignationDialogAsync(json); },

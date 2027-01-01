@@ -7,13 +7,15 @@ internal static class ClipboardFeedback
     public static async Task<bool> CopyAsync(
         ModeThemedPage page,
         string text,
-        string successMessage = "Copied to clipboard.")
+        string successMessage = "Copied to clipboard.", bool verifyText = false)
     {
         bool copied;
         string? error = null;
         try
         {
             await Clipboard.Default.SetTextAsync(text);
+            if (verifyText && !string.Equals(await Clipboard.Default.GetTextAsync(), text, StringComparison.Ordinal))
+                throw new InvalidOperationException("The clipboard did not retain the complete prompt. Please retry copying.");
             copied = true;
         }
         catch (Exception ex)

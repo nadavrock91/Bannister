@@ -15,6 +15,8 @@ namespace Bannister.Views;
 ///     Username: username, SessionKey: "my-page", Topic: "Choose a plan", Context: pageContext)));
 /// </code>
 /// </example>
+/// <remarks>Supply EvidenceProvider for caller-owned, visibility-filtered sections. Context Game evidence is opt-in via AllowEvidence.
+/// Use ConsultJarvisPage.OpenAsync(caller, request) with Presentation = Quick for a sheet; InputTitle and InitialInput define its input editor.</remarks>
 public sealed record ConsultJarvisRequest(string Username, string SessionKey, string Topic, string Context,
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
@@ -29,7 +31,10 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     ConsultJarvisRecommendationList? RecommendationList = null,
     // Highlight the direct route without removing discussion. Disable evidence for
     // recommendation-only tasks; this also prevents restored drafts including it.
-    bool PreferDirect = false, string? DirectInstructions = null, bool AllowEvidence = true);
+    bool PreferDirect = false, string? DirectInstructions = null, bool AllowEvidence = false,
+    Func<ConsultJarvisEvidenceQuery, Task<ConsultJarvisLinkedEvidence>>? EvidenceProvider = null,
+    ConsultJarvisPresentation Presentation = ConsultJarvisPresentation.Full,
+    string? InputTitle = null, string InitialInput = "", bool RequireInput = false);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -139,7 +144,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         _body.IsVisible = false; _loadingPanel.IsVisible = true;
         _spinner.IsRunning = false; _spinner.IsVisible = false; _progress.IsVisible = false;
         _loadingStep.Text = "Consult Jarvis could not finish loading. Please retry.";
-        _status.Text = ex is ConsultJarvisServiceException ? ex.Message : "Loading failed. Your saved draft has been kept.";
+        _status.Text = ex is ConsultJarvisServiceException || ex.Message.Contains("fresh sync", StringComparison.OrdinalIgnoreCase)
+            ? SafeError(ex) : "Loading failed. Your saved draft has been kept.";
         _retry.IsVisible = true;
     }
 
@@ -170,10 +176,10 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 if (legacy?.TargetGameId == _request.TargetGameId && legacy?.SourceGame == (_request.EvidenceGameId ?? "*")) saved = legacy;
             }
             if (saved?.FinishedAtUtc != null || saved?.DataSaved == true) saved = null;
-            _restoredAt = saved != null && (saved.UsedDirectPrompt || !string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
+            _restoredAt = saved != null && (saved.UsedDirectPrompt || !string.IsNullOrEmpty(saved.Input) || !string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
             _draft = saved ?? Fresh();
             if (!_request.AllowEvidence) {
-                _draft.IncludeFocus = false; _draft.ExpandEvidence = false;
+                _draft.IncludeFocus = _request.IncludeFocus && _draft.IncludeFocus; _draft.ExpandEvidence = false;
                 _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear();
             }
             Loading("Preparing privacy...", 0.15);
@@ -187,8 +193,10 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             {
                 _draft.Topic = _redact(_draft.Topic); _draft.Context = _redact(_draft.Context);
                 _draft.Conversation = _redact(_draft.Conversation); _draft.Answer = _redact(_draft.Answer);
+                _draft.Input = _redact(_draft.Input);
                 return true;
             }));
+            await LoadLinkedEvidenceAsync();
             Loading("Loading systems...", 0.35);
             var allGames = await timing.MeasureAsync("game metadata query", () => Task.Run(() => ConsultJarvisFlow.GamesAsync(this, _request.Username)));
             _games = GameDisplayRules.Apply(allGames, _mode);
@@ -217,7 +225,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     }
 
     private bool ContextEvidenceRequested => _request.AllowEvidence && (RequestedEvidenceIds == null || RequestedEvidenceIds.Count > 0);
-    private bool FocusEvidenceRequested => _request.AllowEvidence && _draft.IncludeFocus;
+    private bool FocusEvidenceRequested => (_request.AllowEvidence || _request.IncludeFocus) && _draft.IncludeFocus;
 
     private IReadOnlyList<int>? RequestedEvidenceIds => _draft.ExpandEvidence ? null : _request.PointIds;
 
@@ -253,8 +261,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         finally { _loading = false; }
     }
 
-    private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context),
-        TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.AllowEvidence && _request.IncludeFocus,
+    private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context), Input = _redact(_request.InitialInput),
+        TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.IncludeFocus,
         PointIds = _request.PointIds?.ToList() ?? [], SelectAllEvidence = _request.PointIds == null, EvidenceInitialized = true };
     private async Task<bool> SaveAsync()
     {
@@ -285,6 +293,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
 
     private void Render()
     {
+        if (IsQuick) { RenderQuick(); return; }
         _renderVersion++;
         _body.Children.Clear();
         if (_restoredAt is { } restored)
@@ -295,6 +304,13 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             "Use a direct prompt, or discuss first and extract afterward. Both paths use the same answer review. Drafts are saved in app data.", 14));
         Field("Topic", _draft.Topic, value => _draft.Topic = value);
         Field("Page context", _draft.Context, value => _draft.Context = value);
+        if (_request.InputTitle != null) Field(_request.InputTitle, _draft.Input, value => _draft.Input = value, 160, true);
+        RenderLinkedEvidence();
+        if (!_request.AllowEvidence && _request.IncludeFocus) {
+            var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
+            focus.CheckedChanged += async (_, args) => { _draft.IncludeFocus = args.Value; await SaveAsync(); };
+            _body.Children.Add(new HorizontalStackLayout { Children = { focus, PageText("Include Focus Context · no privacy filter", 14) } });
+        }
         _body.Children.Add(Action("Refresh page context", async () =>
         {
             using var timing = new ConsultJarvisTiming("refresh page context");
@@ -386,17 +402,18 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 content.Children.Add(PageText("Extraction answer", 16));
                 content.Children.Add(PageText(_redact(session.Answer)));
             }
-            await Navigation.PushAsync(new ModeThemedPage { Title = "Session history", Content = new ScrollView { Content = content } });
+            await HostPage.Navigation.PushAsync(new ModeThemedPage { Title = "Session history", Content = new ScrollView { Content = content } });
         }));
     }
 
     private async Task StartNewDiscussionAsync()
     {
         if (!await CheckModeAsync()) return;
-        if (_draft.FinishedAtUtc == null && (_draft.UsedDirectPrompt || !string.IsNullOrEmpty(_draft.Conversation) || !string.IsNullOrEmpty(_draft.Answer)) &&
-            !await DisplayAlert("New session", "Clear the current prompt, conversation and extraction answer?", "Clear", "Cancel")) return;
+        if (_draft.FinishedAtUtc == null && (_draft.UsedDirectPrompt || !string.IsNullOrEmpty(_draft.Input) || !string.IsNullOrEmpty(_draft.Conversation) || !string.IsNullOrEmpty(_draft.Answer)) &&
+            !await HostPage.DisplayAlert("New session", "Clear the current prompt, conversation and extraction answer?", "Clear", "Cancel")) return;
         _saveDelay?.Cancel();
         _draft = Fresh(); _interview = null; _apply = null; _restoredAt = null;
+        await LoadLinkedEvidenceAsync();
         if (_request.LoadContext != null) _draft.Context = _redact(await _request.LoadContext());
         await SaveAsync(); await LoadEvidenceAsync(1);
     }
@@ -414,13 +431,14 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == _mode)
         { _redact = await ConsultJarvisFlow.RedactorAsync(this, _request.Username); return true; }
         Notice("Display mode changed. Reopen this discussion to load the draft for the current mode.");
-        await DisplayAlert("Display mode changed", _status.Text, "OK"); return false;
+        await HostPage.DisplayAlert("Display mode changed", _status.Text, "OK"); return false;
     }
 
     private async Task CopyDiscussionAsync()
     {
         TraceAction("Checking discussion prerequisites");
         if (!await CheckModeAsync()) return;
+        ValidateCallerInput();
         if (!await ConfirmEvidencePrivacyAsync(extraction: false)) return;
         var copyMode = _mode;
         using var timing = new ConsultJarvisTiming("copy discussion");
@@ -429,12 +447,12 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             ? await timing.MeasureAsync("Focus Context load", () => Task.Run(() => ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username)))
             : [];
         _draft.DiscussionPrompt = await timing.MeasureAsync("prompt text generation and privacy", () => Task.Run(() =>
-            _redact(ConsultJarvisPromptBuilder.Discussion(_draft.Topic, _draft.Context, points, focusPoints,
-                ContextEvidenceRequested, FocusEvidenceRequested))));
+            _redact(ConsultJarvisPromptBuilder.Discussion(_draft.Topic, PromptContext, points, focusPoints,
+                ContextEvidenceRequested, FocusEvidenceRequested, _request.RecommendationSchema))));
         _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
-        await CopyPreparedPromptAsync(_draft.DiscussionPrompt, "Discussion prompt", saved);
+        await CopyPreparedPromptAsync(_draft.DiscussionPrompt, ConsultJarvisPromptKind.Discussion, saved);
     }
 
     private async Task<CompanionInterview> InterviewAsync()
@@ -450,14 +468,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         TraceAction("Checking the conversation");
         Debug.WriteLine($"[Consult Jarvis] Extraction state: conversation chars={_draft.Conversation?.Length ?? 0}, imported={_draft.DataSaved}");
         if (!await CheckModeAsync()) return;
+        ValidateCallerInput();
         var copyMode = _mode;
         if (string.IsNullOrWhiteSpace(_draft.Conversation)) throw new InvalidOperationException("Paste the complete conversation into Step 2 before copying the extraction prompt.");
         if (_draft.DataSaved) throw new InvalidOperationException("This discussion's data points have already been saved. Use Start a new discussion before copying another extraction prompt.");
         if (!await ConfirmEvidencePrivacyAsync(extraction: true)) return;
-        TraceAction("Preparing the conversation and interview");
-        var interview = await InterviewAsync();
-        await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _draft.Conversation);
-        _draft.InterviewId = interview.Id;
         using var timing = new ConsultJarvisTiming("copy extraction");
         TraceAction("Loading the selected evidence");
         var selected = await SelectedPointsAsync(timing);
@@ -465,18 +480,20 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var focus = FocusEvidenceRequested
             ? await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username) : [];
         var safePrompt = await timing.MeasureAsync("extraction prompt generation and privacy", () => Task.Run(() =>
-            _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, _draft.Context, _draft.Conversation, _persona,
-                selected, focus, _games, _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested, direct: false))));
+            _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, PromptContext, _draft.Conversation, _persona,
+                selected, focus, _games, _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested,
+                direct: false, directInstructions: _request.DirectInstructions))));
         _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
-        await CopyPreparedPromptAsync(safePrompt, "Extraction prompt", saved);
+        await CopyPreparedPromptAsync(safePrompt, ConsultJarvisPromptKind.Extraction, saved);
     }
 
     private async Task CopyDirectAsync()
     {
         TraceAction("Checking direct prompt prerequisites");
         if (!await CheckModeAsync()) return;
+        ValidateCallerInput();
         if (_draft.DataSaved || _draft.FinishedAtUtc != null)
             throw new InvalidOperationException("This session was already saved. Start a new session before copying another direct prompt.");
         if (!await ConfirmEvidencePrivacyAsync(extraction: false, direct: true)) return;
@@ -486,25 +503,34 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var focus = FocusEvidenceRequested
             ? await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username) : [];
         var prompt = await timing.MeasureAsync("direct prompt generation and privacy", () => Task.Run(() =>
-            _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, _draft.Context, "", _persona, points, focus, _games,
+            _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, PromptContext, "", _persona, points, focus, _games,
                 _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested, direct: true, directInstructions: _request.DirectInstructions))));
         if (!await ConfirmCopyModeAsync(copyMode)) return;
-        // Use the normal interview/review lifecycle, explicitly labelled as direct
-        // context. It is not a fabricated conversation; the Step 2 editor stays empty.
-        var interview = await InterviewAsync();
-        await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic,
-            _redact($"Direct request (no discussion)\nTopic: {_draft.Topic}\nPage context:\n{_draft.Context}"));
-        _draft.InterviewId = interview.Id;
         _draft.DirectPrompt = prompt; _draft.UsedDirectPrompt = true;
         bool saved = await SaveAsync();
-        await CopyPreparedPromptAsync(prompt, "Direct prompt", saved);
+        await CopyPreparedPromptAsync(prompt, ConsultJarvisPromptKind.Direct, saved);
+    }
+
+    private async Task PrepareReviewInterviewAsync()
+    {
+        // Clipboard actions must not depend on database writes or Ideas logging.
+        // Prepare the same interview record when the user actually reviews the answer.
+        if (_draft.DataSaved || _draft.FinishedAtUtc != null) return;
+        string transcript = _draft.UsedDirectPrompt
+            ? $"Direct request (no discussion)\nTopic: {_draft.Topic}\nPage context:\n{PromptContext}"
+            : _draft.Conversation;
+        if (string.IsNullOrWhiteSpace(transcript)) return;
+        TraceAction("Preparing the review interview and Ideas log");
+        var interview = await InterviewAsync();
+        await ConsultJarvisFlow.Engine(HostPage, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic, _redact(transcript));
+        _draft.InterviewId = interview.Id;
     }
 
     private async Task<bool> ConfirmCopyModeAsync(ActivityDisplayMode expected)
     {
         if (ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_request.Username) == expected) return true;
         Notice("Nothing was copied. Reopen Consult Jarvis to load evidence for the current mode.");
-        await DisplayAlert("Display mode changed", _status.Text, "OK");
+        await HostPage.DisplayAlert("Display mode changed", _status.Text, "OK");
         return false;
     }
 
@@ -514,6 +540,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         if (string.IsNullOrWhiteSpace(_draft.Answer))
             throw new InvalidOperationException("Paste the extraction answer into Paste extraction answer before opening Review answer.");
         if (!await CheckModeAsync()) return;
+        await PrepareReviewInterviewAsync();
         await SaveAsync(); _apply = null; _saveRecommendation = false;
         using var timing = new ConsultJarvisTiming("review answer");
         var selectedIds = (await SelectedPointsAsync(timing)).Select(p => p.Id).ToHashSet();
@@ -575,19 +602,19 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             var assumptions = new VerticalStackLayout { Spacing = 6 }; AddAssumptions(assumptions);
             options.Recommendation = assumptions;
         }
-        var result = await ConsultJarvisFlow.Engine(this, _request.Username).ReviewAndApplyExtractionAsync(
+        var result = await ConsultJarvisFlow.Engine(HostPage, _request.Username).ReviewAndApplyExtractionAsync(
             _persona, await InterviewAsync(), _draft.Topic, _games, _draft.Answer, options);
-        if (result != null) { _draft.DataSaved = true; await FinishSessionAsync(); await StartNewDiscussionAsync(); }
+        if (result != null) { _draft.DataSaved = true; await FinishSessionAsync(); if (IsQuick) await CloseQuickAsync(); else await StartNewDiscussionAsync(); }
         else if (_apply == null) { Notice("Review closed. No data points were saved."); Render(); }
         var recommendationAction = _saveRecommendation ? _request.SaveRecommendation : _request.ApplyRecommendation;
         var tryRecommendation = _saveRecommendation ? _request.TrySaveRecommendation : _request.TryApplyRecommendation;
         if (_apply is { } chosen && (recommendationAction != null || tryRecommendation != null))
         {
-            await Navigation.PopAsync();
+            if (!IsQuick) await Navigation.PopAsync();
             bool succeeded;
             if (tryRecommendation != null) succeeded = await tryRecommendation(chosen);
             else { await recommendationAction!(chosen); succeeded = true; }
-            if (succeeded) await FinishSessionAsync();
+            if (succeeded) { await FinishSessionAsync(); if (IsQuick) await CloseQuickAsync(); }
         }
     }
 
@@ -627,7 +654,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             _body.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { PageText(title, 15), Action("Clear", async () =>
             {
                 if (string.IsNullOrEmpty(editor.Text)) return;
-                if (!await DisplayAlert("Clear text", "Clear this box's unsaved text?", "Clear", "Cancel")) return;
+                if (!await HostPage.DisplayAlert("Clear text", "Clear this box's unsaved text?", "Clear", "Cancel")) return;
                 editor.Text = ""; changed(""); _restoredAt = null; await SaveAsync();
             }) } });
         else _body.Children.Add(PageText(title, 15));
@@ -667,13 +694,19 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         if (_initialized) Notice($"Evidence page {_evidencePage} of {last} loaded.");
     }
 
-    private async Task CopyPreparedPromptAsync(string prompt, string kind, bool draftSaved = true)
+    private async Task CopyPreparedPromptAsync(string prompt, ConsultJarvisPromptKind kind, bool draftSaved = true)
     {
-        if (string.IsNullOrWhiteSpace(prompt)) throw new InvalidOperationException("The generated prompt is empty. Please retry.");
-        TraceAction($"Copying {kind.ToLowerInvariant()} to the clipboard");
-        if (!await ClipboardFeedback.CopyAsync(this, prompt, "Copied"))
+        if (_request.RecommendationList != null && string.IsNullOrWhiteSpace(_request.RecommendationSchema))
+            throw new InvalidOperationException("This page's list recommendation schema is missing. Nothing was copied. Please update Bannister.");
+        ConsultJarvisPromptBuilder.EnsureComplete(prompt, kind, _request.RecommendationSchema is { } schema ? _redact(schema) : null,
+            _request.RecommendationSchema == null || ContextEvidenceRequested || FocusEvidenceRequested);
+        if (!await ConfirmCopyModeAsync(_mode)) return;
+        Debug.WriteLine($"[Consult Jarvis] {kind} prompt validated: chars={prompt.Length}; recommendation={_request.RecommendationSchema != null}; list={_request.RecommendationList != null}");
+        TraceAction($"Copying {kind.ToString().ToLowerInvariant()} prompt to the clipboard");
+        if (!await ClipboardFeedback.CopyAsync(HostPage, prompt, $"Copied {kind.ToString().ToLowerInvariant()} prompt ({prompt.Length:N0} characters)", verifyText: true))
             throw new InvalidOperationException("The clipboard copy failed. Please try again. Your conversation has been kept.");
-        Notice($"Copied · {kind}." + (draftSaved ? "" : " The draft could not be saved; keep this page open and retry saving."));
+        Debug.WriteLine($"[Consult Jarvis] {kind} prompt clipboard read-back matched ({prompt.Length} characters)");
+        Notice($"Copied · {kind} prompt ({prompt.Length:N0} characters)." + (draftSaved ? "" : " The draft could not be saved; keep this page open and retry saving."));
     }
 
     private void TraceAction(string stage)
@@ -705,7 +738,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         _status.Text = message;
         try
         {
-            var visible = Navigation.ModalStack.LastOrDefault() ?? this;
+            var visible = HostPage.Navigation.ModalStack.LastOrDefault() ?? HostPage;
             await visible.DisplayAlert("Consult Jarvis", message, "OK");
         }
         catch (Exception alertError)
@@ -746,6 +779,6 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     }
     private static Label PageText(string text, double size = 14) => new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap }
         .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
-    private static Label CardText(string text, double size) => new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap }
+    private static Label CardText(string text, double size = 14) => new Label { Text = text, FontSize = size, LineBreakMode = LineBreakMode.WordWrap }
         .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
 }

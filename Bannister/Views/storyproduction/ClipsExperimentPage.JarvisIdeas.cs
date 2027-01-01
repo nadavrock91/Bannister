@@ -18,6 +18,10 @@ public partial class ClipsExperimentPage
         if (item.ValueKind != JsonValueKind.Object) return "Each experiment must be a JSON object.";
         string title = IdeaText(item, "title");
         if (string.IsNullOrWhiteSpace(title)) return "Empty title: enter an experiment title.";
+        string reason = IdeaText(item, "reason");
+        if (!reason.Contains("no evidence", StringComparison.OrdinalIgnoreCase) &&
+            !System.Text.RegularExpressions.Regex.IsMatch(reason, @"\bVE-(?:EXP|DP|CORR)\d+\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return "The reason must cite linked evidence (VE-EXP, VE-DP or VE-CORR followed by its ID), or say 'no evidence' when guessing.";
         string placement = IdeaText(item, "placement").Trim();
         placement = placement.ToLowerInvariant() switch { "upnext" => "upNext", "doeventually" => "doEventually", "notyetrun" => "notYetRun", _ => placement };
         if (placement is not ("upNext" or "doEventually" or "notYetRun"))
@@ -59,28 +63,13 @@ public partial class ClipsExperimentPage
     {
         if (_busy || _refreshing) return;
         try {
-            string? guidance = await MediaDialogs.TextAsync(this, "Your ideas and guidance", "", multiline: true);
-            if (guidance == null) return;
-            if (string.IsNullOrWhiteSpace(guidance)) { await DisplayAlert("Ideas required", "Describe your ideas and where they should go.", "OK"); return; }
             string track = _track;
             var parent = await _service.GetActiveExperimentAsync(track);
             if (parent == null) { await DisplayAlert("No series yet", "Create this track's initial series before importing ideas.", "OK"); return; }
             _redact = await ConsultJarvisFlow.RedactorAsync(this, _auth.CurrentUsername);
             var existing = await _service.GetExperimentItemsAsync(_auth.CurrentUsername, parent.Id);
-            var settings = await _service.GetQueueSettingsAsync(_auth.CurrentUsername, track);
-            string Section(ClipsExperimentItem item) => item.IsDuplicate ? "duplicates" : item.Status switch {
-                ClipsExperimentItemStatus.Running => "running", ClipsExperimentItemStatus.Completed => "completed",
-                ClipsExperimentItemStatus.Queued => item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext ? "upNext" : "doEventually",
-                _ => "notYetRun" };
-            var context = _redact($"Video Experiments track: {VideoExperimentTracks.Label(track)} ({(track == VideoExperimentTracks.Vlogs ? "vlog" : "visual story")}). Use only this track.\n" +
-                "Your ideas and guidance:\n" + guidance + "\n\nExisting experiments (order is 1-based within each section):\n" +
-                JsonSerializer.Serialize(existing.GroupBy(Section).SelectMany(group => group.OrderBy(i => i.SortOrder)
-                    .ThenByDescending(i => i.CreatedDate).Select((item, index) => new {
-                        id = item.Id, title = item.Title, section = group.Key, order = index + 1,
-                        stepsSummary = string.Join(" / ", ClipsExperimentService.StepTexts(item.Description).Take(4)).TruncateForIdeaContext(600)
-                    })), new JsonSerializerOptions { WriteIndented = true }) +
-                $"\nToday's Up Next limit: {Math.Max(0, settings.GetLimit(DateTime.Today.DayOfWeek))}. Existing cap rules still apply; overflow goes to Do Eventually.\n" +
-                "Use these ideas and guidance, avoid unintended duplicates, and match the style of the existing step chains. Never mix tracks.");
+            var context = $"Video Experiments track: {VideoExperimentTracks.Label(track)} ({(track == VideoExperimentTracks.Vlogs ? "vlog" : "visual story")}). Use only this track.\n" +
+                "Turn the user's ideas and guidance into experiments. Use the linked results, data points and correlations to choose placement/order; avoid unintended duplicates and match the existing step-chain style.";
             ConsultJarvisRecommendationItem Describe(JsonElement item) {
                 var lines = new List<string>();
                 if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
@@ -93,21 +82,19 @@ public partial class ClipsExperimentPage
                     string.Equals(i.Title.Trim(), IdeaText(item, "title").Trim(), StringComparison.OrdinalIgnoreCase))?.Title ?? "";
                 return new(string.IsNullOrWhiteSpace(IdeaText(item, "title")) ? "Untitled experiment" : IdeaText(item, "title"), lines,
                     [new("title", "Title"), new("placement", "Placement", ConsultJarvisFieldKind.Choice, IdeaPlacements),
-                     new("position", "Position in section (optional)", ConsultJarvisFieldKind.Integer)],
+                     new("position", "Position in section (optional)", ConsultJarvisFieldKind.Integer), new("reason", "Reason · cite evidence, or say no evidence")],
                     string.IsNullOrWhiteSpace(duplicateOf) ? null : "Possible duplicate of: " + duplicateOf);
             }
-            // Different guidance starts a distinct saved discussion; repeating the same
-            // guidance can resume its unfinished session without loading an older brief.
-            string guidanceKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(guidance)));
             _returningFromConsult = true;
             try {
-                await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
-                    Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{parent.Id}:line-up-ideas:{guidanceKey}",
+                await ConsultJarvisPage.OpenAsync(this, new ConsultJarvisRequest(
+                    Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{parent.Id}:line-up-ideas",
                     Topic: $"Add experiment ideas / {VideoExperimentTracks.Label(track)}", Context: context, PointIds: [],
-                    RecommendationSchema: "Return one JSON object with an experiments array. Each experiment has title (non-empty string), steps (ordered array of non-empty unnumbered strings), optional prompts (array of objects {title,text,step}; step is 1-based or null for unassigned), placement (exactly upNext, doEventually or notYetRun), optional position (1-based integer within that section, or null to append), reason (short string), duplicate (boolean), duplicateOf (existing experiment title if duplicate, otherwise null). Preserve the requested idea order. Identify potential duplicates but let me decide whether to add them. Fit the existing step-chain style and the user's placement guidance. Example: {\"experiments\":[{\"title\":\"Test a new hook\",\"steps\":[\"Choose a premise\",\"Create two hooks\",\"Publish and compare\"],\"prompts\":[],\"placement\":\"notYetRun\",\"position\":null,\"reason\":\"Tests the idea before scaling\",\"duplicate\":false,\"duplicateOf\":null}]}",
-                    PreferDirect: true, AllowEvidence: false,
-                    DirectInstructions: "Honor placements explicitly supplied in the ideas and guidance. When an idea has no placement, default to notYetRun and state that assumption. Do not assume upNext. The existing daily Up Next limit applies; its overflow goes to doEventually, preserving the given order. State any placement or ordering assumptions briefly in the assumptions field.",
+                    RecommendationSchema: "Return one JSON object with an experiments array. Each experiment has title (non-empty string), steps (ordered array of non-empty unnumbered strings), optional prompts (array of objects {title,text,step}; step is 1-based or null for unassigned), placement (exactly upNext, doEventually or notYetRun), optional position (1-based integer within that section, or null to append), reason (short string citing VE-EXP/VE-DP/VE-CORR evidence references, or explicitly saying no evidence when guessing), duplicate (boolean), duplicateOf (existing experiment title if duplicate, otherwise null). Preserve the requested idea order. Identify potential duplicates but let me decide whether to add them. Fit the existing step-chain style and the user's placement guidance. Example: {\"experiments\":[{\"title\":\"Test a new hook\",\"steps\":[\"Choose a premise\",\"Create two hooks\",\"Publish and compare\"],\"prompts\":[],\"placement\":\"notYetRun\",\"position\":null,\"reason\":\"no evidence: tests the idea before scaling\",\"duplicate\":false,\"duplicateOf\":null}]}",
+                    PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Quick,
+                    InputTitle: "Your ideas and guidance", RequireInput: true,
+                    EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
+                    DirectInstructions: "Honor placements explicitly supplied in the ideas and guidance. When an idea has no placement, default to notYetRun and state that assumption. Do not assume upNext. The existing daily Up Next limit applies; its overflow goes to doEventually, preserving the given order. Base placement and order on the linked evidence. Each reason must cite VE-EXP/VE-DP/VE-CORR references that support it, or say no evidence when guessing. State any placement or ordering assumptions briefly in the assumptions field.",
                     RecommendationList: new("experiments", Describe, item => ParseJarvisIdea(item, out _), "Apply selected ideas"),
                     TryApplyRecommendation: async result => {
                         try {
@@ -134,18 +121,14 @@ public partial class ClipsExperimentPage
                             await DisplayAlert("Could not add ideas", _redact(ex.Message), "OK");
                             return false;
                         }
-                    })));
+                    }));
             }
             catch { _returningFromConsult = false; throw; }
+            finally { if (Navigation.NavigationStack.LastOrDefault() == this) _returningFromConsult = false; }
         }
         catch (Exception ex) {
             System.Diagnostics.Debug.WriteLine($"[Video Experiments] Add ideas with Jarvis failed: {ex}");
             await DisplayAlert("Could not consult Jarvis", _redact(ex.Message), "OK");
         }
     }
-}
-
-internal static class ExperimentIdeaContextText
-{
-    internal static string TruncateForIdeaContext(this string value, int maximum) => value.Length <= maximum ? value : value[..maximum] + "...";
 }

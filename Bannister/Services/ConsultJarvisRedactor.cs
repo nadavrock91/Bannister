@@ -6,7 +6,7 @@ namespace Bannister.Services;
 internal static class ConsultJarvisRedactor
 {
     private static readonly Regex Protected = new(
-        "(\\[PRIVATE_REF:\\d+\\]|\\b(?:addPoint|addPriority|addGame|addCategory|setPriority|archivePoint|updatePoint)\\s*\\[\\s*\\d+\\s*\\]\\s*=|\"(?:[^\"\\\\]|\\\\.)*\"\\s*:|BEGIN RECOMMENDATION|END RECOMMENDATION|\\b\\d+\\b)",
+        "(\\[PRIVATE_REF:\\d+\\]|\\b(?:addPoint|addPriority|addGame|addCategory|setPriority|archivePoint|updatePoint)\\s*\\[\\s*\\d+\\s*\\]\\s*=|\"(?:[^\"\\\\]|\\\\.)*\"\\s*:|(?:BEGIN|END) (?:RECOMMENDATION|DATA POINTS|ASSUMPTIONS)|(?:DISCUSSION|DIRECT|EXTRACTION) INSTRUCTIONS:|Page context:|Page recommendation requirements and example:|\\b\\d+\\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     // One literal matcher per snapshot, rather than splitting/rebuilding variants for every name and row.

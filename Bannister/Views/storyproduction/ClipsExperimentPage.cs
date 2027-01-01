@@ -357,6 +357,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         string replyFormat, Func<string, string?> validate, Func<string, Task> apply)
     {
         string track = _track;
+        var collection = await _service.GetActiveExperimentAsync(track)
+            ?? throw new InvalidOperationException("Create this track's initial series before consulting Jarvis.");
         string? Validate(JsonElement result) => result.ValueKind != JsonValueKind.Object ||
             !result.TryGetProperty("response", out var response) ||
             response.ValueKind != JsonValueKind.String ? "The recommendation needs a response string." :
@@ -368,6 +370,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{key}",
             Topic: $"Video Experiments / {TrackLabel}: {topic}", Context: TrackContext(context),
             PointIds: [], IncludeFocus: false, AllowEvidence: false,
+            EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, collection.Id, track),
             RecommendationSchema: "Return a JSON object with a response string. Its contents must follow this format:\n" + replyFormat,
             ValidateRecommendation: Validate,
             FormatRecommendation: result => new[] { _redact(result.GetProperty("response").GetString() ?? "") },

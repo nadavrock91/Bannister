@@ -723,7 +723,13 @@ public partial class CompanionService
             sb.AppendLine(interview.Transcript);
         }
         sb.AppendLine();
-        sb.AppendLine("Return ONLY applicable lines in exactly these formats:");
+        AppendExtractionFormat(sb);
+        return sb.ToString();
+    }
+
+    public static void AppendExtractionFormat(StringBuilder sb)
+    {
+        sb.AppendLine("Return ONLY applicable data-point lines in exactly these formats:");
         sb.AppendLine("addPoint[1] = \"text\"; addPriority[1] = 4;");
         sb.AppendLine("addGame[1] = \"game name\";");
         sb.AppendLine("addCategory[1] = \"free-text category\";");
@@ -731,7 +737,6 @@ public partial class CompanionService
         sb.AppendLine("archivePoint[<existing id>] = \"reason\";");
         sb.AppendLine("updatePoint[<existing id>] = \"corrected text\";");
         sb.AppendLine("addGame and addCategory are optional and use the same index as addPoint. Use priorities 1-5, where 5 is most important. Number added points consecutively from 1. Do not include explanations or Markdown.");
-        return sb.ToString();
     }
 
     public static string BuildRephrasePrompt(
