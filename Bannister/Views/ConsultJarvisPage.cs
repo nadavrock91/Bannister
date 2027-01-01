@@ -6,6 +6,10 @@ using Bannister.Services;
 
 namespace Bannister.Views;
 
+/// <summary>A draft-backed caller choice whose instructions apply to every prompt route.</summary>
+public sealed record ConsultJarvisInputChoice(string Label, IReadOnlyList<ConsultJarvisChoice> Choices,
+    string DefaultValue, Func<string, string> Instructions);
+
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
 /// </summary>
@@ -36,7 +40,7 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     ConsultJarvisPresentation Presentation = ConsultJarvisPresentation.Full,
     string? InputTitle = null, string InitialInput = "", bool RequireInput = false,
     string? ContextLinkScope = null, Func<Task<IReadOnlyList<ContextGameDataLink>>>? AutomaticContextLinks = null,
-    string EvidenceVersion = "");
+    string EvidenceVersion = "", ConsultJarvisInputChoice? InputChoice = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -306,6 +310,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             "Use a direct prompt, or discuss first and extract afterward. Both paths use the same answer review. Drafts are saved in app data.", 14));
         Field("Topic", _draft.Topic, value => _draft.Topic = value);
         Field("Page context", _draft.Context, value => _draft.Context = value);
+        RenderInputChoice();
         if (_request.InputTitle != null) Field(_request.InputTitle, _draft.Input, value => _draft.Input = value, 160, true);
         RenderLinkedEvidence();
         _body.Children.Add(Action("Refresh page context", async () =>
@@ -439,7 +444,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             : [];
         _draft.DiscussionPrompt = await timing.MeasureAsync("prompt text generation and privacy", () => Task.Run(() =>
             _redact(ConsultJarvisPromptBuilder.Discussion(_draft.Topic, PromptContext, points, focusPoints,
-                ContextEvidenceRequested, FocusEvidenceRequested, _request.RecommendationSchema))));
+                ContextEvidenceRequested, FocusEvidenceRequested, _request.RecommendationSchema, PromptInstructions))));
         _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
@@ -473,7 +478,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var safePrompt = await timing.MeasureAsync("extraction prompt generation and privacy", () => Task.Run(() =>
             _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, PromptContext, _draft.Conversation, _persona,
                 selected, focus, _games, _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested,
-                direct: false, directInstructions: _request.DirectInstructions))));
+                direct: false, directInstructions: PromptInstructions))));
         _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
@@ -495,7 +500,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             ? await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username) : [];
         var prompt = await timing.MeasureAsync("direct prompt generation and privacy", () => Task.Run(() =>
             _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, PromptContext, "", _persona, points, focus, _games,
-                _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested, direct: true, directInstructions: _request.DirectInstructions))));
+                _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested, direct: true, directInstructions: PromptInstructions))));
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         _draft.DirectPrompt = prompt; _draft.UsedDirectPrompt = true;
         bool saved = await SaveAsync();
@@ -650,6 +655,23 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             }) } });
         else _body.Children.Add(PageText(title, 15));
         _body.Children.Add(editor);
+    }
+    private string? PromptInstructions => string.Join("\n", new[] { _request.DirectInstructions,
+        _request.InputChoice?.Instructions(InputChoiceValue) }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    private string InputChoiceValue => _request.InputChoice is { } choice &&
+        choice.Choices.Any(c => c.Value == _draft.InputChoice) ? _draft.InputChoice : _request.InputChoice?.DefaultValue ?? "";
+    private void RenderInputChoice()
+    {
+        if (_request.InputChoice is not { } choice) return;
+        var values = choice.Choices.ToList();
+        var picker = Pick(choice.Label, values.Select(c => c.Label).ToArray(), values.FindIndex(c => c.Value == InputChoiceValue));
+        picker.SelectedIndexChanged += async (_, _) => {
+            if (picker.SelectedIndex < 0) return;
+            await RunActionAsync("Change input choice", async () => {
+                _draft.InputChoice = values[picker.SelectedIndex].Value;
+                await SaveAsync();
+            });
+        };
     }
     private Picker Pick(string title, string[] values, int index)
     {

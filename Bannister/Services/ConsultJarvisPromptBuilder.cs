@@ -9,12 +9,13 @@ public enum ConsultJarvisPromptKind { Discussion, Direct, Extraction }
 public static class ConsultJarvisPromptBuilder
 {
     public static string Discussion(string topic, string context, IReadOnlyList<CompanionDataPoint> points,
-        IReadOnlyList<FocusBulletPoint> focus, bool includeEvidence, bool includeFocus, string? recommendationSchema = null)
+        IReadOnlyList<FocusBulletPoint> focus, bool includeEvidence, bool includeFocus, string? recommendationSchema = null, string? callerInstructions = null)
     {
         var text = new StringBuilder();
         text.AppendLine("DISCUSSION INSTRUCTIONS:");
         text.AppendLine($"Discuss this topic with me: {topic}\nPage context:\n{context}");
         text.AppendLine("Ask me useful questions one at a time, then discuss alternatives, constraints and tradeoffs with me. Do not assume facts without evidence. Do not repeat facts already stated above.");
+        if (!string.IsNullOrWhiteSpace(callerInstructions)) text.AppendLine(callerInstructions);
         AppendEvidence(text, points, focus, includeEvidence, includeFocus);
         text.AppendLine("The later extraction step will use the following output contract. Discuss first; do not return the final extraction until asked.");
         bool extractPoints = recommendationSchema == null || includeEvidence || includeFocus;

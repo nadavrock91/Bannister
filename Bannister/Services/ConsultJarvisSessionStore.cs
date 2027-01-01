@@ -10,6 +10,7 @@ public sealed class ConsultJarvisSession
     public DateTime? FinishedAtUtc { get; set; }
     public string Topic { get; set; } = "";
     public string Context { get; set; } = "";
+    public string InputChoice { get; set; } = "";
     public string Input { get; set; } = "";
     public ConsultJarvisLinkedEvidence LinkedEvidence { get; set; } = new([]);
     public bool LinkedEvidenceLoaded { get; set; }

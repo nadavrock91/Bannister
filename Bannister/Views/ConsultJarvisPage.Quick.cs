@@ -86,6 +86,7 @@ public sealed partial class ConsultJarvisPage
         _body.Children.Add(CardText(_redact(_draft.Topic), 17));
         _body.Children.Add(CardText(ReadOnly ? "Copy and review here. Apply on your primary device." : "Copy the prompt, paste the LLM's answer below, then review before applying."));
         if (_restoredAt is { } restored) _body.Children.Add(CardText($"Restored draft · {restored.ToLocalTime():g}"));
+        RenderInputChoice();
         if (_request.InputTitle != null) Field(_request.InputTitle, _draft.Input, value => _draft.Input = value, 140, true);
         RenderLinkedEvidence();
         if (_request.AllowEvidence) {
