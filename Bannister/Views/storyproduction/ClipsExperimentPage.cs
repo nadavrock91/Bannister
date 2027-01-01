@@ -167,7 +167,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         host.Children.Add(toggle); host.Children.Add(details); Update();
         return host;
     }
-    private int? _scrollToExperimentItemId;
 
     public ClipsExperimentPage(ClipsExperimentService service, AuthService auth)
     {
@@ -201,8 +200,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 new RowDefinition(GridLength.Star)
             }
         };
-        _trackPicker = new Picker { Title = "Track", ItemsSource = new[] { "Visual stories", "Vlogs" },
+        _trackPicker = new Picker { Title = "", ItemsSource = new[] { "Visual stories", "Vlogs" },
             SelectedIndex = _track == VideoExperimentTracks.Vlogs ? 1 : 0 };
+        SemanticProperties.SetDescription(_trackPicker, "Track");
         _trackPicker.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.InputBackground)
             .ThemeColor(Picker.TextColorProperty, ThemeKey.InputText);
         _trackPicker.SelectedIndexChanged += async (_, _) =>
@@ -211,15 +211,15 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             { _trackPicker.SelectedIndex = _track == VideoExperimentTracks.Vlogs ? 1 : 0; return; }
             _track = _trackPicker.SelectedIndex == 1 ? VideoExperimentTracks.Vlogs : VideoExperimentTracks.VisualStories;
             Preferences.Default.Set("video_experiments_track_" + _auth.CurrentUsername, _trackPicker.SelectedIndex);
-            _selectedPostIds.Clear(); _expandedPostGroups.Clear(); _expandedExperimentSections.Clear();
-            _expandedExperimentPrompts.Clear(); _expandedPromptSteps.Clear(); _expandedExperimentPosts.Clear();
+            _selectedPostIds.Clear();
             _experimentItems.Clear(); _promptEntriesByItem.Clear(); _cachedPosts.Clear(); _cachedPlatformData.Clear();
-            _postSelectionMode = false; _scrollToExperimentItemId = null;
+            _postSelectionMode = false;
             await RefreshAsync();
         };
         _root.Add(new VerticalStackLayout { Spacing = 4, Children = {
             new Label { Text = "Compare video experiments within separate tracks.", FontSize = 14 }
-                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1), _trackPicker } }, 0, 0);
+                .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1, ThemeKey.PageText1, classifyPageText: true),
+            new Label { Text = "Track", FontSize = 14 }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1, ThemeKey.PageText1, classifyPageText: true), _trackPicker } }, 0, 0);
         _tabs = new HorizontalStackLayout { Spacing = 6 };
         BuildTabs();
         _root.Add(new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _tabs,
@@ -421,8 +421,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     {
         return experimentItems
             .Where(item =>
-                item.Status == ClipsExperimentItemStatus.Running ||
-                item.Status == ClipsExperimentItemStatus.Completed)
+                !item.IsDuplicate && (item.Status == ClipsExperimentItemStatus.Running ||
+                item.Status == ClipsExperimentItemStatus.Completed))
             .OrderByDescending(item => item.Id == activeItem?.Id)
             .ThenByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
             .ThenByDescending(item => item.StartDate ?? item.EndDate)
@@ -1000,7 +1000,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         string compactTitle = groupKey.StartsWith("experiment:", StringComparison.Ordinal) &&
             int.TryParse(groupKey["experiment:".Length..], out int itemId)
                 ? "Exp " + (experimentItems.FirstOrDefault(item => item.Id == itemId)?.Number.ToString() ?? "?") : title;
-        var isExpanded = _expandedPostGroups.Contains(groupKey);
+        string expansionKey = ExpansionKey(groupKey);
+        var isExpanded = _expandedPostGroups.Contains(expansionKey);
         var header = MakeButton(
             $"{(isExpanded ? "▼" : "▶")} {compactTitle} ({posts.Count})",
             ThemeKey.NeutralButtonBackground,
@@ -1025,7 +1026,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             double y = _contentScroll.ScrollY;
             isExpanded = !isExpanded;
-            if (isExpanded) _expandedPostGroups.Add(groupKey); else _expandedPostGroups.Remove(groupKey);
+            if (isExpanded) _expandedPostGroups.Add(expansionKey); else _expandedPostGroups.Remove(expansionKey);
             Update(); RestoreScroll(y);
         };
         Update();
@@ -1265,6 +1266,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task<ClipsExperimentItem?> ChooseExperimentAsync(List<ClipsExperimentItem> experimentItems)
     {
+        experimentItems = experimentItems.Where(item => !item.IsDuplicate).ToList();
         if (experimentItems.Count == 0)
         {
             await DisplayAlert("Assign Experiment", "No experiment items are available.", "OK");
@@ -1287,8 +1289,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var active = experimentItems
             .Where(item =>
-                item.Status == ClipsExperimentItemStatus.Running ||
-                item.Status == ClipsExperimentItemStatus.Completed)
+                !item.IsDuplicate && (item.Status == ClipsExperimentItemStatus.Running ||
+                item.Status == ClipsExperimentItemStatus.Completed))
             .OrderByDescending(item => item.Status == ClipsExperimentItemStatus.Running)
             .ThenByDescending(e => e.CreatedDate)
             .ToList();
@@ -1437,197 +1439,10 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         UpdateCount(); _content.Children.Add(heading); _content.Children.Add(empty); _content.Children.Add(cards);
     }
 
-    private void BuildQueuedExperimentSection(
-        string sectionKey,
-        string heading,
-        List<ClipsExperimentItem> items,
-        int upNextLimit,
-        bool isUpNext,
-        bool showSettingsButton)
-    {
-        var isExpanded = _expandedExperimentSections.Contains(sectionKey);
-        var toggle = MakeButton(
-            $"{(isExpanded ? "▼" : "▶")} {heading}",
-            ThemeKey.NeutralButtonBackground,
-            ThemeKey.CardText1);
-        toggle.HorizontalOptions = LayoutOptions.Fill;
+    private void BuildQueuedExperimentSection(string sectionKey, string heading, List<ClipsExperimentItem> items,
+        int upNextLimit, bool isUpNext, bool showSettingsButton) =>
+        AddCompactExperimentSection(sectionKey, heading, items, upNextLimit, showSettingsButton);
 
-
-        var header = new Grid
-        {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Auto)
-            },
-            ColumnSpacing = 8,
-            Margin = new Thickness(0, 12, 0, 0)
-        };
-        header.Add(toggle, 0, 0);
-        if (showSettingsButton)
-        {
-            var settings = MakeButton(
-                "Up Next per day",
-                ThemeKey.InfoBackground,
-                ThemeKey.InfoText);
-            settings.FontSize = 11;
-            settings.Clicked += async (_, _) => await ShowUpNextPerDayPopupAsync();
-            header.Add(settings, 1, 0);
-        }
-        _content.Children.Add(header);
-
-        var details = new VerticalStackLayout { Spacing = 12, IsVisible = isExpanded };
-        _content.Children.Add(details);
-        bool built = false;
-        void BuildRows()
-        {
-            if (built) return;
-            built = true;
-            if (items.Count == 0)
-            {
-                details.Children.Add((new Label { Text = "None.", FontSize = 13 })
-                    .ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2));
-                return;
-            }
-
-            foreach (var item in items)
-            {
-                var stack = new VerticalStackLayout { Spacing = 6 };
-                stack.Children.Add((new Label
-                {
-                    Text = item.Title,
-                    FontSize = 14,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-                AddExperimentModeBadge(stack, item);
-                if (item.IsQueueParked)
-                {
-                    stack.Children.Add((new Label
-                    {
-                        Text = "parked",
-                        FontSize = 11,
-                        FontAttributes = FontAttributes.Bold,
-                        Padding = new Thickness(8, 3),
-                        HorizontalOptions = LayoutOptions.Start
-                    })
-                        .ThemeColor(Label.TextColorProperty, ThemeKey.WarningText, ThemeKey.CardText2)
-                        .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.WarningBackground));
-                }
-                stack.Children.Add((new Label
-                {
-                    Text = FormatDateRange(item),
-                    FontSize = 11
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-                stack.Children.Add(CreateExperimentStepSection(item));
-                stack.Children.Add(ExperimentPosts(item));
-                if (isUpNext)
-                    AddDynamicExperimentControls(stack, item);
-
-                var index = items.IndexOf(item);
-                var reorderRow = new HorizontalStackLayout { Spacing = 6 };
-                var up = MakeButton("↑", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-                up.FontSize = 12;
-                up.HeightRequest = 30;
-                up.WidthRequest = 40;
-                up.IsEnabled = index > 0;
-                up.Clicked += async (_, _) =>
-                {
-                    if (index <= 0) return;
-                    (items[index - 1], items[index]) =
-                        (items[index], items[index - 1]);
-                    await _service.SaveQueueListOrderAsync(
-                        items,
-                        isUpNext
-                            ? ClipsExperimentQueuePlacement.UpNext
-                            : ClipsExperimentQueuePlacement.Eventually);
-                    await RefreshAsync();
-                };
-                reorderRow.Children.Add(up);
-
-                var down = MakeButton("↓", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-                down.FontSize = 12;
-                down.HeightRequest = 30;
-                down.WidthRequest = 40;
-                down.IsEnabled = index >= 0 && index < items.Count - 1;
-                down.Clicked += async (_, _) =>
-                {
-                    if (index < 0 || index >= items.Count - 1) return;
-                    (items[index + 1], items[index]) =
-                        (items[index], items[index + 1]);
-                    await _service.SaveQueueListOrderAsync(
-                        items,
-                        isUpNext
-                            ? ClipsExperimentQueuePlacement.UpNext
-                            : ClipsExperimentQueuePlacement.Eventually);
-                    await RefreshAsync();
-                };
-                reorderRow.Children.Add(down);
-                stack.Children.Add(reorderRow);
-
-                var moveAcrossBoundary = MakeButton(
-                    isUpNext ? "Move to Do Eventually" : "Move to Up Next",
-                    ThemeKey.NeutralButtonBackground,
-                    ThemeKey.CardText1);
-                moveAcrossBoundary.HorizontalOptions = LayoutOptions.Start;
-                moveAcrossBoundary.IsEnabled = isUpNext || upNextLimit > 0;
-                moveAcrossBoundary.Clicked += async (_, _) =>
-                {
-                    await PlaceExperimentInQueueAsync(
-                        item,
-                        upNextLimit,
-                        isUpNext
-                            ? ClipsExperimentQueuePlacement.Eventually
-                            : ClipsExperimentQueuePlacement.UpNext,
-                        parked: isUpNext,
-                        atTopOfEventually: isUpNext);
-                    await RefreshAsync();
-                };
-                stack.Children.Add(moveAcrossBoundary);
-
-                if (isUpNext)
-                {
-                    var startExperiment = MakeButton(
-                        "Move to Currently Running",
-                        ThemeKey.SuccessButtonBackground,
-                        ThemeKey.ButtonPrimaryText);
-                    startExperiment.HorizontalOptions = LayoutOptions.Start;
-                    startExperiment.Clicked += async (_, _) => await MoveToCurrentlyRunningAsync(item);
-                    stack.Children.Add(startExperiment);
-                }
-
-                var removeFromQueue = MakeButton(
-                    "Remove from Queue",
-                    ThemeKey.WarningBackground,
-                    ThemeKey.WarningText);
-                removeFromQueue.HorizontalOptions = LayoutOptions.Start;
-                removeFromQueue.Clicked += async (_, _) =>
-                {
-                    item.Status = ClipsExperimentItemStatus.NotYetRun;
-                    await _service.SaveExperimentItemAsync(item);
-                    await RefreshAsync();
-                };
-                stack.Children.Add(removeFromQueue);
-
-                var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
-                edit.HorizontalOptions = LayoutOptions.Start;
-                edit.Clicked += async (_, _) => await EditExperimentItemAsync(item);
-                stack.Children.Add(edit);
-                stack.Children.Add(CreateDuplicateExperimentButton(item));
-                details.Children.Add(MakeCard(stack));
-            }
-        }
-        toggle.Clicked += (_, _) =>
-        {
-            double y = _contentScroll.ScrollY;
-            isExpanded = !isExpanded;
-            if (isExpanded) _expandedExperimentSections.Add(sectionKey); else _expandedExperimentSections.Remove(sectionKey);
-            toggle.Text = $"{(isExpanded ? "▼" : "▶")} {heading}";
-            if (isExpanded) BuildRows();
-            details.IsVisible = isExpanded;
-            RestoreScroll(y);
-        };
-        if (isExpanded) BuildRows();
-    }
     private Task PlaceExperimentInQueueAsync(
         ClipsExperimentItem item,
         int upNextLimit,
@@ -1748,7 +1563,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var upNextItems = queueLists.UpNext;
         var eventualItems = queueLists.Eventually;
         var queuedItems = upNextItems.Concat(eventualItems).ToList();
-        var activeItem = await _service.GetActiveExperimentItemAsync(_auth.CurrentUsername, experiment.Id);
+        BuildRunningExperimentSection(allItems.Where(item => !item.IsDuplicate && item.Status == ClipsExperimentItemStatus.Running).ToList(), upNextLimit);
         BuildQueuedExperimentSection(
             "Up Next",
             $"Up Next ({upNextItems.Count} of {upNextLimit} today · {DateTime.Today:dddd})",
@@ -1764,58 +1579,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             isUpNext: false,
             showSettingsButton: false);
 
-        _content.Children.Add((new Label
-        {
-            Text = "Currently Running:",
-            FontSize = 16,
-            FontAttributes = FontAttributes.Bold,
-            Margin = new Thickness(0, 12, 0, 0)
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-        var activeStack = new VerticalStackLayout { Spacing = 4 };
-        activeStack.Children.Add((new Label
-        {
-            Text = activeItem?.Title ?? "No active experiment",
-            FontSize = 14,
-            FontAttributes = FontAttributes.Bold
-        }).ThemeColor(Label.TextColorProperty, activeItem == null ? ThemeKey.CardText2 : ThemeKey.InfoText, ThemeKey.PageText1));
-        if (activeItem != null)
-        {
-            AddExperimentModeBadge(activeStack, activeItem);
-            activeStack.Children.Add((new Label
-            {
-                Text = FormatDateRange(activeItem),
-                FontSize = 12
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3));
-            AddPastEndDateNote(activeStack, activeItem, onCard: true);
-            activeStack.Children.Add(CreateExperimentStepSection(activeItem));
-            activeStack.Children.Add(ExperimentPosts(activeItem));
-            AddDynamicExperimentControls(activeStack, activeItem);
-            var activeButtons = new FlexLayout
-            {
-                Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-                Direction = Microsoft.Maui.Layouts.FlexDirection.Row
-            };
-            var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
-            moveToNotRun.Clicked += async (_, _) =>
-            {
-                await _service.UnmarkExperimentItemRunAsync(activeItem.Id);
-                await RefreshAsync();
-            };
-            activeButtons.Children.Add(moveToNotRun);
-            var moveToCompleted = MakeButton("Move to Completed", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
-            moveToCompleted.Clicked += async (_, _) =>
-            {
-                await _service.MarkExperimentItemRunAsync(activeItem.Id);
-                await RefreshAsync();
-            };
-            activeButtons.Children.Add(moveToCompleted);
-            var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
-            edit.Clicked += async (_, _) => await EditExperimentItemAsync(activeItem);
-            activeButtons.Children.Add(edit);
-            activeButtons.Children.Add(CreateDuplicateExperimentButton(activeItem));
-            activeStack.Children.Add(activeButtons);
-        }
-        _content.Children.Add(MakeCard(activeStack));
+        AddCompactExperimentSection("Duplicates", $"Duplicates ({allItems.Count(item => item.IsDuplicate)})",
+            allItems.Where(item => item.IsDuplicate).ToList(), upNextLimit);
 
         var addExperimentHeader = new Grid
         {
@@ -2126,7 +1891,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         BuildExperimentItemsSection(
             "Completed",
             allItems
-                .Where(item => item.Status == ClipsExperimentItemStatus.Completed)
+                .Where(item => !item.IsDuplicate && item.Status == ClipsExperimentItemStatus.Completed)
                 .OrderByDescending(item => item.StartDate.HasValue || item.EndDate.HasValue)
                 .ThenByDescending(item => item.EndDate ?? item.StartDate)
                 .ThenByDescending(item => item.CreatedDate)
@@ -2134,201 +1899,10 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             false);
     }
 
-    private void BuildExperimentItemsSection(
-        string heading,
-        List<ClipsExperimentItem> items,
-        bool canMarkRun,
-        int upNextLimit = 0)
-    {
-        var isExpanded = _expandedExperimentSections.Contains(heading);
-        var sectionToggle = MakeButton(
-            $"{(isExpanded ? "▼" : "▶")} {heading} ({items.Count})",
-            ThemeKey.NeutralButtonBackground,
-            ThemeKey.CardText1);
-        sectionToggle.HorizontalOptions = LayoutOptions.Fill;
-        sectionToggle.Margin = new Thickness(0, 12, 0, 0);
+    private void BuildExperimentItemsSection(string heading, List<ClipsExperimentItem> items,
+        bool canMarkRun, int upNextLimit = 0) =>
+        AddCompactExperimentSection(heading, $"{heading} ({items.Count})", items, upNextLimit);
 
-        _content.Children.Add(sectionToggle);
-        var details = new VerticalStackLayout { Spacing = 12, IsVisible = isExpanded };
-        _content.Children.Add(details);
-        bool built = false;
-        void BuildRows()
-        {
-            if (built) return;
-            built = true;
-
-            if (items.Count == 0)
-            {
-                details.Children.Add((new Label { Text = "None.", FontSize = 13 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText2));
-                return;
-            }
-
-            foreach (var item in items)
-            {
-                var stack = new VerticalStackLayout { Spacing = 6 };
-                stack.Children.Add((new Label
-                {
-                    Text = item.Title,
-                    FontSize = 14,
-                    FontAttributes = FontAttributes.Bold
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1));
-                AddExperimentModeBadge(stack, item);
-                stack.Children.Add((new Label
-                {
-                    Text = FormatDateRange(item),
-                    FontSize = 11
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3));
-                stack.Children.Add(CreateExperimentStepSection(item));
-                stack.Children.Add(ExperimentPosts(item));
-                stack.Children.Add((new Label
-                {
-                    Text = item.CreatedDate.ToLocalTime().ToString("dd MMM yyyy"),
-                    FontSize = 11
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3));
-                var buttons = new FlexLayout
-                {
-                    Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-                    Direction = Microsoft.Maui.Layouts.FlexDirection.Row
-                };
-                if (canMarkRun)
-                {
-                    var startExperiment = MakeButton(
-                        "Move to Currently Running",
-                        ThemeKey.SuccessButtonBackground,
-                        ThemeKey.ButtonPrimaryText);
-                    startExperiment.Clicked += async (_, _) => await MoveToCurrentlyRunningAsync(item);
-                    buttons.Children.Add(startExperiment);
-                    var markRun = MakeButton("Move to Completed", ThemeKey.SuccessButtonBackground, ThemeKey.ButtonPrimaryText);
-                    markRun.Clicked += async (_, _) =>
-                    {
-                        await _service.MarkExperimentItemRunAsync(item.Id);
-                        await RefreshAsync();
-                    };
-                    buttons.Children.Add(markRun);
-                    var addToUpNext = MakeButton(
-                        "Add to Up Next",
-                        ThemeKey.SuccessBackground,
-                        ThemeKey.SuccessText);
-                    addToUpNext.IsEnabled = upNextLimit > 0;
-                    addToUpNext.Clicked += async (_, _) =>
-                    {
-                        await PlaceExperimentInQueueAsync(
-                            item,
-                            upNextLimit,
-                            ClipsExperimentQueuePlacement.UpNext,
-                            parked: false);
-                        await RefreshAsync();
-                    };
-                    buttons.Children.Add(addToUpNext);
-
-                    var addToEventually = MakeButton(
-                        "Add to Do Eventually",
-                        ThemeKey.NeutralButtonBackground,
-                        ThemeKey.CardText1);
-                    addToEventually.Clicked += async (_, _) =>
-                    {
-                        await PlaceExperimentInQueueAsync(
-                            item,
-                            upNextLimit,
-                            ClipsExperimentQueuePlacement.Eventually,
-                            parked: true);
-                        await RefreshAsync();
-                    };
-                    buttons.Children.Add(addToEventually);
-                }
-                else
-                {
-                    var moveToNotRun = MakeButton("Move to Not Yet Run", ThemeKey.WarningBackground, ThemeKey.WarningText);
-                    moveToNotRun.Clicked += async (_, _) =>
-                    {
-                        await _service.UnmarkExperimentItemRunAsync(item.Id);
-                        await RefreshAsync();
-                    };
-                    buttons.Children.Add(moveToNotRun);
-                    var editDates = MakeButton("Edit Dates", ThemeKey.InfoBackground, ThemeKey.InfoText);
-                    editDates.Clicked += async (_, _) => await EditExperimentDatesAsync(item);
-                    buttons.Children.Add(editDates);
-                }
-                var edit = MakeButton("Edit", ThemeKey.InfoBackground, ThemeKey.InfoText);
-                edit.Clicked += async (_, _) => await EditExperimentItemAsync(item);
-                buttons.Children.Add(edit);
-                buttons.Children.Add(CreateDuplicateExperimentButton(item));
-                var delete = MakeButton("Delete", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
-                delete.Clicked += async (_, _) =>
-                {
-                    if (!await DisplayAlert("Delete Experiment", $"Delete '{item.Title}'?", "Delete", "Cancel")) return;
-                    await _service.DeleteExperimentItemAsync(item.Id);
-                    await RefreshAsync();
-                };
-                buttons.Children.Add(delete);
-                if (canMarkRun)
-                {
-                    var idx = items.IndexOf(item);
-                    var reorderRow = new HorizontalStackLayout { Spacing = 6 };
-
-                    var upBtn = MakeButton("↑", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-                    upBtn.FontSize = 12;
-                    upBtn.HeightRequest = 30;
-                    upBtn.WidthRequest = 40;
-                    upBtn.IsEnabled = idx > 0;
-                    upBtn.Clicked += async (_, _) =>
-                    {
-                        var prev = items[idx - 1];
-                        (item.SortOrder, prev.SortOrder) = (prev.SortOrder == item.SortOrder)
-                            ? (item.SortOrder - 1, prev.SortOrder)
-                            : (prev.SortOrder, item.SortOrder);
-                        await _service.SaveExperimentItemAsync(item);
-                        await _service.SaveExperimentItemAsync(prev);
-                        await RefreshAsync();
-                    };
-
-                    var downBtn = MakeButton("↓", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-                    downBtn.FontSize = 12;
-                    downBtn.HeightRequest = 30;
-                    downBtn.WidthRequest = 40;
-                    downBtn.IsEnabled = idx < items.Count - 1;
-                    downBtn.Clicked += async (_, _) =>
-                    {
-                        var next = items[idx + 1];
-                        (item.SortOrder, next.SortOrder) = (item.SortOrder == next.SortOrder)
-                            ? (item.SortOrder, next.SortOrder + 1)
-                            : (next.SortOrder, item.SortOrder);
-                        await _service.SaveExperimentItemAsync(item);
-                        await _service.SaveExperimentItemAsync(next);
-                        await RefreshAsync();
-                    };
-
-                    reorderRow.Children.Add(upBtn);
-                    reorderRow.Children.Add(downBtn);
-                    stack.Children.Add(reorderRow);
-                }
-                stack.Children.Add(buttons);
-
-                var card = MakeCard(stack);
-                details.Children.Add(card);
-                if (_scrollToExperimentItemId == item.Id)
-                {
-                    _scrollToExperimentItemId = null;
-                    Dispatcher.Dispatch(async () =>
-                    {
-                        await Task.Yield();
-                        await _contentScroll.ScrollToAsync(card, ScrollToPosition.Center, true);
-                    });
-                }
-            }
-        }
-        sectionToggle.Clicked += (_, _) =>
-        {
-            double y = _contentScroll.ScrollY;
-            isExpanded = !isExpanded;
-            if (isExpanded) _expandedExperimentSections.Add(heading); else _expandedExperimentSections.Remove(heading);
-            sectionToggle.Text = $"{(isExpanded ? "▼" : "▶")} {heading} ({items.Count})";
-            if (isExpanded) BuildRows();
-            details.IsVisible = isExpanded;
-            RestoreScroll(y);
-        };
-        if (isExpanded) BuildRows();
-    }
     private static (Editor title, Editor steps, Editor prompts, DatePicker start, DatePicker end)
         CreateExperimentItemFields(ClipsExperimentItem? item = null)
     {
@@ -2518,39 +2092,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             onCard ? ThemeKey.CardText2 : ThemeKey.PageText2));
     }
 
-    private void AddDynamicExperimentControls(
-        VerticalStackLayout stack,
-        ClipsExperimentItem item)
-    {
-        if (NormalizeExperimentMode(item.Mode) != "Dynamic") return;
-
-        var buttons = new FlexLayout
-        {
-            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Direction = Microsoft.Maui.Layouts.FlexDirection.Row
-        };
-        var addDay = MakeButton("+1 day", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-        addDay.Margin = new Thickness(0, 0, 6, 6);
-        addDay.Clicked += async (_, _) => await ExtendDynamicExperimentAsync(item, 1);
-        buttons.Children.Add(addDay);
-
-        var addWeek = MakeButton("+1 week", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
-        addWeek.Margin = new Thickness(0, 0, 6, 6);
-        addWeek.Clicked += async (_, _) => await ExtendDynamicExperimentAsync(item, 7);
-        buttons.Children.Add(addWeek);
-
-        var extendTo = MakeButton("Extend to…", ThemeKey.InfoBackground, ThemeKey.InfoText);
-        extendTo.Margin = new Thickness(0, 0, 6, 6);
-        extendTo.Clicked += async (_, _) => await ShowDynamicEndDatePopupAsync(item);
-        buttons.Children.Add(extendTo);
-
-        var endToday = MakeButton("End today", ThemeKey.WarningBackground, ThemeKey.WarningText);
-        endToday.Margin = new Thickness(0, 0, 0, 6);
-        endToday.Clicked += async (_, _) => await SaveDynamicEndDateAsync(item, DateTime.Today);
-        buttons.Children.Add(endToday);
-        stack.Children.Add(buttons);
-    }
-
     private async Task ExtendDynamicExperimentAsync(ClipsExperimentItem item, int days)
     {
         var today = DateTime.Today;
@@ -2698,25 +2239,25 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             }
         };
 
-    private View CreateExperimentStepSection(ClipsExperimentItem item)
+    private View CreateExperimentStepSection(ClipsExperimentItem item, FlexLayout? actions = null)
     {
         var section = new VerticalStackLayout { Spacing = 6 };
+        View tools = null!;
+        tools = CreateStepsLlmButtons(item, RefreshSectionAsync);
+        if (actions != null) AppendCompactTools(tools, actions);
         void Render()
         {
             section.Children.Clear();
-            section.Children.Add(CreateStepsLlmButtons(item, RefreshSectionAsync));
+            if (actions == null) section.Children.Add(tools);
             AddExperimentPromptCards(section, item);
         }
         async Task RefreshSectionAsync()
         {
             double scrollY = _contentScroll.ScrollY;
             _promptEntriesByItem[item.Id] = await _service.GetPromptsAsync(item);
-            Render();
-            Dispatcher.Dispatch(async () =>
-                await _contentScroll.ScrollToAsync(0, scrollY, false));
+            Render(); RestoreScroll(scrollY);
         }
-        Render();
-        return section;
+        Render(); return section;
     }
 
     private void AddExperimentPromptCards(VerticalStackLayout stack, ClipsExperimentItem item,
@@ -3634,7 +3175,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private async Task DuplicateExperimentItemAsync(ClipsExperimentItem item)
     {
         var nameEntry = MakeEntry("New experiment name");
-        nameEntry.Text = $"{item.Title} (copy)";
+        nameEntry.Text = $"{_redact(item.Title)} (copy)";
         var completion = new TaskCompletionSource<string?>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         ViewportPopupHandle? popup = null;
@@ -3702,23 +3243,18 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _busy = false;
         }
 
-        _expandedExperimentSections.Add("Not Yet Run");
-        _scrollToExperimentItemId = duplicated.Id;
+        // Copies remain in Duplicates; leave all section expansion choices unchanged.
         await RefreshAsync();
     }
 
     private async Task EditExperimentDatesAsync(ClipsExperimentItem item)
     {
-        var startText = await DisplayPromptAsync(
-            "Set Start Date",
-            "Enter the start date (MM/dd/yyyy).",
-            initialValue: (item.StartDate ?? DateTime.Today).ToString("MM/dd/yyyy"));
+        var startText = await MediaDialogs.TextAsync(this,
+            "Set Start Date (MM/dd/yyyy)", (item.StartDate ?? DateTime.Today).ToString("MM/dd/yyyy"));
         if (startText == null) return;
 
-        var endText = await DisplayPromptAsync(
-            "Set End Date",
-            "Enter the end date (MM/dd/yyyy).",
-            initialValue: (item.EndDate ?? DateTime.Today.AddDays(6)).ToString("MM/dd/yyyy"));
+        var endText = await MediaDialogs.TextAsync(this,
+            "Set End Date (MM/dd/yyyy)", (item.EndDate ?? DateTime.Today.AddDays(6)).ToString("MM/dd/yyyy"));
         if (endText == null) return;
 
         startText = startText.ReplaceLineEndings("\n").Trim();
@@ -3751,7 +3287,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             var replaceCurrent = await DisplayAlert(
                 "Change Currently Running",
-                $"Move '{current.Title}' back to Not Yet Run and start '{item.Title}'?",
+                $"Move '{_redact(current.Title)}' back to Not Yet Run and start '{_redact(item.Title)}'?",
                 "Start",
                 "Cancel");
             if (!replaceCurrent) return;

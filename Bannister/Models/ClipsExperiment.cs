@@ -49,6 +49,7 @@ public class ClipsExperimentItem
 {
     [PrimaryKey, AutoIncrement]
     public int Id { get; set; }
+    public bool IsDuplicate { get; set; }
     public int Number { get; set; }
     public string Username { get; set; } = "";
     [Indexed]

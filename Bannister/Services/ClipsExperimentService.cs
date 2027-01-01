@@ -27,6 +27,7 @@ public class ClipsExperimentService
         await conn.CreateTableAsync<ClipsDataPoint>();
         await conn.CreateTableAsync<ClipsSuspectedCorrelation>();
         await conn.CreateTableAsync<ClipsExperimentItem>();
+        await conn.ExecuteAsync("UPDATE ClipsExperimentItem SET IsDuplicate = 0 WHERE IsDuplicate IS NULL");
         await conn.CreateTableAsync<ClipsExperimentPrompt>();
         await conn.ExecuteAsync("UPDATE clips_experiment_prompts SET SortOrder = 0 WHERE SortOrder IS NULL");
         await conn.ExecuteAsync("UPDATE clips_experiment_prompts SET IsMigrationMarker = 0 WHERE IsMigrationMarker IS NULL");
@@ -128,6 +129,7 @@ public class ClipsExperimentService
             (await conn.GetTableInfoAsync("video_experiment_correlations")).Any(c => c.Name == "LastCounterUpdateUtc") &&
             (await conn.GetTableInfoAsync("ClipsExperiment")).Any(c => c.Name == "Track") &&
             (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "Number") &&
+            (await conn.GetTableInfoAsync("ClipsExperimentItem")).Any(c => c.Name == "IsDuplicate") &&
             await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='video_experiment_queue_settings'") == 1;
     }
 
@@ -240,7 +242,7 @@ public class ClipsExperimentService
         if (post.ExperimentItemId is int itemId)
         {
             var item = await conn.FindAsync<ClipsExperimentItem>(itemId);
-            if (item == null || item.ExperimentId != post.ExperimentId)
+            if (item == null || item.IsDuplicate || item.ExperimentId != post.ExperimentId)
                 throw new InvalidOperationException("Choose an experiment from this track.");
         }
         if (post.Id == 0)
@@ -508,7 +510,7 @@ public class ClipsExperimentService
             .Where(item =>
                 item.Username == username &&
                 item.ExperimentId == experimentId &&
-                item.Status == runningStatus)
+                item.Status == runningStatus && !item.IsDuplicate)
             .OrderBy(item => item.SortOrder)
             .FirstOrDefaultAsync();
     }
@@ -522,7 +524,7 @@ public class ClipsExperimentService
             .Where(item =>
                 item.Username == username &&
                 item.ExperimentId == experimentId &&
-                item.Status == notYetRunStatus)
+                item.Status == notYetRunStatus && !item.IsDuplicate)
             .ToListAsync();
         return OrderExperimentItems(items);
     }
@@ -536,7 +538,7 @@ public class ClipsExperimentService
             .Where(item =>
                 item.Username == username &&
                 item.ExperimentId == experimentId &&
-                item.Status == queuedStatus)
+                item.Status == queuedStatus && !item.IsDuplicate)
             .ToListAsync();
         return items
             .OrderBy(item => item.SortOrder)
@@ -727,6 +729,8 @@ public class ClipsExperimentService
         }
         if (string.IsNullOrWhiteSpace(experimentItem.Status))
             experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
+        if (experimentItem.Status is ClipsExperimentItemStatus.Queued or ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.Completed)
+            experimentItem.IsDuplicate = false;
         if (experimentItem.Id == 0)
             await InsertNumberedItemAsync(conn, experimentItem);
         else
@@ -734,15 +738,17 @@ public class ClipsExperimentService
     }
 
     private static Task InsertNumberedItemAsync(ISQLiteAsyncConnection conn, ClipsExperimentItem item) =>
-        conn.RunInTransactionAsync(db =>
-        {
-            var parent = db.Find<ClipsExperiment>(item.ExperimentId)
-                ?? throw new InvalidOperationException("The video experiment no longer exists.");
-            item.Number = db.ExecuteScalar<int>(
-                "SELECT COALESCE(MAX(i.Number), 0) + 1 FROM ClipsExperimentItem i " +
-                "JOIN ClipsExperiment e ON e.Id = i.ExperimentId WHERE e.Track = ?", parent.Track);
-            db.Insert(item);
-        });
+        conn.RunInTransactionAsync(db => InsertNumberedItem(db, item));
+
+    private static void InsertNumberedItem(SQLiteConnection db, ClipsExperimentItem item)
+    {
+        var parent = db.Find<ClipsExperiment>(item.ExperimentId)
+            ?? throw new InvalidOperationException("The video experiment no longer exists.");
+        item.Number = db.ExecuteScalar<int>(
+            "SELECT COALESCE(MAX(i.Number), 0) + 1 FROM ClipsExperimentItem i " +
+            "JOIN ClipsExperiment e ON e.Id = i.ExperimentId WHERE e.Track = ?", parent.Track);
+        db.Insert(item);
+    }
 
     public async Task ApplyRevisedStepsAsync(ClipsExperimentItem item, string description,
         IReadOnlyDictionary<string, string> stepTextChanges)
@@ -774,6 +780,7 @@ public class ClipsExperimentService
         ClipsExperimentItem source,
         string newTitle)
     {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Duplication is read-only on this device.");
         await InitAsync();
         var title = newTitle.ReplaceLineEndings("\n").Trim();
         if (string.IsNullOrWhiteSpace(title))
@@ -783,6 +790,7 @@ public class ClipsExperimentService
         {
             nameof(ClipsExperimentItem.Id),
             nameof(ClipsExperimentItem.Number),
+            nameof(ClipsExperimentItem.IsDuplicate),
             nameof(ClipsExperimentItem.Status),
             nameof(ClipsExperimentItem.IsRun),
             nameof(ClipsExperimentItem.IsQueued),
@@ -803,6 +811,8 @@ public class ClipsExperimentService
         var existingItems = await GetExperimentItemsAsync(source.Username, source.ExperimentId);
         duplicate.Id = 0;
         duplicate.Title = title;
+        duplicate.IsDuplicate = true;
+        duplicate.IsRun = duplicate.IsQueued = duplicate.IsExplicitlyNotYetRun = false;
         duplicate.Status = ClipsExperimentItemStatus.NotYetRun;
         duplicate.QueuePlacement = "";
         duplicate.IsQueueParked = false;
@@ -811,18 +821,17 @@ public class ClipsExperimentService
             : existingItems.Max(item => item.SortOrder) + 1;
         duplicate.CreatedDate = DateTime.UtcNow;
 
+        var prompts = await GetPromptsAsync(source);
         var conn = await _db.GetConnectionAsync();
-        await InsertNumberedItemAsync(conn, duplicate);
-        foreach (var prompt in await GetPromptsAsync(source))
+        await conn.RunInTransactionAsync(db =>
         {
-            prompt.Id = 0;
-            prompt.ExperimentItemId = duplicate.Id;
-            await conn.InsertAsync(prompt);
-        }
-        await conn.InsertAsync(new ClipsExperimentPrompt
-        {
-            ExperimentItemId = duplicate.Id, Username = duplicate.Username,
-            IsMigrationMarker = true
+            InsertNumberedItem(db, duplicate);
+            foreach (var prompt in prompts)
+                db.Insert(new ClipsExperimentPrompt { ExperimentItemId = duplicate.Id, Username = duplicate.Username,
+                    StepText = prompt.StepText, Title = prompt.Title, PromptText = prompt.PromptText,
+                    SortOrder = prompt.SortOrder });
+            db.Insert(new ClipsExperimentPrompt { ExperimentItemId = duplicate.Id, Username = duplicate.Username,
+                IsMigrationMarker = true });
         });
         return duplicate;
     }
@@ -846,6 +855,7 @@ public class ClipsExperimentService
         var experimentItem = await conn.FindAsync<ClipsExperimentItem>(id);
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.Completed;
+        experimentItem.IsDuplicate = false;
         await conn.UpdateAsync(experimentItem);
     }
 
