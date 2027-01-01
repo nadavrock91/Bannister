@@ -21,8 +21,9 @@ public sealed partial class ConsultJarvisPage
         timing.Info($"visible points={_visibility.Visible}; points hidden by mode={_visibility.Hidden}");
     }
 
-    private async Task<bool> ConfirmEvidencePrivacyAsync(bool extraction)
+    private async Task<bool> ConfirmEvidencePrivacyAsync(bool extraction, bool direct = false)
     {
+        if (!_request.AllowEvidence) return await ConfirmCopyModeAsync(_mode);
         TraceAction("Checking evidence visibility before copying");
         using var timing = new ConsultJarvisTiming(extraction ? "extraction privacy notice" : "discussion privacy notice");
         await RefreshEvidencePrivacyAsync(timing);
@@ -31,10 +32,10 @@ public sealed partial class ConsultJarvisPage
         string message = _visibility.CopyNotice(_mode);
         if (_draft.IncludeFocus)
             message += "\n\nFocus Context has no privacy filter. " + (extraction
-                ? "It was enabled for the discussion, so your pasted conversation may contain Focus Context text."
+                ? "Active Focus Context points and any Focus Context text in the pasted conversation will be included."
                 : "Active Focus Context points will be included.");
         string copy = _visibility.Hidden > 0 ? "Copy anyway" : "Copy prompt";
-        string? choice = await PrivacyChoiceAsync(extraction ? "Copy extraction prompt?" : "Copy discussion prompt?",
+        string? choice = await PrivacyChoiceAsync(direct ? "Copy direct prompt?" : extraction ? "Copy extraction prompt?" : "Copy discussion prompt?",
             message, _visibility.Hidden > 0 ? [copy, "Switch mode"] : [copy]);
         if (choice == "Switch mode") { await SwitchPrivacyModeAsync(); return false; }
         if (choice == copy) { TraceAction("Privacy confirmation accepted"); return true; }

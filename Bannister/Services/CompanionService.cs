@@ -688,10 +688,12 @@ public partial class CompanionService
         Companion companion,
         CompanionInterview interview,
         IReadOnlyList<CompanionDataPoint> points,
-        IReadOnlyList<Game> games)
+        IReadOnlyList<Game> games, bool direct = false, bool includeTranscript = true)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"You are extracting durable knowledge for the Bannister Context Game persona {companion.Nickname} from an interview transcript.");
+        sb.AppendLine(direct
+            ? $"Identify durable knowledge for the Bannister Context Game persona {companion.Nickname} using only the supplied task context. No interview or discussion is needed."
+            : $"You are extracting durable knowledge for the Bannister Context Game persona {companion.Nickname} from an interview transcript.");
         AppendAnchor(sb, companion);
         sb.AppendLine("Extract only useful facts, preferences, motivations, constraints, patterns, goals, or corrections. Avoid duplicates and temporary conversational details.");
         sb.AppendLine("When the conversation corrects, updates, or deepens an existing data point, propose updatePoint for its ID instead of adding a duplicate. Leave existing points unchanged when there is no clear new information.");
@@ -702,8 +704,7 @@ public partial class CompanionService
         sb.AppendLine("Keep each point a single, self-contained statement.");
         sb.AppendLine("Rewrite example: \"He wants to become more confident in social situations.\" becomes \"I want to become more confident in social situations.\"");
         sb.AppendLine();
-        sb.AppendLine("CURRENT DATA POINTS:");
-        if (points.Count == 0) sb.AppendLine("- None.");
+        if (points.Count > 0) sb.AppendLine("CURRENT DATA POINTS:");
         var gamesById = games.ToDictionary(x => x.GameId, StringComparer.OrdinalIgnoreCase);
         foreach (var point in points)
         {
@@ -714,12 +715,13 @@ public partial class CompanionService
             sb.AppendLine($"[ID:{point.Id}] [Priority:{point.Priority}] [Game:{gameName}] [Category:{category}] {point.Text}");
         }
         sb.AppendLine();
-        sb.AppendLine("AVAILABLE GAMES (use these names exactly):");
-        if (games.Count == 0) sb.AppendLine("- None.");
+        if (games.Count > 0) sb.AppendLine("AVAILABLE GAMES (use these names exactly):");
         foreach (var game in games) sb.AppendLine($"- {game.DisplayName}");
         sb.AppendLine();
-        sb.AppendLine("INTERVIEW TRANSCRIPT:");
-        sb.AppendLine(interview.Transcript);
+        if (includeTranscript && !string.IsNullOrWhiteSpace(interview.Transcript)) {
+            sb.AppendLine("INTERVIEW TRANSCRIPT:");
+            sb.AppendLine(interview.Transcript);
+        }
         sb.AppendLine();
         sb.AppendLine("Return ONLY applicable lines in exactly these formats:");
         sb.AppendLine("addPoint[1] = \"text\"; addPriority[1] = 4;");

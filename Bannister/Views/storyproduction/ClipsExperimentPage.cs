@@ -367,7 +367,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         await Navigation.PushAsync(new ConsultJarvisPage(new ConsultJarvisRequest(
             Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{key}",
             Topic: $"Video Experiments / {TrackLabel}: {topic}", Context: TrackContext(context),
-            PointIds: [], IncludeFocus: false,
+            PointIds: [], IncludeFocus: false, AllowEvidence: false,
             RecommendationSchema: "Return a JSON object with a response string. Its contents must follow this format:\n" + replyFormat,
             ValidateRecommendation: Validate,
             FormatRecommendation: result => new[] { _redact(result.GetProperty("response").GetString() ?? "") },

@@ -80,7 +80,7 @@ public partial class ClipsExperimentPage
                         stepsSummary = string.Join(" / ", ClipsExperimentService.StepTexts(item.Description).Take(4)).TruncateForIdeaContext(600)
                     })), new JsonSerializerOptions { WriteIndented = true }) +
                 $"\nToday's Up Next limit: {Math.Max(0, settings.GetLimit(DateTime.Today.DayOfWeek))}. Existing cap rules still apply; overflow goes to Do Eventually.\n" +
-                "Ask questions about these ideas and guidance, avoid unintended duplicates, and match the style of the existing step chains. Never mix tracks.");
+                "Use these ideas and guidance, avoid unintended duplicates, and match the style of the existing step chains. Never mix tracks.");
             ConsultJarvisRecommendationItem Describe(JsonElement item) {
                 var lines = new List<string>();
                 if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
@@ -106,6 +106,8 @@ public partial class ClipsExperimentPage
                     Username: _auth.CurrentUsername, SessionKey: $"video-experiments:{track}:{parent.Id}:line-up-ideas:{guidanceKey}",
                     Topic: $"Add experiment ideas / {VideoExperimentTracks.Label(track)}", Context: context, PointIds: [],
                     RecommendationSchema: "Return one JSON object with an experiments array. Each experiment has title (non-empty string), steps (ordered array of non-empty unnumbered strings), optional prompts (array of objects {title,text,step}; step is 1-based or null for unassigned), placement (exactly upNext, doEventually or notYetRun), optional position (1-based integer within that section, or null to append), reason (short string), duplicate (boolean), duplicateOf (existing experiment title if duplicate, otherwise null). Preserve the requested idea order. Identify potential duplicates but let me decide whether to add them. Fit the existing step-chain style and the user's placement guidance. Example: {\"experiments\":[{\"title\":\"Test a new hook\",\"steps\":[\"Choose a premise\",\"Create two hooks\",\"Publish and compare\"],\"prompts\":[],\"placement\":\"notYetRun\",\"position\":null,\"reason\":\"Tests the idea before scaling\",\"duplicate\":false,\"duplicateOf\":null}]}",
+                    PreferDirect: true, AllowEvidence: false,
+                    DirectInstructions: "Honor placements explicitly supplied in the ideas and guidance. When an idea has no placement, default to notYetRun and state that assumption. Do not assume upNext. The existing daily Up Next limit applies; its overflow goes to doEventually, preserving the given order. State any placement or ordering assumptions briefly in the assumptions field.",
                     RecommendationList: new("experiments", Describe, item => ParseJarvisIdea(item, out _), "Apply selected ideas"),
                     TryApplyRecommendation: async result => {
                         try {

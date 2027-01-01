@@ -26,7 +26,10 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     string SaveRecommendationLabel = "Save recommendation",
     Func<JsonElement, Task<bool>>? TryApplyRecommendation = null,
     Func<JsonElement, Task<bool>>? TrySaveRecommendation = null,
-    ConsultJarvisRecommendationList? RecommendationList = null);
+    ConsultJarvisRecommendationList? RecommendationList = null,
+    // Highlight the direct route without removing discussion. Disable evidence for
+    // recommendation-only tasks; this also prevents restored drafts including it.
+    bool PreferDirect = false, string? DirectInstructions = null, bool AllowEvidence = true);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -167,8 +170,12 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 if (legacy?.TargetGameId == _request.TargetGameId && legacy?.SourceGame == (_request.EvidenceGameId ?? "*")) saved = legacy;
             }
             if (saved?.FinishedAtUtc != null || saved?.DataSaved == true) saved = null;
-            _restoredAt = saved != null && (!string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
+            _restoredAt = saved != null && (saved.UsedDirectPrompt || !string.IsNullOrEmpty(saved.Conversation) || !string.IsNullOrEmpty(saved.Answer)) ? saved.UpdatedAtUtc : null;
             _draft = saved ?? Fresh();
+            if (!_request.AllowEvidence) {
+                _draft.IncludeFocus = false; _draft.ExpandEvidence = false;
+                _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear();
+            }
             Loading("Preparing privacy...", 0.15);
             _redact = await timing.MeasureAsync("privacy snapshot", () => ConsultJarvisFlow.RedactorAsync(this, _request.Username));
             if (saved == null && _request.LoadContext != null)
@@ -209,11 +216,15 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         finally { _loading = false; }
     }
 
+    private bool ContextEvidenceRequested => _request.AllowEvidence && (RequestedEvidenceIds == null || RequestedEvidenceIds.Count > 0);
+    private bool FocusEvidenceRequested => _request.AllowEvidence && _draft.IncludeFocus;
+
     private IReadOnlyList<int>? RequestedEvidenceIds => _draft.ExpandEvidence ? null : _request.PointIds;
 
     private async Task FetchEvidenceAsync(int page, ConsultJarvisTiming timing)
     {
         Loading("Loading data points...", 0.65);
+        if (!_request.AllowEvidence) { _points = []; _evidenceTotal = 0; _evidenceText = []; return; }
         var result = _persona.Id == 0 ? (Points: new List<CompanionDataPoint>(), Total: 0) :
             await timing.MeasureAsync("scoped evidence query", () => Task.Run(() => Service.GetConsultEvidencePageAsync(
                 _request.Username, _persona.Id, _mode, _draft.SourceGame, page, EvidencePageSize, RequestedEvidenceIds)));
@@ -243,7 +254,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     }
 
     private ConsultJarvisSession Fresh() => new() { Topic = _redact(_request.Topic), Context = _redact(_request.Context),
-        TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.IncludeFocus,
+        TargetGameId = _request.TargetGameId, SourceGame = _request.EvidenceGameId ?? "*", IncludeFocus = _request.AllowEvidence && _request.IncludeFocus,
         PointIds = _request.PointIds?.ToList() ?? [], SelectAllEvidence = _request.PointIds == null, EvidenceInitialized = true };
     private async Task<bool> SaveAsync()
     {
@@ -255,6 +266,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     private async Task<List<CompanionDataPoint>> SelectedPointsAsync(ConsultJarvisTiming timing)
     {
         var selected = new List<CompanionDataPoint>();
+        if (!ContextEvidenceRequested) return selected;
         IReadOnlyList<int>? ids = _draft.SelectAllEvidence ? RequestedEvidenceIds :
             (RequestedEvidenceIds == null ? _draft.PointIds.ToArray() : _draft.PointIds.Intersect(RequestedEvidenceIds).ToArray());
         var excluded = _draft.ExcludedPointIds.ToHashSet();
@@ -280,7 +292,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 PageText($"Restored draft from {restored.ToLocalTime():g}", 14), Action("Clear", StartNewDiscussionAsync) } });
         _body.IsVisible = true; _loadingPanel.IsVisible = false; _spinner.IsRunning = false;
         _body.Children.Add(PageText(ReadOnly ? "Copy prompts and keep a local draft here. Import points and apply recommendations on the primary device." :
-            "Discussion → conversation → extraction → review. Drafts are saved in app data.", 14));
+            "Use a direct prompt, or discuss first and extract afterward. Both paths use the same answer review. Drafts are saved in app data.", 14));
         Field("Topic", _draft.Topic, value => _draft.Topic = value);
         Field("Page context", _draft.Context, value => _draft.Context = value);
         _body.Children.Add(Action("Refresh page context", async () =>
@@ -289,92 +301,100 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             string context = _request.LoadContext == null ? _request.Context : await timing.MeasureAsync("page context generation", _request.LoadContext);
             _draft.Context = await Task.Run(() => _redact(context)); await SaveAsync(); Render();
         }));
-        var sourceIds = new[] { "*", "" }.Concat(_games.Select(g => g.GameId)).ToList();
-        var source = Pick("Include data points from", new[] { "All visible systems", "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
-            Math.Max(0, sourceIds.IndexOf(_draft.SourceGame)));
-        source.SelectedIndexChanged += async (_, _) => { _draft.SourceGame = sourceIds[Math.Max(0, source.SelectedIndex)]; await SaveAsync(); await LoadEvidenceAsync(1); };
-        var target = Pick("Import data points to", new[] { "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
-            Math.Max(0, _games.FindIndex(g => g.GameId == _draft.TargetGameId) + 1));
-        target.SelectedIndexChanged += async (_, _) => { _draft.TargetGameId = target.SelectedIndex > 0 ? _games[target.SelectedIndex - 1].GameId : null; await SaveAsync(); };
-        var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
-        focus.CheckedChanged += async (_, args) =>
-        { _draft.IncludeFocus = args.Value; _focusPrivacyNotice.IsVisible = args.Value; await SaveAsync(); };
-        var focusRow = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
-        focusRow.Add(focus, 0, 0); focusRow.Add(PageText("Include active Focus Context", 14), 1, 0);
-        _body.Children.Add(focusRow);
-        _body.Children.Add(PageText($"Evidence checklist / {_evidenceTotal} matching points", 18));
-        _body.Children.Add(_evidencePrivacyNotice);
-        if (_visibility.Hidden > 0)
-            _body.Children.Add(Action(_mode == ActivityDisplayMode.PublicOnly ? "Switch to Private / All" : "Switch to Public / All", SwitchPrivacyModeAsync));
-        _focusPrivacyNotice.IsVisible = _draft.IncludeFocus;
-        _body.Children.Add(_focusPrivacyNotice);
-        if (_request.PointIds != null)
-        {
-            var expand = new CheckBox { IsChecked = _draft.ExpandEvidence };
-            expand.CheckedChanged += async (_, args) => { _draft.ExpandEvidence = args.Value; await SaveAsync(); await LoadEvidenceAsync(1); };
-            _body.Children.Add(new HorizontalStackLayout { Children = { expand, PageText("Show all points in the chosen system", 14) } });
-        }
-        var all = Action("Check all matching points", async () =>
-        { _draft.SelectAllEvidence = true; _draft.ExcludedPointIds.Clear(); _draft.PointIds.Clear(); await SaveAsync(); Render(); });
-        var none = Action("Uncheck all", async () =>
-        { _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear(); await SaveAsync(); Render(); });
-        _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { all, none } });
-        var checkedIds = _draft.PointIds.ToHashSet(); var excludedIds = _draft.ExcludedPointIds.ToHashSet();
-        foreach (var point in _points)
-        {
-            var check = new CheckBox { IsChecked = _draft.SelectAllEvidence ? !excludedIds.Contains(point.Id) : checkedIds.Contains(point.Id) };
-            check.CheckedChanged += async (_, args) =>
+        if (_request.AllowEvidence) {
+            var sourceIds = new[] { "*", "" }.Concat(_games.Select(g => g.GameId)).ToList();
+            var source = Pick("Include data points from", new[] { "All visible systems", "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
+                Math.Max(0, sourceIds.IndexOf(_draft.SourceGame)));
+            source.SelectedIndexChanged += async (_, _) => { _draft.SourceGame = sourceIds[Math.Max(0, source.SelectedIndex)]; await SaveAsync(); await LoadEvidenceAsync(1); };
+            var target = Pick("Import data points to", new[] { "No game" }.Concat(_games.Select(g => _redact(g.DisplayName))).ToArray(),
+                Math.Max(0, _games.FindIndex(g => g.GameId == _draft.TargetGameId) + 1));
+            target.SelectedIndexChanged += async (_, _) => { _draft.TargetGameId = target.SelectedIndex > 0 ? _games[target.SelectedIndex - 1].GameId : null; await SaveAsync(); };
+            var focus = new CheckBox { IsChecked = _draft.IncludeFocus };
+            focus.CheckedChanged += async (_, args) =>
+            { _draft.IncludeFocus = args.Value; _focusPrivacyNotice.IsVisible = args.Value; await SaveAsync(); };
+            var focusRow = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
+            focusRow.Add(focus, 0, 0); focusRow.Add(PageText("Include active Focus Context", 14), 1, 0);
+            _body.Children.Add(focusRow);
+            _body.Children.Add(PageText($"Evidence checklist / {_evidenceTotal} matching points", 18));
+            _body.Children.Add(_evidencePrivacyNotice);
+            if (_visibility.Hidden > 0)
+                _body.Children.Add(Action(_mode == ActivityDisplayMode.PublicOnly ? "Switch to Private / All" : "Switch to Public / All", SwitchPrivacyModeAsync));
+            _focusPrivacyNotice.IsVisible = _draft.IncludeFocus;
+            _body.Children.Add(_focusPrivacyNotice);
+            if (_request.PointIds != null)
             {
-                _draft.PointIds.Remove(point.Id); _draft.ExcludedPointIds.Remove(point.Id);
-                if (_draft.SelectAllEvidence && !args.Value) _draft.ExcludedPointIds.Add(point.Id);
-                else if (!_draft.SelectAllEvidence && args.Value) _draft.PointIds.Add(point.Id);
-                await SaveAsync();
-            };
-            var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
-            row.Add(check, 0, 0); row.Add(PageText(_evidenceText[point.Id], 14), 1, 0);
-            _body.Children.Add(row);
+                var expand = new CheckBox { IsChecked = _draft.ExpandEvidence };
+                expand.CheckedChanged += async (_, args) => { _draft.ExpandEvidence = args.Value; await SaveAsync(); await LoadEvidenceAsync(1); };
+                _body.Children.Add(new HorizontalStackLayout { Children = { expand, PageText("Show all points in the chosen system", 14) } });
+            }
+            var all = Action("Check all matching points", async () =>
+            { _draft.SelectAllEvidence = true; _draft.ExcludedPointIds.Clear(); _draft.PointIds.Clear(); await SaveAsync(); Render(); });
+            var none = Action("Uncheck all", async () =>
+            { _draft.SelectAllEvidence = false; _draft.PointIds.Clear(); _draft.ExcludedPointIds.Clear(); await SaveAsync(); Render(); });
+            _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { all, none } });
+            var checkedIds = _draft.PointIds.ToHashSet(); var excludedIds = _draft.ExcludedPointIds.ToHashSet();
+            foreach (var point in _points)
+            {
+                var check = new CheckBox { IsChecked = _draft.SelectAllEvidence ? !excludedIds.Contains(point.Id) : checkedIds.Contains(point.Id) };
+                check.CheckedChanged += async (_, args) =>
+                {
+                    _draft.PointIds.Remove(point.Id); _draft.ExcludedPointIds.Remove(point.Id);
+                    if (_draft.SelectAllEvidence && !args.Value) _draft.ExcludedPointIds.Add(point.Id);
+                    else if (!_draft.SelectAllEvidence && args.Value) _draft.PointIds.Add(point.Id);
+                    await SaveAsync();
+                };
+                var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
+                row.Add(check, 0, 0); row.Add(PageText(_evidenceText[point.Id], 14), 1, 0);
+                _body.Children.Add(row);
+            }
+            var paging = new HorizontalStackLayout { Spacing = 8 };
+            // Native disabled buttons override text colors on Windows. Keep the themed
+            // controls and explain boundary taps instead of presenting unreadable text.
+            var previous = Action("Previous", () => NavigateEvidenceAsync(-1));
+            var next = Action("Next", () => NavigateEvidenceAsync(1));
+            previous.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+            next.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+            var pageNumber = PageText($"Page {_evidencePage} of {Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize)}", 15);
+            pageNumber.VerticalOptions = LayoutOptions.Center;
+            paging.Children.Add(previous); paging.Children.Add(pageNumber); paging.Children.Add(next);
+            _body.Children.Add(paging);
         }
-        var paging = new HorizontalStackLayout { Spacing = 8 };
-        // Native disabled buttons override text colors on Windows. Keep the themed
-        // controls and explain boundary taps instead of presenting unreadable text.
-        var previous = Action("Previous", () => NavigateEvidenceAsync(-1));
-        var next = Action("Next", () => NavigateEvidenceAsync(1));
-        previous.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
-        next.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
-        var pageNumber = PageText($"Page {_evidencePage} of {Math.Max(1, (_evidenceTotal + EvidencePageSize - 1) / EvidencePageSize)}", 15);
-        pageNumber.VerticalOptions = LayoutOptions.Center;
-        paging.Children.Add(previous); paging.Children.Add(pageNumber); paging.Children.Add(next);
-        _body.Children.Add(paging);
-        _body.Children.Add(Action("Step 1 · Copy discussion prompt", CopyDiscussionAsync));
+        var discussion = Action("Step 1 \u00b7 Copy discussion prompt", CopyDiscussionAsync);
+        var direct = Action("Copy direct prompt", CopyDirectAsync);
+        var preferred = _request.PreferDirect ? direct : discussion;
+        preferred.ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.ButtonPrimaryBackground);
+        preferred.ThemeColor(Button.TextColorProperty, ThemeKey.ButtonPrimaryText);
+        _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { discussion, direct } });
+        _body.Children.Add(PageText("Direct: copy one prompt, paste its final reply into Paste extraction answer, then review. Step 2 is optional for this path.", 14));
         Field("Step 2 · Paste the complete conversation", _draft.Conversation, value => _draft.Conversation = value, 160, true);
         _body.Children.Add(Action("Copy extraction prompt", CopyExtractionAsync));
         Field("Paste extraction answer", _draft.Answer, value => _draft.Answer = value, 160, true);
         _body.Children.Add(Action("Review answer", ReviewAsync));
-        if (_draft.DataSaved) _body.Children.Add(PageText("This session's data points have been saved. Start a new discussion to import more.", 14));
-        _body.Children.Add(Action("Start a new discussion", StartNewDiscussionAsync));
-        _body.Children.Add(Action("Discussion history", async () =>
+        if (_draft.DataSaved) _body.Children.Add(PageText("This session's data points have been saved. Start a new session to import more.", 14));
+        _body.Children.Add(Action("Start a new session", StartNewDiscussionAsync));
+        _body.Children.Add(Action("Session history", async () =>
         {
             var history = await ConsultJarvisSessionStore.HistoryAsync(_request.Username, _key);
             var content = new VerticalStackLayout { Padding = 16, Spacing = 12 };
-            if (history.Count == 0) content.Children.Add(PageText("No finished discussions for this caller yet."));
+            if (history.Count == 0) content.Children.Add(PageText("No finished sessions for this caller yet."));
             foreach (var session in history)
             {
                 content.Children.Add(PageText($"Finished {session.FinishedAtUtc?.ToLocalTime():g}", 18));
                 content.Children.Add(PageText(_redact(session.Topic)));
-                content.Children.Add(PageText("Conversation", 16));
-                content.Children.Add(PageText(_redact(session.Conversation)));
+                content.Children.Add(PageText(session.UsedDirectPrompt ? "Direct prompt" : "Conversation", 16));
+                content.Children.Add(PageText(_redact(session.UsedDirectPrompt ? session.DirectPrompt : session.Conversation)));
                 content.Children.Add(PageText("Extraction answer", 16));
                 content.Children.Add(PageText(_redact(session.Answer)));
             }
-            await Navigation.PushAsync(new ModeThemedPage { Title = "Discussion history", Content = new ScrollView { Content = content } });
+            await Navigation.PushAsync(new ModeThemedPage { Title = "Session history", Content = new ScrollView { Content = content } });
         }));
     }
 
     private async Task StartNewDiscussionAsync()
     {
         if (!await CheckModeAsync()) return;
-        if (_draft.FinishedAtUtc == null && (!string.IsNullOrEmpty(_draft.Conversation) || !string.IsNullOrEmpty(_draft.Answer)) &&
-            !await DisplayAlert("New discussion", "Clear the unsaved conversation and extraction answer?", "Clear", "Cancel")) return;
+        if (_draft.FinishedAtUtc == null && (_draft.UsedDirectPrompt || !string.IsNullOrEmpty(_draft.Conversation) || !string.IsNullOrEmpty(_draft.Answer)) &&
+            !await DisplayAlert("New session", "Clear the current prompt, conversation and extraction answer?", "Clear", "Cancel")) return;
         _saveDelay?.Cancel();
         _draft = Fresh(); _interview = null; _apply = null; _restoredAt = null;
         if (_request.LoadContext != null) _draft.Context = _redact(await _request.LoadContext());
@@ -405,25 +425,13 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var copyMode = _mode;
         using var timing = new ConsultJarvisTiming("copy discussion");
         var points = await SelectedPointsAsync(timing);
-        var focusPoints = _draft.IncludeFocus
+        var focusPoints = FocusEvidenceRequested
             ? await timing.MeasureAsync("Focus Context load", () => Task.Run(() => ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username)))
             : [];
         _draft.DiscussionPrompt = await timing.MeasureAsync("prompt text generation and privacy", () => Task.Run(() =>
-        {
-        var text = new StringBuilder();
-        text.AppendLine($"Discuss this topic with me: {_draft.Topic}\n{_draft.Context}");
-        text.AppendLine("Ask me useful questions one at a time, then discuss alternatives, constraints and tradeoffs with me. Do not assume facts without evidence. Do not repeat facts already stated below.");
-        text.AppendLine("Existing Context Game data points:");
-        foreach (var p in points) text.AppendLine($"DP{p.Id} [priority {p.Priority}]: {p.Text}");
-        if (_draft.IncludeFocus)
-        {
-            text.AppendLine("Focus Context, current ordered strategy (context only; do not change it in this flow):");
-            foreach (var p in focusPoints)
-                text.AppendLine($"FC{p.Id}: {p.Text}");
-        }
-        text.AppendLine("References such as [PRIVATE_REF:123] identify private activities; never infer or supply their names.");
-        return _redact(text.ToString());
-        }));
+            _redact(ConsultJarvisPromptBuilder.Discussion(_draft.Topic, _draft.Context, points, focusPoints,
+                ContextEvidenceRequested, FocusEvidenceRequested))));
+        _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
         await CopyPreparedPromptAsync(_draft.DiscussionPrompt, "Discussion prompt", saved);
@@ -454,15 +462,42 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         TraceAction("Loading the selected evidence");
         var selected = await SelectedPointsAsync(timing);
         TraceAction("Building the extraction prompt");
-        var prompt = await timing.MeasureAsync("extraction prompt generation", () => Task.Run(() => CompanionService.BuildExtractionPrompt(_persona, interview, selected, _games)));
-        prompt += "\nDiscussion topic and page context:\n" + _draft.Topic + "\n" + _draft.Context;
-        if (_request.RecommendationSchema != null)
-            prompt += "\nAdditional page recommendation requirements and example:\n" + _request.RecommendationSchema +
-                "\nAfter the data-point lines, return the recommendation in exactly this section, replacing the placeholder with one valid JSON object:\nBEGIN RECOMMENDATION\n<JSON object matching the requirements above>\nEND RECOMMENDATION\nUse double quotes, JSON arrays and numbers; no comments or trailing commas. Do not put explanations or data-point changes in the JSON block.";
-        var safePrompt = await timing.MeasureAsync("extraction prompt privacy", () => Task.Run(() => _redact(prompt)));
+        var focus = FocusEvidenceRequested
+            ? await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username) : [];
+        var safePrompt = await timing.MeasureAsync("extraction prompt generation and privacy", () => Task.Run(() =>
+            _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, _draft.Context, _draft.Conversation, _persona,
+                selected, focus, _games, _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested, direct: false))));
+        _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
         await CopyPreparedPromptAsync(safePrompt, "Extraction prompt", saved);
+    }
+
+    private async Task CopyDirectAsync()
+    {
+        TraceAction("Checking direct prompt prerequisites");
+        if (!await CheckModeAsync()) return;
+        if (_draft.DataSaved || _draft.FinishedAtUtc != null)
+            throw new InvalidOperationException("This session was already saved. Start a new session before copying another direct prompt.");
+        if (!await ConfirmEvidencePrivacyAsync(extraction: false, direct: true)) return;
+        var copyMode = _mode;
+        using var timing = new ConsultJarvisTiming("copy direct");
+        var points = await SelectedPointsAsync(timing);
+        var focus = FocusEvidenceRequested
+            ? await ConsultJarvisFlow.Resolve<FocusContextService>(this).GetPointsOrEmptyAsync(_request.Username) : [];
+        var prompt = await timing.MeasureAsync("direct prompt generation and privacy", () => Task.Run(() =>
+            _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, _draft.Context, "", _persona, points, focus, _games,
+                _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested, direct: true, directInstructions: _request.DirectInstructions))));
+        if (!await ConfirmCopyModeAsync(copyMode)) return;
+        // Use the normal interview/review lifecycle, explicitly labelled as direct
+        // context. It is not a fabricated conversation; the Step 2 editor stays empty.
+        var interview = await InterviewAsync();
+        await ConsultJarvisFlow.Engine(this, _request.Username).CaptureConversationAsync(_persona, interview, _draft.Topic,
+            _redact($"Direct request (no discussion)\nTopic: {_draft.Topic}\nPage context:\n{_draft.Context}"));
+        _draft.InterviewId = interview.Id;
+        _draft.DirectPrompt = prompt; _draft.UsedDirectPrompt = true;
+        bool saved = await SaveAsync();
+        await CopyPreparedPromptAsync(prompt, "Direct prompt", saved);
     }
 
     private async Task<bool> ConfirmCopyModeAsync(ActivityDisplayMode expected)
@@ -484,13 +519,13 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var selectedIds = (await SelectedPointsAsync(timing)).Select(p => p.Id).ToHashSet();
         var options = new ConsultJarvisReviewOptions { ChooseTarget = true, TargetGameId = _draft.TargetGameId,
             TargetChanged = id => { _draft.TargetGameId = id; _ = SaveAsync(); }, ReadOnly = ReadOnly || _draft.DataSaved,
-            AllowEmpty = _request.RecommendationSchema != null,
+            AllowEmpty = _request.RecommendationSchema != null || _draft.UsedDirectPrompt,
             PointScope = p => p.Status == "active" && selectedIds.Contains(p.Id),
             BeforeApply = async () =>
             {
                 if (_draft.DataSaved) throw new InvalidOperationException("This session was already imported.");
                 var interview = await InterviewAsync();
-                if (interview.Id == 0) throw new InvalidOperationException("Copy the extraction prompt before importing its answer.");
+                if (interview.Id == 0) throw new InvalidOperationException("Copy a direct prompt or the extraction prompt before importing its answer.");
                 var stored = (await Service.GetInterviewsAsync(_request.Username, _persona.Id)).FirstOrDefault(i => i.Id == interview.Id);
                 if (stored == null || !string.IsNullOrEmpty(stored.Notes)) throw new InvalidOperationException("This interview was already applied or removed.");
             } };
@@ -498,6 +533,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         {
             var card = new VerticalStackLayout { Spacing = 8 };
             card.Children.Add(CardText("Page recommendation", 18));
+            AddAssumptions(card);
             if (ConsultJarvisSessionStore.TryRecommendation(_draft.Answer, out var recommendation, out string error))
             {
                 recommendation = ConsultJarvisSessionStore.RedactRecommendation(recommendation, _redact);
@@ -535,6 +571,10 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground)
                 .ThemeColor(Border.StrokeProperty, ThemeKey.Separator);
         }
+        if (_request.RecommendationSchema == null && ConsultJarvisSessionStore.Assumptions(_draft.Answer).Count > 0) {
+            var assumptions = new VerticalStackLayout { Spacing = 6 }; AddAssumptions(assumptions);
+            options.Recommendation = assumptions;
+        }
         var result = await ConsultJarvisFlow.Engine(this, _request.Username).ReviewAndApplyExtractionAsync(
             _persona, await InterviewAsync(), _draft.Topic, _games, _draft.Answer, options);
         if (result != null) { _draft.DataSaved = true; await FinishSessionAsync(); await StartNewDiscussionAsync(); }
@@ -549,6 +589,14 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             else { await recommendationAction!(chosen); succeeded = true; }
             if (succeeded) await FinishSessionAsync();
         }
+    }
+
+    private void AddAssumptions(VerticalStackLayout card)
+    {
+        var assumptions = ConsultJarvisSessionStore.Assumptions(_draft.Answer);
+        if (assumptions.Count == 0) return;
+        card.Children.Add(CardText("Assumptions", 16));
+        foreach (string assumption in assumptions) card.Children.Add(CardText(_redact(assumption), 14));
     }
 
     private void Field(string title, string value, Action<string> changed, double height = 65, bool clearable = false)

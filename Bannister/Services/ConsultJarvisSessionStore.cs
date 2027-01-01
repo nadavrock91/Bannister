@@ -13,6 +13,8 @@ public sealed class ConsultJarvisSession
     public string Conversation { get; set; } = "";
     public string Answer { get; set; } = "";
     public string DiscussionPrompt { get; set; } = "";
+    public string DirectPrompt { get; set; } = "";
+    public bool UsedDirectPrompt { get; set; }
     public string? TargetGameId { get; set; }
     public string SourceGame { get; set; } = "*";
     public bool IncludeFocus { get; set; }
@@ -85,8 +87,30 @@ public static class ConsultJarvisSessionStore
         return history;
     }
 
-    public static string DataPointSection(string answer) => Regex.Replace(answer,
-        @"BEGIN RECOMMENDATION[\s\S]*?END RECOMMENDATION", "", RegexOptions.IgnoreCase);
+    public static string DataPointSection(string answer)
+    {
+        string points = Regex.Replace(answer, @"BEGIN (RECOMMENDATION|ASSUMPTIONS)[\s\S]*?END \1", "", RegexOptions.IgnoreCase);
+        return Regex.Replace(points, @"(?im)^\s*(?:BEGIN|END) DATA POINTS\s*$", "");
+    }
+
+    public static IReadOnlyList<string> Assumptions(string answer)
+    {
+        if (TryRecommendation(answer, out var recommendation, out _) && recommendation.TryGetProperty("assumptions", out var value))
+            return AssumptionLines(value);
+        var block = Regex.Match(answer, @"BEGIN ASSUMPTIONS\s*([\s\S]*?)\s*END ASSUMPTIONS", RegexOptions.IgnoreCase);
+        if (!block.Success) return [];
+        try {
+            using var doc = JsonDocument.Parse(block.Groups[1].Value.Trim());
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("assumptions", out value) ? AssumptionLines(value) : [];
+        }
+        catch (JsonException) { return []; }
+    }
+    private static IReadOnlyList<string> AssumptionLines(JsonElement value) => value.ValueKind switch {
+        JsonValueKind.Array => value.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String)
+            .Select(v => v.GetString() ?? "").Where(v => !string.IsNullOrWhiteSpace(v)).ToList(),
+        JsonValueKind.String => string.IsNullOrWhiteSpace(value.GetString()) ? [] : new[] { value.GetString()! },
+        _ => []
+    };
 
     public static JsonElement RedactRecommendation(JsonElement value, Func<string, string> redact)
     {
