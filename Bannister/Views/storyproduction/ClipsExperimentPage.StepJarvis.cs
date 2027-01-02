@@ -168,6 +168,8 @@ public partial class ClipsExperimentPage
                 Presentation: ConsultJarvisPresentation.Instant, InlineHost: host, RestoreInstantDraft: resumeOnly,
                 InputTitle: revise ? "What did you actually do?" : "What should the steps cover? (optional)",
                 InputBeforeCopy: true, RequireInput: revise,
+                InputSnippets: [new("include-experiment-title", "Include experiment title", title)],
+                InputSnippetScope: "video-experiments:steps",
                 InitialInput: item != null && revise ? LoadRevisionState(item).Notes : "",
                 InlineIsActive: () => _pageVisible && _activeView._track == track,
                 EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),

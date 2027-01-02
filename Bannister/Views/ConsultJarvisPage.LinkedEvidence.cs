@@ -9,7 +9,7 @@ public sealed partial class ConsultJarvisPage
 {
     private string PromptContext => (_draft.LinkedEvidence with {
         Sections = _draft.LinkedEvidence.Sections.Concat(_draft.ContextLinkSections).ToList()
-    }).AppendTo(_draft.Context, _request.InputTitle, _draft.Input);
+    }).AppendTo(_draft.Context, _request.InputTitle ?? (HasInputSnippets ? "Your input" : null), _draft.Input);
 
     private void ValidateCallerInput()
     {

@@ -12,6 +12,8 @@ public sealed record ConsultJarvisInputChoice(string Label, IReadOnlyList<Consul
 public sealed record ConsultJarvisParsedResponse(JsonElement? Value, string? Error = null);
 /// <summary>An existing caller import format, adapted into the shared recommendation review.</summary>
 public sealed record ConsultJarvisResponseFormat(string Instructions, Func<string, ConsultJarvisParsedResponse> Parse);
+/// <summary>Optional editable input text; Id is stable within the caller's InputSnippetScope.</summary>
+public sealed record ConsultJarvisInputSnippet(string Id, string Label, string Text, bool DefaultEnabled = false);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -24,7 +26,8 @@ public sealed record ConsultJarvisResponseFormat(string Instructions, Func<strin
 /// </example>
 /// <remarks>Supply EvidenceProvider for caller-owned, visibility-filtered sections. Context Game evidence is opt-in via AllowEvidence.
 /// Use OpenAsync with Presentation = Quick for a sheet, or Instant with an InlineHost for automatic copying and inline review.
-/// RequireInput keeps the input editor before Copy; InputSettingsScope remembers guidance per caller and track.</remarks>
+/// RequireInput keeps the input editor before Copy; InputSettingsScope remembers guidance per caller and track.
+/// InputSnippets adds optional editable lines; use a stable InputSnippetScope to share checkbox choices across sessions.</remarks>
 public sealed record ConsultJarvisRequest(string Username, string SessionKey, string Topic, string Context,
     string? TargetGameId = null, string? RecommendationSchema = null,
     Func<JsonElement, string?>? ValidateRecommendation = null, Func<JsonElement, Task>? ApplyRecommendation = null,
@@ -49,7 +52,8 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     Func<JsonElement, ConsultJarvisSession, Task<bool>>? TryApplySessionRecommendation = null,
     ContentView? InlineHost = null, bool RestoreInstantDraft = false, bool RememberInput = false,
     Func<bool>? InlineIsActive = null, string? InstantTaskLabel = null, string? InputSettingsScope = null,
-    bool AllowDiscussion = true, ConsultJarvisResponseFormat? ResponseFormat = null, bool InputBeforeCopy = false);
+    bool AllowDiscussion = true, ConsultJarvisResponseFormat? ResponseFormat = null, bool InputBeforeCopy = false,
+    IReadOnlyList<ConsultJarvisInputSnippet>? InputSnippets = null, string? InputSnippetScope = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -198,6 +202,8 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
                 if (input != null) {
                     if (string.IsNullOrWhiteSpace(_request.InitialInput)) _draft.Input = input.Input;
                     _draft.InputChoice = input.Choice;
+                    if (ConsultJarvisSnippetText.Normalize(_draft.Input) == ConsultJarvisSnippetText.Normalize(input.Input))
+                        _draft.InputSnippetInsertions = input.SnippetInsertions?.ToList() ?? [];
                 }
             }
             if (!_request.AllowEvidence) {
@@ -215,9 +221,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             {
                 _draft.Topic = _redact(_draft.Topic); _draft.Context = _redact(_draft.Context);
                 _draft.Conversation = _redact(_draft.Conversation); _draft.Answer = _redact(_draft.Answer);
-                _draft.Input = _redact(_draft.Input);
+                SetCallerInput(_redact(_draft.Input));
+                _draft.InputSnippetInsertions = _draft.InputSnippetInsertions.Select(e => e with { Text = _redact(e.Text) }).ToList();
                 return true;
             }));
+            if (InitializeInputSnippets()) await SaveAsync();
             await LoadLinkedEvidenceAsync(refresh: IsInstant);
             Loading("Loading systems...", 0.35);
             bool recommendationOnly = IsInstant && _request.TryApplySessionRecommendation != null && !_request.AllowEvidence && (_request.RecommendationSchema != null || _request.ResponseFormat != null) && !FocusEvidenceRequested;
@@ -296,7 +304,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             var snapshot = _draft.Snapshot(); var key = _key; var inputKey = InputSettingsKey;
             await Task.Run(async () => {
                 await ConsultJarvisSessionStore.SaveAsync(_request.Username, key, snapshot);
-                if (RemembersInput) await ConsultJarvisSessionStore.SaveInputAsync(_request.Username, inputKey, new(snapshot.Input, snapshot.InputChoice));
+                if (RemembersInput) await ConsultJarvisSessionStore.SaveInputAsync(_request.Username, inputKey, new(snapshot.Input, snapshot.InputChoice, snapshot.InputSnippetInsertions));
             });
             return true;
         }
@@ -336,7 +344,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         Field("Topic", _draft.Topic, value => _draft.Topic = value);
         Field("Page context", _draft.Context, value => _draft.Context = value);
         RenderInputChoice();
-        if (_request.InputTitle != null) Field(_request.InputTitle, _draft.Input, value => _draft.Input = value, 160, true);
+        if (_request.InputTitle != null || HasInputSnippets) RenderCallerInput(160, true);
         RenderLinkedEvidence();
         _body.Children.Add(Action("Refresh page context", async () =>
         {
@@ -421,7 +429,11 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         if (_draft.FinishedAtUtc == null && (_draft.UsedDirectPrompt || !string.IsNullOrEmpty(_draft.Input) || !string.IsNullOrEmpty(_draft.Conversation) || !string.IsNullOrEmpty(_draft.Answer)) &&
             !await HostPage.DisplayAlert("New session", "Clear the current prompt, conversation and extraction answer?", "Clear", "Cancel")) return;
         _saveDelay?.Cancel();
+        var previous = _draft;
         _draft = Fresh(); _interview = null; _apply = null; _restoredAt = null;
+        if (ConsultJarvisSnippetText.Normalize(previous.Input) == ConsultJarvisSnippetText.Normalize(_draft.Input))
+            _draft.InputSnippetInsertions = previous.InputSnippetInsertions.ToList();
+        InitializeInputSnippets();
         await LoadLinkedEvidenceAsync();
         if (_request.LoadContext != null) _draft.Context = _redact(await _request.LoadContext());
         await SaveAsync(); await LoadEvidenceAsync(1);
@@ -650,7 +662,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         foreach (string assumption in assumptions) card.Children.Add(CardText(_redact(assumption), 14));
     }
 
-    private void Field(string title, string value, Action<string> changed, double height = 65, bool clearable = false)
+    private Editor Field(string title, string value, Action<string> changed, double height = 65, bool clearable = false)
     {
         int version = _renderVersion;
         var editor = new Editor { Text = _redact(value), AutoSize = EditorAutoSizeOption.Disabled, HeightRequest = height, MinimumHeightRequest = height }
@@ -684,6 +696,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             }) } });
         else _body.Children.Add(PageText(title, 15));
         _body.Children.Add(editor);
+        return editor;
     }
     private string? PromptInstructions => string.Join("\n", new[] { _request.DirectInstructions,
         _request.InputChoice?.Instructions(InputChoiceValue) }.Where(s => !string.IsNullOrWhiteSpace(s)));

@@ -3,6 +3,9 @@ using System.Text.RegularExpressions;
 
 namespace Bannister.Services;
 
+/// <summary>Draft-only provenance for text inserted by a snippet. Offsets use LF-normalized input.</summary>
+public sealed record ConsultJarvisSnippetInsertion(string Id, string Text, int Start, bool OwnsLeadingNewline, bool Edited = false);
+
 public sealed class ConsultJarvisSession
 {
     public string SessionId { get; set; } = Guid.NewGuid().ToString("N");
@@ -12,6 +15,7 @@ public sealed class ConsultJarvisSession
     public string Context { get; set; } = "";
     public string InputChoice { get; set; } = "";
     public string Input { get; set; } = "";
+    public List<ConsultJarvisSnippetInsertion> InputSnippetInsertions { get; set; } = [];
     public ConsultJarvisLinkedEvidence LinkedEvidence { get; set; } = new([]);
     public bool LinkedEvidenceLoaded { get; set; }
     public string LinkedEvidenceVersion { get; set; } = "";
@@ -44,6 +48,7 @@ public sealed class ConsultJarvisSession
         var copy = (ConsultJarvisSession)MemberwiseClone();
         copy.PointIds = PointIds.ToList();
         copy.ExcludedPointIds = ExcludedPointIds.ToList();
+        copy.InputSnippetInsertions = InputSnippetInsertions.ToList();
         copy.LinkedEvidence = LinkedEvidence with { Sections = LinkedEvidence.Sections.ToList() };
         copy.ContextLinkSections = ContextLinkSections.ToList();
         return copy;
@@ -52,7 +57,7 @@ public sealed class ConsultJarvisSession
 
 public static class ConsultJarvisSessionStore
 {
-    public sealed record InputSettings(string Input, string Choice);
+    public sealed record InputSettings(string Input, string Choice, List<ConsultJarvisSnippetInsertion>? SnippetInsertions = null);
     public static async Task<InputSettings?> ReadInputAsync(string username, string key)
     {
         string path = PathFor(username, key) + ".input.json";

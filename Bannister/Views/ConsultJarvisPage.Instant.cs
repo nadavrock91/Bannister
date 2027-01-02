@@ -76,9 +76,9 @@ public sealed partial class ConsultJarvisPage
         _renderVersion++; _body.Children.Clear(); _body.Padding = 0;
         _body.IsVisible = true; _loadingPanel.IsVisible = false; _spinner.IsRunning = false;
         _body.Children.Add(CardText(_redact(_draft.Topic), 16));
-        if (_request.RequireInput || _request.InputBeforeCopy) {
+        if (_request.RequireInput || _request.InputBeforeCopy || HasInputSnippets) {
             RenderInputChoice();
-            Field(_request.InputTitle ?? "Your input", _draft.Input, value => _draft.Input = value, 120);
+            RenderCallerInput(120);
             _body.Children.Add(Action("Copy prompt", CopyInstantAgainAsync));
         }
         Field("Paste LLM answer", _draft.Answer, value => _draft.Answer = value, 140);
