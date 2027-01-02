@@ -30,10 +30,15 @@ public partial class ClipsExperimentPage
 
     private static VideoLengthFields CreateVideoLengthFields(long? totalSeconds)
     {
-        Editor Part(string placeholder, long? value) => MediaDialogs.StyleEditor(new Editor {
-            Placeholder = placeholder, Text = value?.ToString(CultureInfo.InvariantCulture) ?? "",
-            Keyboard = Keyboard.Numeric, WidthRequest = 76, MinimumHeightRequest = 48,
-            AutoSize = EditorAutoSizeOption.TextChanges, FontSize = 14 });
+        Editor Part(string label, long? value)
+        {
+            var editor = MediaDialogs.StyleEditor(new Editor {
+                Text = value?.ToString(CultureInfo.InvariantCulture) ?? "",
+                Keyboard = Keyboard.Numeric, WidthRequest = 76, MinimumHeightRequest = 48,
+                AutoSize = EditorAutoSizeOption.TextChanges, FontSize = 14 });
+            SemanticProperties.SetDescription(editor, label);
+            return editor;
+        }
         var hours = Part("Hours", totalSeconds / 3600);
         var minutes = Part("Minutes", totalSeconds / 60 % 60);
         var seconds = Part("Seconds", totalSeconds % 60);

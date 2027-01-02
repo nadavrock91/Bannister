@@ -1566,9 +1566,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     {
         var title = MakeEntry("Experiment title");
         title.Text = item?.Title ?? "";
-        var steps = MakeEditor("1. …  2. …  (the steps of this experiment's process)");
+        var steps = MakeEditor();
+        SemanticProperties.SetDescription(steps, "Steps in process");
         steps.Text = item?.Description ?? "";
-        var prompts = MakeEditor("Exact prompts used in this experiment");
+        var prompts = MakeEditor();
+        SemanticProperties.SetDescription(prompts, "Prompts");
         prompts.Text = item?.Prompts ?? "";
         var start = new DatePicker
         {
@@ -2107,11 +2109,12 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private async Task<(string Title, string Content)?> EditPromptFieldsAsync(
         string initialTitle, string initialContent)
     {
-        var title = MediaDialogs.StyleEditor(new Editor { Text = initialTitle,
-            Placeholder = "Short title" });
+        var title = MediaDialogs.StyleEditor(new Editor { Text = initialTitle });
         var content = MediaDialogs.StyleEditor(new Editor { Text = initialContent,
-            Placeholder = "Prompt content", MinimumHeightRequest = 210,
+            MinimumHeightRequest = 210,
             AutoSize = EditorAutoSizeOption.TextChanges });
+        SemanticProperties.SetDescription(title, "Title");
+        SemanticProperties.SetDescription(content, "Content");
         var body = new VerticalStackLayout { Spacing = 7,
             Children = { MediaDialogs.Label("Title"), title,
                 MediaDialogs.Label("Content"), content } };
@@ -2711,7 +2714,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private async Task DuplicateExperimentItemAsync(ClipsExperimentItem item)
     {
-        var nameEntry = MakeEntry("New experiment name");
+        var nameEntry = MakeEntry("");
+        SemanticProperties.SetDescription(nameEntry, "New name");
         nameEntry.Text = $"{_redact(item.Title)} (copy)";
         var completion = new TaskCompletionSource<string?>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -3517,9 +3521,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private static string FormatAverage(double value, double best)
         => value == best && best > 0 ? $"{value:F1}% ★" : $"{value:F1}%";
 
-    private static Editor MakeEditor(string placeholder)
+    private static Editor MakeEditor()
         => (new Editor(){
-            Placeholder = placeholder,
             FontSize = 13,
             MinimumHeightRequest = 90,
             AutoSize = EditorAutoSizeOption.TextChanges

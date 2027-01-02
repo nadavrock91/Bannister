@@ -51,9 +51,10 @@ public partial class ClipsExperimentPage
         var followersRate = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
         string Num(double? n) => n?.ToString("0.################", CultureInfo.CurrentCulture) ?? "";
         void Part(string key, string label, string value) {
-            var editor = MediaDialogs.StyleEditor(new Editor { Text = value, Placeholder = label, WidthRequest = 105,
+            var editor = MediaDialogs.StyleEditor(new Editor { Text = value, WidthRequest = 105,
                 MinimumHeightRequest = 48, AutoSize = EditorAutoSizeOption.TextChanges, Keyboard = Keyboard.Numeric,
                 FontSize = 14, IsReadOnly = _service.IsReadOnly });
+            SemanticProperties.SetDescription(editor, label);
             fields[key] = editor;
             row.Children.Add(new VerticalStackLayout { Spacing = 2, Margin = new Thickness(0, 0, 8, 5), Children = {
                 MediaDialogs.Label(label, onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13), editor } });
