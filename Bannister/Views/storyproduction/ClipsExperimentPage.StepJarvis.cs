@@ -8,7 +8,6 @@ namespace Bannister.Views;
 public partial class ClipsExperimentPage
 {
     private readonly Dictionary<int, ContentView> _stepJarvisHosts = [];
-    private readonly Dictionary<int, Func<Task>> _stepRestorers = [];
     private readonly HashSet<int> _restoringSteps = [];
     private sealed record RevisedStep(string Id, string Text);
     private sealed record StepProposal(string Title, List<RevisedStep> Steps, List<ClipsExperimentService.StepImportPrompt> Prompts);
@@ -20,15 +19,26 @@ public partial class ClipsExperimentPage
         if (item == null) return new ContentView { IsVisible = false };
         if (!_stepJarvisHosts.TryGetValue(item.Id, out var host)) {
             _stepJarvisHosts[item.Id] = host = new ContentView { IsVisible = false };
-            host.Loaded += async (_, _) => {
-                if (!_restoringSteps.Add(item.Id)) return;
-                try { if (_stepRestorers.TryGetValue(item.Id, out var restore)) await restore(); }
-                catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Step draft restore failed: {ex.GetType().Name}"); }
-                finally { _restoringSteps.Remove(item.Id); }
-            };
         }
-        if (host.Parent is Layout old) old.Children.Remove(host);
         return host;
+    }
+
+    private static void MountStepHost(ContentView host, VerticalStackLayout owner)
+    {
+        // A card and its Edit popup can both have tools for the same experiment.
+        // Always reclaim the shared controller for the actual clicked tools; closing
+        // Edit otherwise leaves the buttons pointing into its detached layout.
+        if (ReferenceEquals(host.Parent, owner)) return;
+        if (host.Parent is Layout previous) previous.Children.Remove(host);
+        else if (host.Parent is ContentView previousContent) previousContent.Content = null;
+        else if (host.Parent != null) throw new InvalidOperationException("The experiment's step panel could not be attached. Close the other editor and try again.");
+        owner.Children.Add(host);
+    }
+
+    private async Task StepActionErrorAsync(string action, Exception exception)
+    {
+        System.Diagnostics.Debug.WriteLine($"[Video Experiments] {action} failed: {exception}");
+        await DisplayAlert(action, _redact(exception.Message), "OK");
     }
 
     private static StepProposal ParseStepProposal(string answer, bool revise, string title,
@@ -151,7 +161,7 @@ public partial class ClipsExperimentPage
                 ? "Return the original stable-ID import: one step per line, [S3] <text> for an existing step, [NEW] <text> for each added step; omit removed steps. No commentary, headings or code fences."
                 : "Return BEGIN EXPERIMENT STEPS, then a numbered list (1. <step>, 2. <step>, ...), then END EXPERIMENT STEPS.";
             format += "\nOnly if the title or prompts need changing, append BEGIN EXPERIMENT DETAILS, one JSON object, then END EXPERIMENT DETAILS. Example: {\"title\":\"Revised title\",\"prompts\":[{\"id\":21,\"text\":\"Revised prompt\",\"title\":\"Prompt name\",\"position\":2},{\"id\":22,\"delete\":true},{\"text\":\"New prompt\",\"title\":\"New\",\"position\":1}]}. All fields are optional; absent prompts are retained. IDs refer only to current prompt IDs; omit id for a new prompt. position is the 1-based revised step number, or null for unassigned. This optional details block is the only extension to the original step-only format.";
-            if (_activeView._track != track) return;
+            if (_activeView._track != track) throw new InvalidOperationException("The track changed while the step panel was opening. Open it again in the experiment's track.");
             await ConsultJarvisPage.OpenAsync(this, new ConsultJarvisRequest(_auth.CurrentUsername, key,
                 revise ? "Revise experiment steps" : "Define experiment steps", context,
                 PointIds: [], AllowEvidence: false, PreferDirect: true, AllowDiscussion: false,
@@ -189,12 +199,11 @@ public partial class ClipsExperimentPage
                         }
                         return true;
                     }
-                    catch (Exception ex) { await DisplayAlert("Could not apply steps", _redact(ex.Message), "OK"); return false; }
+                    catch (Exception ex) { await StepActionErrorAsync("Could not apply steps", ex); return false; }
                 }));
         }
         catch (Exception ex) {
-            System.Diagnostics.Debug.WriteLine($"[Consult Jarvis] Experiment steps failed: {ex.GetType().Name}");
-            await DisplayAlert("Could not open experiment steps", _redact(ex.Message), "OK");
+            await StepActionErrorAsync("Could not open experiment steps", ex);
         }
     }
 }

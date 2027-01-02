@@ -110,8 +110,11 @@ public partial class ClipsExperimentPage
 
     private async Task RunExperimentActionAsync(Func<Task> action)
     {
-        if (_service.IsReadOnly || _busy || _refreshing) return;
-        try { await action(); }
+        try {
+            if (_service.IsReadOnly) throw new ReadOnlyDatabaseException("Change experiments on your primary device. This device is read-only.");
+            if (_busy || _refreshing) throw new InvalidOperationException("Video Experiments is updating. Wait for it to finish, then try again.");
+            await action();
+        }
         catch (Exception ex) {
             System.Diagnostics.Debug.WriteLine($"[Video Experiments] Experiment action failed: {ex}");
             await DisplayAlert("Could not update experiment", _redact(ex.Message), "OK");

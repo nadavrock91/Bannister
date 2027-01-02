@@ -2479,8 +2479,19 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         Action<string>? setVisibleTitle = null, Editor? draftPrompts = null)
     {
         var host = StepHost(existingItem);
-        Task Open(bool revise, bool resume = false) => OpenStepJarvisAsync(host, revise, getTitle, getSteps,
-            applyStepsAsync, existingItem, setVisibleSteps, setVisibleTitle, draftPrompts, afterRevisionApplied, resume);
+        var owner = new VerticalStackLayout { Spacing = 0 };
+        string ownerTrack = _track;
+        async Task Open(bool revise, bool resume = false) {
+            try {
+                if (_activeView._track != ownerTrack) throw new InvalidOperationException("Open these step tools in the experiment's original track.");
+                if (!resume && (_busy || _refreshing)) throw new InvalidOperationException("Video Experiments is updating. Wait for it to finish, then try again.");
+                MountStepHost(host, owner);
+                System.Diagnostics.Debug.WriteLine($"[Video Experiments] Opening {(revise ? "Revise" : "Define/Import")} steps for experiment {existingItem?.Id}; inline host belongs to clicked tools={ReferenceEquals(host.Parent, owner)}");
+                await OpenStepJarvisAsync(host, revise, getTitle, getSteps, applyStepsAsync,
+                    existingItem, setVisibleSteps, setVisibleTitle, draftPrompts, afterRevisionApplied, resume);
+            }
+            catch (Exception ex) { await StepActionErrorAsync("Could not open experiment steps", ex); }
+        }
         var define = MakeButton("Define Steps with LLM", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
         var revise = MakeButton("Revise steps with LLM", ThemeKey.InfoBackground, ThemeKey.InfoText);
         var import = MakeButton("Import Steps", ThemeKey.InfoBackground, ThemeKey.InfoText);
@@ -2491,18 +2502,27 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         define.Clicked += async (_, _) => await Open(false);
         import.Clicked += async (_, _) => await Open(false);
         revise.Clicked += async (_, _) => await Open(true);
-        if (existingItem != null) _stepRestorers[existingItem.Id] = async () => {
-            if (ConsultJarvisPage.HasInstantPanel(host)) return;
-            string track = _activeView._track;
-            var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_auth.CurrentUsername);
-            var revision = await ConsultJarvisPage.PendingInstantAsync(_auth.CurrentUsername, StepSessionKey(track, existingItem, true), mode);
-            var definition = await ConsultJarvisPage.PendingInstantAsync(_auth.CurrentUsername, StepSessionKey(track, existingItem, false), mode);
-            if (revision != null && (definition == null || revision.UpdatedAtUtc >= definition.UpdatedAtUtc)) await Open(true, true);
-            else if (definition != null) await Open(false, true);
+        if (existingItem != null) owner.Loaded += async (_, _) => {
+            // A hidden cached card must not restore into a visible card or popup's
+            // controller. Each tools instance restores only while it owns the host.
+            if (!ReferenceEquals(host.Parent, owner) || ConsultJarvisPage.HasInstantPanel(host) ||
+                !_pageVisible || _activeView._track != ownerTrack || !_restoringSteps.Add(existingItem.Id)) return;
+            try {
+                var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_auth.CurrentUsername);
+                var revision = await ConsultJarvisPage.PendingInstantAsync(_auth.CurrentUsername, StepSessionKey(ownerTrack, existingItem, true), mode);
+                var definition = await ConsultJarvisPage.PendingInstantAsync(_auth.CurrentUsername, StepSessionKey(ownerTrack, existingItem, false), mode);
+                if (!ReferenceEquals(host.Parent, owner)) return;
+                if (revision != null && (definition == null || revision.UpdatedAtUtc >= definition.UpdatedAtUtc)) await Open(true, true);
+                else if (definition != null) await Open(false, true);
+            }
+            catch (Exception ex) { await StepActionErrorAsync("Could not restore experiment steps", ex); }
+            finally { _restoringSteps.Remove(existingItem.Id); }
         };
         var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center, Children = { define, revise, import } };
-        return new VerticalStackLayout { Spacing = 0, Children = { buttons, host } };
+        owner.Children.Add(buttons);
+        MountStepHost(host, owner);
+        return owner;
     }
 
     private static string RevisionNotesKey(ClipsExperimentItem item) =>
