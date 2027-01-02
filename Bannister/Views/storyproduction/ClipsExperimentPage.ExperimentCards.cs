@@ -84,7 +84,7 @@ public partial class ClipsExperimentPage
             FontAttributes = FontAttributes.Bold, MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation }
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         string status = item.IsDuplicate ? "Duplicate" : item.Status;
-        if (item.Status == ClipsExperimentItemStatus.Running && item.EndDate?.Date < DateTime.Today) status += " / past end date";
+        if (item.Status == ClipsExperimentItemStatus.Running && item.EndDate?.Date < DateTime.Today) status += " / past planned end date";
         var meta = MediaDialogs.Label($"{FormatDateRange(item)} / {status} / Posts completed: {_cachedPosts.Count(p => p.ExperimentItemId == item.Id)}", ThemeKey.CardText2, 12);
         var arrow = MediaDialogs.Label("", ThemeKey.CardText1, 16); arrow.WidthRequest = 24;
         var header = new Grid { ColumnSpacing = 6, Padding = 8,

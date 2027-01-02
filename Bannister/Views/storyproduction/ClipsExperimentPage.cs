@@ -344,7 +344,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             return Task.CompletedTask;
         }));
         await YieldLoadAsync();
-        await MeasureLoadAsync("render new-post form", () => { BuildNewPostSection(experiment, _visiblePostExperiments); return Task.CompletedTask; });
+        await MeasureLoadAsync("render new-post form", () => { BuildNewPostSection(experiment); return Task.CompletedTask; });
         _postListRegion = new ContentView(); _content.Children.Add(_postListRegion);
         await MeasureLoadAsync("render post groups", () => RenderPostRegionAsync(_postListRegion, () => {
             BuildPostsSection(experiment, _visiblePosts, _visiblePostExperiments, _experimentItems, _cachedPlatformData);
@@ -645,9 +645,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(create);
     }
 
-    private void BuildNewPostSection(
-        ClipsExperiment experiment,
-        List<ClipsExperimentItem> assignableExperimentItems)
+    private void BuildNewPostSection(ClipsExperiment experiment)
     {
         if (_service.IsReadOnly) return;
         _content.Children.Add((new Label
@@ -708,9 +706,10 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3);
         var assignBtn = MakeButton("Assign Experiment", ThemeKey.InfoBackground, ThemeKey.InfoText);
         assignBtn.FontSize = 12;
-        assignBtn.Clicked += async (_, _) =>
+        assignBtn.Clicked += async (_, _) => await RunExperimentActionAsync(async () =>
         {
-            var selected = await ChooseExperimentAsync(assignableExperimentItems);
+            string track = _track;
+            var selected = await ChooseExperimentAsync(experiment.Id);
             if (selected == null) return;
             if (_busy || string.IsNullOrWhiteSpace(_titleEntry.Text) || string.IsNullOrWhiteSpace(_conceptEntry.Text))
             {
@@ -718,6 +717,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 return;
             }
             if (!lengthFields.TryRead(out var videoLength)) return;
+            bool? startAssigned = await AskStartAssignedExperimentAsync(selected);
+            if (startAssigned == null) return;
+            if (_track != track) throw new InvalidOperationException("Return to the original track before saving this post.");
             _busy = true;
             try
             {
@@ -730,7 +732,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     PostedDate = _datePicker.Date,
                     ExperimentItemId = selected.Id
                 };
-                await _service.SavePostAsync(post);
+                await _service.SaveAssignedPostAsync(_auth.CurrentUsername, track, post, selected.Id, startAssigned.Value);
                 foreach (var platform in _platforms)
                 {
                     if (!platformStatRows.TryGetValue(platform.Id, out var row)) continue;
@@ -759,7 +761,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 fields.r10.Text = fields.r20.Text = fields.r30.Text = fields.views.Text = "";
             assignLabel.Text = "No experiment assigned";
             await RefreshPostSectionsAsync();
-        };
+        });
         assignBtn.IsVisible = !_service.IsReadOnly;
         _content.Children.Add(assignBtn);
         _content.Children.Add(assignLabel);
@@ -816,19 +818,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             _assignSelectedPostsButton.IsEnabled = false;
             _assignSelectedPostsButton.Clicked += async (_, _) =>
             {
-                var selectedExperiment = await ChooseExperimentAsync(visibleExperimentItems);
-                if (selectedExperiment == null) return;
-
                 var selectedPosts = posts.Where(post => _selectedPostIds.Contains(post.Id)).ToList();
-                foreach (var selectedPost in selectedPosts)
-                {
-                    selectedPost.ExperimentItemId = selectedExperiment.Id;
-                    await _service.SavePostAsync(selectedPost);
-                }
-
-                _selectedPostIds.Clear();
-                _postSelectionMode = false;
-                await RefreshPostSectionsAsync();
+                await RunExperimentActionAsync(() => AssignExistingPostsAsync(selectedPosts));
             };
             _content.Children.Add(_assignSelectedPostsButton);
             UpdateAssignSelectedPostsButton();
@@ -1053,11 +1044,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         assignExperiment.HorizontalOptions = LayoutOptions.Start;
         assignExperiment.Clicked += async (_, _) =>
         {
-            var selectedExperiment = await ChooseExperimentAsync(experimentItems);
-            if (selectedExperiment == null) return;
-            post.ExperimentItemId = selectedExperiment.Id;
-            await _service.SavePostAsync(post);
-            await RefreshPostSectionsAsync();
+            await RunExperimentActionAsync(() => AssignExistingPostsAsync([post]));
         };
         if (!_postSelectionMode && !_service.IsReadOnly)
             stack.Children.Add(assignExperiment);
@@ -1198,114 +1185,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             CornerRadius = 8,
             HasShadow = false
         }).ThemeColor(VisualElement.BackgroundColorProperty, complete ? ThemeKey.SecondarySurface : ThemeKey.CardBackground).ThemeColor(Microsoft.Maui.Controls.Frame.BorderColorProperty, ThemeKey.Separator);
-    }
-
-    private async Task<ClipsExperimentItem?> ChooseExperimentAsync(List<ClipsExperimentItem> experimentItems)
-    {
-        experimentItems = experimentItems.Where(item => !item.IsDuplicate).ToList();
-        if (experimentItems.Count == 0)
-        {
-            await DisplayAlert("Assign Experiment", "No experiment items are available.", "OK");
-            return null;
-        }
-
-        var completion = new TaskCompletionSource<ClipsExperimentItem?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        ViewportPopupHandle? popup = null;
-
-        void Complete(ClipsExperimentItem? selectedItem)
-        {
-            popup?.Close();
-            completion.TrySetResult(selectedItem);
-        }
-
-        var items = new VerticalStackLayout
-        {
-            Padding = new Thickness(12, 8),
-            Spacing = 8
-        };
-        var active = experimentItems
-            .Where(item =>
-                !item.IsDuplicate && (item.Status == ClipsExperimentItemStatus.Running ||
-                item.Status == ClipsExperimentItemStatus.Completed))
-            .OrderByDescending(item => item.Status == ClipsExperimentItemStatus.Running)
-            .ThenByDescending(e => e.CreatedDate)
-            .ToList();
-        var ideas = experimentItems
-            .Where(item =>
-                item.Status != ClipsExperimentItemStatus.Running &&
-                item.Status != ClipsExperimentItemStatus.Completed)
-            .OrderByDescending(e => e.CreatedDate)
-            .ToList();
-
-        void AddItemButton(ClipsExperimentItem item)
-        {
-            if (item.StartDate.HasValue)
-            {
-                var dateLabel = (new Label
-                {
-                    Text = item.StartDate.Value.ToString("MMM d, yyyy"),
-                    FontSize = 11,
-                    Margin = new Thickness(4, 4, 0, 0)
-                }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3);
-                items.Children.Add(dateLabel);
-            }
-            var button = (new Button
-            {
-                Text = item.Title,
-                FontSize = 14,
-                CornerRadius = 7,
-                Padding = new Thickness(12, 10),
-                HorizontalOptions = LayoutOptions.Fill,
-                LineBreakMode = LineBreakMode.WordWrap
-            }).ThemeColor(Button.TextColorProperty, ThemeKey.CardText1).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.NeutralButtonBackground);
-            button.Clicked += (_, _) => Complete(item);
-            items.Children.Add(button);
-        }
-
-        foreach (var item in active)
-            AddItemButton(item);
-
-        if (active.Any() && ideas.Any())
-        {
-            items.Children.Add((new BoxView
-            {
-                HeightRequest = 1,
-                Margin = new Thickness(0, 6)
-            }).ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.DisabledButtonBackground));
-            items.Children.Add((new Label
-            {
-                Text = "Ideas",
-                FontSize = 11,
-                Margin = new Thickness(4, 0, 0, 4)
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText3, ThemeKey.PageText3));
-        }
-
-        foreach (var item in ideas)
-            AddItemButton(item);
-
-        var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
-        cancel.Clicked += (_, _) => Complete(null);
-        var header = (new Label
-        {
-            Text = "Assign Experiment",
-            FontSize = 18,
-            FontAttributes = FontAttributes.Bold,
-            LineBreakMode = LineBreakMode.WordWrap
-        }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1);
-        var actions = new FlexLayout
-        {
-            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            JustifyContent = Microsoft.Maui.Layouts.FlexJustify.End,
-            Children = { cancel }
-        };
-        popup = ViewportPopup.Show(
-            this,
-            items,
-            actions,
-            header,
-            maximumWidth: 520,
-            maximumHeight: 600);
-        return await completion.Task;
     }
 
     private void UpdateAssignSelectedPostsButton()
@@ -1947,7 +1826,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
         stack.Children.Add((new Label
         {
-            Text = "past end date",
+            Text = "past planned end date",
             FontSize = 11,
             FontAttributes = FontAttributes.Bold
         }).ThemeColor(
@@ -2062,10 +1941,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             IsVisible = !noDatesInitially,
             Children =
             {
-                (new Label { Text = "Start date", FontSize = 12 })
+                MediaDialogs.Label("Displayed ranges follow posts; these fields are the stored planned schedule.", ThemeKey.CardText2, 14),
+                (new Label { Text = "Planned start date", FontSize = 12 })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
                 start,
-                (new Label { Text = "End date", FontSize = 12 })
+                (new Label { Text = "Planned end date", FontSize = 12 })
                     .ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText3),
                 end
             }
@@ -3482,7 +3362,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var experiment = group.First().Experiment;
             prompt.AppendLine(experiment == null
                 ? "No matching experiment:"
-                : $"{experiment.Title} ({FormatDateRange(experiment)}):");
+                : $"{experiment.Title} ({ClipsExperimentService.FormatPostDates(experiment, ClipsExperimentService.DatesFromPosts(experiment, posts))}):");
             foreach (var item in group)
             {
                 var post = item.Post;
@@ -3518,7 +3398,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             report.AppendLine(string.IsNullOrWhiteSpace(item.Description) ? "Not defined" : item.Description.Trim());
             report.AppendLine("Prompts:");
             report.AppendLine(string.IsNullOrWhiteSpace(item.Prompts) ? "Not defined" : item.Prompts.Trim());
-            report.AppendLine($"Date range: {FormatDateRange(item)}");
+            report.AppendLine($"Date range: {ClipsExperimentService.FormatPostDates(item, new(experimentStats.FirstPostDate, experimentStats.LastPostDate, experimentStats.PostCount))}");
             report.AppendLine($"Status: {FormatExperimentStatus(item)}");
             report.AppendLine($"Posts: {experimentStats.PostCount}");
 
@@ -3617,21 +3497,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private static string FormatPercent(double? value) =>
         value.HasValue ? $"{value.Value:0.##}%" : "-";
 
-    private static string FormatDateRange(ClipsExperimentItem item)
-    {
-        if (!item.StartDate.HasValue && !item.EndDate.HasValue)
-            return "No dates set";
-        if (!item.StartDate.HasValue)
-            return $"Through {item.EndDate!.Value:MMM d, yyyy}";
-        if (!item.EndDate.HasValue)
-            return $"From {item.StartDate.Value:MMM d, yyyy}";
-
-        var start = item.StartDate.Value;
-        var end = item.EndDate.Value;
-        return start.Year == end.Year
-            ? $"{start:MMM d} – {end:MMM d, yyyy}"
-            : $"{start:MMM d, yyyy} – {end:MMM d, yyyy}";
-    }
+    private string FormatDateRange(ClipsExperimentItem item) =>
+        ClipsExperimentService.FormatPostDates(item, ClipsExperimentService.DatesFromPosts(item, _cachedPosts));
 
     private async Task BuildAveragesSectionAsync(ClipsExperiment experiment, List<ClipsPost> posts)
     {

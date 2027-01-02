@@ -14,6 +14,7 @@ public partial class ClipsExperimentPage
                 choices.Add("Context Game for this track");
                 choices.Add("Log existing experiments as Ideas");
                 choices.Add("Reorganize with Jarvis");
+                choices.Add("Repair experiment dates from posts");
             }
             string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel, choices.ToArray());
             if (choice == "Add ideas with Jarvis") await AddIdeasWithJarvisAsync();
@@ -21,6 +22,7 @@ public partial class ClipsExperimentPage
             else if (choice == "Log existing experiments as Ideas") await BackfillExperimentIdeasAsync();
             else if (choice == "Reorganize with Jarvis") await ReorganizeWithJarvisAsync();
             else if (choice == "Inspect experiment state\u2026") await InspectExperimentStateAsync();
+            else if (choice == "Repair experiment dates from posts") await RepairExperimentDatesAsync();
             else if (choice != null) await ShowManagePlatformsAsync();
         }
         catch (Exception ex) {

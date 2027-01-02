@@ -820,7 +820,8 @@ public partial class ClipsExperimentService
             nameof(ClipsExperimentItem.QueuePlacement),
             nameof(ClipsExperimentItem.IsQueueParked),
             nameof(ClipsExperimentItem.SortOrder),
-            nameof(ClipsExperimentItem.CreatedDate)
+            nameof(ClipsExperimentItem.CreatedDate),
+            nameof(ClipsExperimentItem.StartDate), nameof(ClipsExperimentItem.EndDate)
         };
         var duplicate = new ClipsExperimentItem();
         foreach (var property in typeof(ClipsExperimentItem).GetProperties())
@@ -1096,7 +1097,7 @@ public partial class ClipsExperimentService
             result.Add(new ClipsExperimentItemStatistics(
                 experimentItem,
                 itemPosts.Count,
-                platformStatistics));
+                platformStatistics, DatesFromPosts(experimentItem, itemPosts).First, DatesFromPosts(experimentItem, itemPosts).Last));
         }
 
         return result;
@@ -1167,7 +1168,7 @@ public partial class ClipsExperimentService
 public sealed record ClipsExperimentItemStatistics(
     ClipsExperimentItem Experiment,
     int PostCount,
-    IReadOnlyList<ClipsExperimentPlatformStatistics> Platforms);
+    IReadOnlyList<ClipsExperimentPlatformStatistics> Platforms, DateTime? FirstPostDate = null, DateTime? LastPostDate = null);
 
 public sealed record ClipsExperimentPlatformStatistics(
     ClipsExperimentPlatform Platform,
