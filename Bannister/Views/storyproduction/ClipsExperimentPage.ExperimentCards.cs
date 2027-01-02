@@ -86,6 +86,10 @@ public partial class ClipsExperimentPage
         string status = item.IsDuplicate ? "Duplicate" : item.Status;
         if (item.Status == ClipsExperimentItemStatus.Running && item.EndDate?.Date < DateTime.Today) status += " / past planned end date";
         var meta = MediaDialogs.Label($"{FormatDateRange(item)} / {status} / Posts completed: {_cachedPosts.Count(p => p.ExperimentItemId == item.Id)}", ThemeKey.CardText2, 12);
+        if (item.ParentExperimentItemId is int parentId) {
+            var parent = _experimentItems.FirstOrDefault(i => i.Id == parentId);
+            meta.Text += $" / Iteration {item.IterationNumber} · from {(parent == null ? "missing experiment" : "Exp " + parent.Number)}";
+        }
         var arrow = MediaDialogs.Label("", ThemeKey.CardText1, 16); arrow.WidthRequest = 24;
         var header = new Grid { ColumnSpacing = 6, Padding = 8,
             ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
@@ -226,6 +230,7 @@ public partial class ClipsExperimentPage
             if (selected != null) await menu.First(m => m.Label == selected).Action();
         }));
         body.Children.Add(ExperimentPosts(item));
+        body.Children.Add(BuildAutopilotCard(item));
         return body;
     }
 }

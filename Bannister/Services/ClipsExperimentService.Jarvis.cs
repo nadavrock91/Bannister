@@ -18,7 +18,9 @@ public partial class ClipsExperimentService
         var metrics = await GetPlatformDataForExperimentAsync(collectionId);
         var correlations = await GetCorrelationsAsync(username, collectionId);
         var settings = await GetQueueSettingsAsync(username, track);
-        return await Task.Run(() => BuildJarvisEvidence(username, collection, items, posts, platforms, metrics, correlations, settings, DateTime.Today));
+        var foundation = await GetFoundationSnapshotAsync(username, collectionId);
+        var evidence = await Task.Run(() => BuildJarvisEvidence(username, collection, items, posts, platforms, metrics, correlations, settings, DateTime.Today));
+        return AddFoundationEvidence(evidence, foundation, items, posts, platforms);
     }
 
     /// <summary>Compact evidence from one collection/track, using the page's existing statistics and outlier rules.</summary>

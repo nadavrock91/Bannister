@@ -50,6 +50,9 @@ public class ClipsDataPoint
 
 public class ClipsExperimentItem
 {
+    public int? ParentExperimentItemId { get; set; }
+    public int? RootExperimentItemId { get; set; }
+    public int? IterationNumber { get; set; }
     public int? IdeaId { get; set; }
     public string JarvisReason { get; set; } = "";
     public DateTime? NotRelevantOn { get; set; }

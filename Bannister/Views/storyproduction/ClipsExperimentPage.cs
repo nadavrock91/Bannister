@@ -313,6 +313,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _redact = await MeasureLoadAsync("privacy names and matcher", () => ConsultJarvisFlow.RedactorAsync(this, _auth.CurrentUsername));
         bool videoTab = _activeTab is "Posts" or "Experiments" or "Lined up";
         if (videoTab) {
+            ViewState.Foundation = await MeasureLoadAsync("load autopilot observations", () => _service.GetFoundationSnapshotAsync(_auth.CurrentUsername, experiment.Id));
             _cachedPosts = await MeasureLoadAsync("load track posts", () => _service.GetPostsAsync(experiment.Id));
             _cachedPlatformData = (await MeasureLoadAsync("load track metrics", () => _service.GetPlatformDataForExperimentAsync(experiment.Id)))
                 .GroupBy(row => row.PostId).ToDictionary(g => g.Key, g => g.ToList());
@@ -459,6 +460,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var platforms = statisticsByExperiment.Values
             .SelectMany(item => item.Platforms)
             .Select(item => item.Platform)
+            .Concat(_platforms) // Custom-only observations also need summary columns.
             .GroupBy(platform => platform.Id)
             .Select(group => group.First())
             .OrderBy(platform => platform.SortOrder)
@@ -508,6 +510,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             "Avg views per post",
             "Avg 10s retention"
         };
+        var extraMetrics = SummaryFoundationColumns(platforms);
+        headers.AddRange(extraMetrics.Select(c => c.Header));
         foreach (var platform in platforms)
         {
             headers.Add($"{platform.Name} views");
@@ -526,6 +530,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 FormatGridNumber(row.AverageViewsPerPost),
                 FormatGridPercent(row.AverageRetention10s)
             };
+            values.AddRange(extraMetrics.Select(c => ReadFoundationAggregate(row.Experiment.Id, c.Platform, c.Metric).Display));
             foreach (var platform in platforms)
             {
                 row.Platforms.TryGetValue(platform.Id, out var platformStatistics);
@@ -571,6 +576,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     summaryRows[index].Platforms.TryGetValue(platformId, out var value) ? metric.Value(value.AllPosts) : null);
         }
 
+        foreach (var column in extraMetrics) {
+            if (column.Metric.Type == "text" && column.Metric.Aggregation == "latest")
+                builder.WithSortableTextColumn(column.Header, index => ReadFoundationAggregate(summaryRows[index].Experiment.Id, column.Platform, column.Metric).Display);
+            else builder.WithSortableNumberColumn(column.Header, index => ReadFoundationAggregate(summaryRows[index].Experiment.Id, column.Platform, column.Metric).Numeric);
+        }
         var dataGrid = builder.Build();
         ViewState.SummaryGrid = dataGrid;
         if (previousSummaryState is { } state) dataGrid.RestoreViewState(state);
@@ -1050,7 +1060,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             dataByPlatformId.TryGetValue(platform.Id, out var existing);
             stack.Children.Add(MediaDialogs.Label(_redact(platform.Name), ThemeKey.CardText1, 15));
             stack.Children.Add(CreatePlatformMetricFields(existing, onCard: true, post, platform.Id).Body);
+            stack.Children.Add(BuildCustomMetricFields(post, platform));
         }
+        stack.Children.Add(BuildMissingDataPanel(null, post));
 
         var deletePost = MakeButton("Delete Post", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
         deletePost.FontSize = 10;

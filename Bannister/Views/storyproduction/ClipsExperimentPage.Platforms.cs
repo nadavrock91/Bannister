@@ -9,7 +9,7 @@ public partial class ClipsExperimentPage
     {
         if (_busy || _refreshing) return;
         try {
-            var choices = new List<string> { "Add ideas with Jarvis", "Manage platforms\u2026", "Inspect experiment state\u2026" };
+            var choices = new List<string> { "Add ideas with Jarvis", "Manage platforms\u2026", "Custom metrics…", "Inspect experiment state\u2026" };
             if (!_service.IsReadOnly) {
                 choices.Add("Context Game for this track");
                 choices.Add("Log existing experiments as Ideas");
@@ -18,6 +18,7 @@ public partial class ClipsExperimentPage
             }
             string? choice = await MediaDialogs.ChooseAsync(this, "Video Experiments", "Track: " + TrackLabel, choices.ToArray());
             if (choice == "Add ideas with Jarvis") await AddIdeasWithJarvisAsync();
+            else if (choice == "Custom metrics…") await ManageCustomMetricsAsync();
             else if (choice == "Context Game for this track") await ChangeTrackContextGameAsync();
             else if (choice == "Log existing experiments as Ideas") await BackfillExperimentIdeasAsync();
             else if (choice == "Reorganize with Jarvis") await ReorganizeWithJarvisAsync();

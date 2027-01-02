@@ -16,6 +16,7 @@ public partial class ClipsExperimentPage
         public Editor Input { get; }
         public View Body { get; }
         private readonly Label _feedback;
+        private readonly Label _label;
         private readonly Func<string, string?> _validate;
         private readonly Func<string, Task>? _save;
         private readonly Func<Exception, Task>? _failed;
@@ -27,22 +28,23 @@ public partial class ClipsExperimentPage
         public event Action? Changed;
 
         public NumericField(string label, string value, double width, bool onCard, bool readOnly,
-            Func<string, string?> validate, Func<string, Task>? save = null, Func<Exception, Task>? failed = null)
+            Func<string, string?> validate, Func<string, Task>? save = null, Func<Exception, Task>? failed = null, bool numeric = true)
         {
             _saved = value; _validate = validate; _save = save; _failed = failed;
             _textRole = onCard ? ThemeKey.CardText2 : ThemeKey.PageText1;
             Input = MediaDialogs.StyleEditor(new Editor { Text = value, WidthRequest = width, MinimumHeightRequest = 48,
-                AutoSize = EditorAutoSizeOption.TextChanges, Keyboard = Keyboard.Numeric, FontSize = 14, IsReadOnly = readOnly });
+                AutoSize = EditorAutoSizeOption.TextChanges, Keyboard = numeric ? Keyboard.Numeric : Keyboard.Default, FontSize = 14, IsReadOnly = readOnly });
             SemanticProperties.SetDescription(Input, label);
             _feedback = MediaDialogs.Label("", _textRole, 12);
             _feedback.MinimumHeightRequest = 18; // Keep the row steady when Saved comes/goes.
-            Body = new VerticalStackLayout { WidthRequest = width, Spacing = 2, Children = {
-                MediaDialogs.Label(label, _textRole, 13), Input, _feedback } };
+            _label = MediaDialogs.Label(label, _textRole, 13);
+            Body = new VerticalStackLayout { WidthRequest = width, Spacing = 2, Children = { _label, Input, _feedback } };
             Input.TextChanged += (_, _) => {
                 if (_syncing) return;
                 _version++; Validate(); Changed?.Invoke();
             };
-            WireNumericCommit(Input, CommitAsync);
+            if (numeric) WireNumericCommit(Input, CommitAsync);
+            else Input.Unfocused += async (_, _) => await CommitAsync();
             Validate();
         }
         public bool Validate()
@@ -52,6 +54,7 @@ public partial class ClipsExperimentPage
             return error == null;
         }
         public void Error(string message) => Feedback(message, true);
+        public void SetLabel(string text) { _label.Text=text; SemanticProperties.SetDescription(Input,text); }
         private void Feedback(string text, bool error = false)
         {
             _feedback.Text = text;

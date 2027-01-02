@@ -22,8 +22,9 @@ public partial class ClipsExperimentPage
         // Read-time legacy reconciliation is already represented by its own build.
         if (_buildingView.Value != null) return;
         void Invalidate() {
+            if (change.Kind.StartsWith("foundation:", StringComparison.Ordinal)) { _ = RefreshFoundationViewsAsync(); return; }
             if (change.Metrics is { } metrics && change.ExperimentId is int parent) {
-                PublishPlatformMetrics(parent, metrics); return;
+                PublishPlatformMetrics(parent, metrics); _ = RefreshFoundationViewsAsync(); return;
             }
             if (change.Post is { } post) { PublishPostChange(post); return; }
             foreach (var view in _tabViews.Values) {
@@ -52,6 +53,7 @@ public partial class ClipsExperimentPage
         public Dictionary<string, Action<bool>> SectionExpansion = [];
         public Dictionary<string, Action<bool>> CardExpansion = [];
         public ExperimentCatalog? Catalog;
+        public VideoFoundationSnapshot? Foundation;
         public DataGridView? SummaryGrid;
         public Dictionary<string, (ContentView Host, string Signature)> Regions = [];
         public Action? UpdatePlatformInputs;

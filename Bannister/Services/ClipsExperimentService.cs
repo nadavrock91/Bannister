@@ -50,6 +50,7 @@ public partial class ClipsExperimentService
         await conn.CreateTableAsync<ClipsExperimentQueueSettings>();
         await conn.CreateTableAsync<ClipsExperimentPlatform>();
         await conn.CreateTableAsync<ClipsPostPlatformData>();
+        await CreateFoundationSchemaAsync(conn);
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN StartDate TEXT"); } catch { }
         try { await conn.ExecuteAsync("ALTER TABLE ClipsExperimentItem ADD COLUMN EndDate TEXT"); } catch { }
         try
@@ -141,7 +142,7 @@ public partial class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         // Inspect secondary snapshots without ever repairing or creating schema.
-        return await HasMetricColumnsAsync(conn) &&
+        return await HasFoundationSchemaAsync() && await HasMetricColumnsAsync(conn) &&
             (await conn.GetTableInfoAsync("ClipsPost")).Any(c => c.Name == "VideoLengthSeconds") &&
             (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedPointId") &&
             (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedGameId") &&
@@ -740,6 +741,12 @@ public partial class ClipsExperimentService
                 experimentItem.IsExplicitlyNotYetRun = stored.IsExplicitlyNotYetRun; experimentItem.SortOrder = stored.SortOrder;
             }
             experimentItem.IdeaId = stored?.IdeaId;
+            if (stored != null) {
+                // Only the lineage API changes these; an older open editor must not erase them.
+                experimentItem.ParentExperimentItemId = stored.ParentExperimentItemId;
+                experimentItem.RootExperimentItemId = stored.RootExperimentItemId;
+                experimentItem.IterationNumber = stored.IterationNumber;
+            }
             if (stored != null) experimentItem.JarvisReason = stored.JarvisReason;
             experimentItem.NotRelevantOn = stored?.NotRelevantOn;
             if (experimentItem.Status == ClipsExperimentItemStatus.NotRelevant && stored?.Status != ClipsExperimentItemStatus.NotRelevant)
@@ -811,6 +818,7 @@ public partial class ClipsExperimentService
             nameof(ClipsExperimentItem.Id),
             nameof(ClipsExperimentItem.Number),
             nameof(ClipsExperimentItem.IdeaId),
+            nameof(ClipsExperimentItem.ParentExperimentItemId), nameof(ClipsExperimentItem.RootExperimentItemId), nameof(ClipsExperimentItem.IterationNumber),
             nameof(ClipsExperimentItem.NotRelevantOn),
             nameof(ClipsExperimentItem.IsDuplicate),
             nameof(ClipsExperimentItem.Status),
