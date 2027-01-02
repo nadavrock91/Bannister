@@ -20,96 +20,86 @@ public partial class ClipsExperimentPage
 
     private void PublishPostChange(ClipsPost post)
     {
-        if (_cachedPosts.FirstOrDefault(p => p.Id == post.Id) is { } cached && !ReferenceEquals(cached, post))
-        {
-            cached.VideoLengthSeconds = post.VideoLengthSeconds; cached.PostedDate = post.PostedDate;
-            cached.ExperimentItemId = post.ExperimentItemId;
-        }
+        foreach (var view in _tabViews.Values.Where(v => v.ParentId == post.ExperimentId))
+            if (view._cachedPosts.FirstOrDefault(p => p.Id == post.Id) is { } cached && !ReferenceEquals(cached, post)) {
+                cached.VideoLengthSeconds = post.VideoLengthSeconds; cached.PostedDate = post.PostedDate;
+                cached.ExperimentItemId = post.ExperimentItemId;
+            }
         PostChanged?.Invoke(post);
     }
 
-    private static VideoLengthFields CreateVideoLengthFields(long? totalSeconds)
+    private static bool ReadLengthPart(ClipsExperimentService.TimePart part, string text, out long? value)
     {
-        Editor Part(string label, long? value)
+        bool valid = VideoPostLength.TryParse(part == ClipsExperimentService.TimePart.Hours ? text : "",
+            part == ClipsExperimentService.TimePart.Minutes ? text : "", part == ClipsExperimentService.TimePart.Seconds ? text : "",
+            out long? total, out _);
+        value = part == ClipsExperimentService.TimePart.Hours ? total / 3600 : part == ClipsExperimentService.TimePart.Minutes ? total / 60 : total;
+        return valid;
+    }
+    private static VideoLengthFields CreateVideoLengthFields(long? totalSeconds,
+        Func<ClipsExperimentService.TimePart, long?, bool, Task>? save = null, Func<Exception, Task>? failed = null)
+    {
+        var fields = new Dictionary<ClipsExperimentService.TimePart, NumericField>();
+        void Part(ClipsExperimentService.TimePart part, string name, long? value)
         {
-            var editor = MediaDialogs.StyleEditor(new Editor {
-                Text = value?.ToString(CultureInfo.InvariantCulture) ?? "",
-                Keyboard = Keyboard.Numeric, WidthRequest = 76, MinimumHeightRequest = 48,
-                AutoSize = EditorAutoSizeOption.TextChanges, FontSize = 14 });
-            SemanticProperties.SetDescription(editor, label);
-            return editor;
+            async Task SaveAsync(string text)
+            {
+                if (!ReadLengthPart(part, text, out long? number)) throw new ArgumentException("Invalid video length.");
+                bool clearAll = fields.Values.All(f => string.IsNullOrEmpty(f.Input.Text));
+                if (save != null) await save(part, number, clearAll);
+            }
+            fields[part] = new NumericField(name, value?.ToString(CultureInfo.InvariantCulture) ?? "", 76, onCard: true, readOnly: false,
+                text => ReadLengthPart(part, text, out _) ? null : part == ClipsExperimentService.TimePart.Hours ? "Whole hours; time too large or invalid" : name + " 0\u201359",
+                save == null ? null : SaveAsync, failed);
         }
-        var hours = Part("Hours", totalSeconds / 3600);
-        var minutes = Part("Minutes", totalSeconds / 60 % 60);
-        var seconds = Part("Seconds", totalSeconds % 60);
-        var error = new Label { FontSize = 13, LineBreakMode = LineBreakMode.WordWrap }
-            .ThemeColor(Label.TextColorProperty, ThemeKey.ErrorText);
+        Part(ClipsExperimentService.TimePart.Hours, "Hours", totalSeconds / 3600);
+        Part(ClipsExperimentService.TimePart.Minutes, "Minutes", totalSeconds / 60 % 60);
+        Part(ClipsExperimentService.TimePart.Seconds, "Seconds", totalSeconds % 60);
         bool Read(out long? value)
         {
-            bool valid = VideoPostLength.TryParse(hours.Text ?? "", minutes.Text ?? "", seconds.Text ?? "",
-                out value, out string message);
-            error.Text = message; error.IsVisible = !valid;
-            return valid;
+            bool valid = true; foreach (var field in fields.Values) valid &= field.Validate();
+            bool parsed = VideoPostLength.TryParse(fields[ClipsExperimentService.TimePart.Hours].Input.Text ?? "",
+                fields[ClipsExperimentService.TimePart.Minutes].Input.Text ?? "", fields[ClipsExperimentService.TimePart.Seconds].Input.Text ?? "", out value, out _);
+            if (valid && !parsed) fields[ClipsExperimentService.TimePart.Hours].Error("Video length too large");
+            return valid && parsed;
         }
-        // Preserve the complete paste, including all lines. Never filter it down to a
-        // misleading partial number: invalid content stays visible and cannot be saved.
-        foreach (var editor in new[] { hours, minutes, seconds }) editor.TextChanged += (_, _) => Read(out _);
-        var fields = new HorizontalStackLayout { Spacing = 6 };
-        foreach (var (label, editor) in new[] { ("Hours", hours), ("Minutes", minutes), ("Seconds", seconds) })
-            fields.Children.Add(new VerticalStackLayout { Spacing = 2, Children = {
-                new Label { Text = label, FontSize = 12 }.ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2), editor } });
-        Read(out _);
-        long? lastSaved = totalSeconds;
         void SetSaved(long? value)
         {
-            if (!hours.IsFocused && !minutes.IsFocused && !seconds.IsFocused && Read(out var current) && current == lastSaved)
-            {
-                hours.Text = (value / 3600)?.ToString(CultureInfo.InvariantCulture) ?? "";
-                minutes.Text = (value / 60 % 60)?.ToString(CultureInfo.InvariantCulture) ?? "";
-                seconds.Text = (value % 60)?.ToString(CultureInfo.InvariantCulture) ?? "";
-            }
-            lastSaved = value;
+            fields[ClipsExperimentService.TimePart.Hours].Sync((value / 3600)?.ToString(CultureInfo.InvariantCulture) ?? "");
+            fields[ClipsExperimentService.TimePart.Minutes].Sync((value / 60 % 60)?.ToString(CultureInfo.InvariantCulture) ?? "");
+            fields[ClipsExperimentService.TimePart.Seconds].Sync((value % 60)?.ToString(CultureInfo.InvariantCulture) ?? "");
         }
-        void Reset() { hours.Text = minutes.Text = seconds.Text = ""; lastSaved = null; Read(out _); }
-        return new VideoLengthFields(new VerticalStackLayout { Spacing = 5, Children = {
+        void Reset() { foreach (var field in fields.Values) field.Set(""); }
+        var row = new HorizontalStackLayout { Spacing = 6 };
+        foreach (var field in fields.Values) row.Children.Add(field.Body);
+        return new(new VerticalStackLayout { Spacing = 5, Children = {
             new Label { Text = "Video length (optional)", FontSize = 14 }
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), fields, error } }, Read, SetSaved, Reset);
+                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1, ThemeKey.PageText1), row } }, Read, SetSaved, Reset);
     }
 
     private View BuildPostLengthEditor(ClipsPost post)
     {
-        var label = new Label { Text = "Length: " + (VideoPostLength.Format(post.VideoLengthSeconds) is { Length: > 0 } text ? text : "Not set"), FontSize = 14 }
+        string Caption(long? value) => "Length: " + (VideoPostLength.Format(value) is { Length: > 0 } text ? text : "Not set");
+        var label = new Label { Text = Caption(post.VideoLengthSeconds), FontSize = 14 }
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         var body = new VerticalStackLayout { Spacing = 5, Children = { label } };
         if (_service.IsReadOnly) return body;
-        var fields = CreateVideoLengthFields(post.VideoLengthSeconds);
-        var save = MakeButton("Save length", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
-        save.HorizontalOptions = LayoutOptions.Start;
-        save.Clicked += async (_, _) => {
-            if (_busy || _refreshing || !fields.TryRead(out var length)) return;
-            _busy = true; _trackPicker.IsEnabled = false; long? previous = post.VideoLengthSeconds;
+        var fields = CreateVideoLengthFields(post.VideoLengthSeconds, async (part, number, clearAll) => {
+            var gate = FieldWriteGate(post.Id);
+            await gate.WaitAsync();
             try {
-                post.VideoLengthSeconds = length;
-                await _service.SavePostAsync(post);
-                fields.SetSavedValue(length);
-                label.Text = "Length: " + (VideoPostLength.Format(length) is { Length: > 0 } value ? value : "Not set");
-                PublishPostChange(post);
+                var saved = await _service.SavePostLengthPartAsync(post.Id, part, number, clearAll);
+                post.VideoLengthSeconds = saved.VideoLengthSeconds; label.Text = Caption(saved.VideoLengthSeconds);
             }
-            catch (Exception ex) {
-                post.VideoLengthSeconds = previous;
-                System.Diagnostics.Debug.WriteLine($"[Video Experiments] Save length failed: {ex}");
-                await DisplayAlert("Could not save length", _redact(ex.Message), "OK"); return;
-            }
-            finally { _busy = false; _trackPicker.IsEnabled = true; }
-
-        };
+            finally { gate.Release(); }
+        }, ex => StepActionErrorAsync("Could not save video length", ex));
         ObservePost(body, changed => {
             if (changed.Id != post.Id) return;
             post.VideoLengthSeconds = changed.VideoLengthSeconds;
-            label.Text = "Length: " + (VideoPostLength.Format(changed.VideoLengthSeconds) is { Length: > 0 } value ? value : "Not set");
+            label.Text = Caption(changed.VideoLengthSeconds);
             fields.SetSavedValue(changed.VideoLengthSeconds);
         });
-        body.Children.Add(fields.Body); body.Children.Add(save);
+        body.Children.Add(fields.Body);
         return body;
     }
 

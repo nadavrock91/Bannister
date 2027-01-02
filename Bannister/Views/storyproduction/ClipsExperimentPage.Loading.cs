@@ -25,6 +25,7 @@ public partial class ClipsExperimentPage
             if (change.Metrics is { } metrics && change.ExperimentId is int parent) {
                 PublishPlatformMetrics(parent, metrics); return;
             }
+            if (change.Post is { } post) { PublishPostChange(post); return; }
             foreach (var view in _tabViews.Values) {
                 if (ReferenceEquals(view, _activeView)) continue; // visible view patches itself
                 if (change.ExperimentId is > 0 && view.ParentId != change.ExperimentId &&

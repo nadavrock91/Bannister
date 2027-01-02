@@ -36,28 +36,60 @@ public partial class ClipsExperimentPage
     private sealed record PlatformMetricFields(View Body, ReadPlatformMetrics TryRead, Action Reset);
     private event Action<ClipsPostPlatformData>? PlatformMetricsChanged;
 
+    private static bool ReadMetric(string key, string text, out ClipsPostPlatformData data)
+    {
+        var input = key switch {
+            "r3" => new VideoPlatformMetrics.Input(R3: text), "r10" => new(R10: text), "r20" => new(R20: text),
+            "r30" => new(R30: text), "r60" => new(R60: text), "completion" => new(Completion: text),
+            "wm" => new(WatchMinutes: text), "ws" => new(WatchSeconds: text),
+            "views" => new(Views: text), "shares" => new(Shares: text), "followers" => new(Followers: text),
+            _ => throw new ArgumentException("Unknown platform metric.") };
+        return VideoPlatformMetrics.TryParse(input, out data, out _);
+    }
+    private static string? MetricError(string key, string text) => ReadMetric(key, text, out _) ? null : key switch {
+        "r3" or "r10" or "r20" or "r30" or "r60" or "completion" => "0\u2013100, or blank",
+        "ws" => "Seconds 0\u201359", "wm" => "Whole minutes; time too large or invalid",
+        "views" => "Whole digits 0\u20132,147,483,647", _ => "Whole digits only; count too large or invalid" };
+    private static string MetricColumn(string key) => key switch {
+        "r3" => nameof(ClipsPostPlatformData.Retention3s), "r10" => nameof(ClipsPostPlatformData.Retention10s),
+        "r20" => nameof(ClipsPostPlatformData.Retention20s), "r30" => nameof(ClipsPostPlatformData.Retention30s),
+        "r60" => nameof(ClipsPostPlatformData.Retention60s), "completion" => nameof(ClipsPostPlatformData.CompletionPercent),
+        "views" => nameof(ClipsPostPlatformData.TotalViews), "shares" => nameof(ClipsPostPlatformData.Shares),
+        "followers" => nameof(ClipsPostPlatformData.FollowersGained), _ => throw new ArgumentException("Unknown scalar metric.") };
+
     private PlatformMetricFields CreatePlatformMetricFields(ClipsPostPlatformData? initial, bool onCard,
         ClipsPost? post = null, int platformId = 0)
     {
-        bool updating = false, dirty = false, observing = false;
-        int revision = 0, savedId = initial?.Id ?? 0;
-        var gate = new SemaphoreSlim(1, 1); CancellationTokenSource? debounce = null;
-        var fields = new Dictionary<string, Editor>();
+        bool observing = false;
+        var fields = new Dictionary<string, NumericField>();
         var body = new VerticalStackLayout { Spacing = 5 };
         var row = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        var error = MediaDialogs.Label("", ThemeKey.ErrorText, 14); error.IsVisible = false;
-        var status = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
-        var sharesRate = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
-        var followersRate = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
         string Num(double? n) => n?.ToString("0.################", CultureInfo.CurrentCulture) ?? "";
-        void Part(string key, string label, string value) {
-            var editor = MediaDialogs.StyleEditor(new Editor { Text = value, WidthRequest = 105,
-                MinimumHeightRequest = 48, AutoSize = EditorAutoSizeOption.TextChanges, Keyboard = Keyboard.Numeric,
-                FontSize = 14, IsReadOnly = _service.IsReadOnly });
-            SemanticProperties.SetDescription(editor, label);
-            fields[key] = editor;
-            row.Children.Add(new VerticalStackLayout { Spacing = 2, Margin = new Thickness(0, 0, 8, 5), Children = {
-                MediaDialogs.Label(label, onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13), editor } });
+        string Text(string key) => fields[key].Input.Text ?? "";
+        async Task SaveAsync(string key, string text)
+        {
+            if (post == null) return;
+            if (_service.IsReadOnly) throw new ReadOnlyDatabaseException("Edit platform metrics on your primary device.");
+            if (!ReadMetric(key, text, out var value)) throw new ArgumentException(MetricError(key, text));
+            bool clearWatch = Text("wm").Length == 0 && Text("ws").Length == 0;
+            var gate = FieldWriteGate(post.Id, platformId);
+            await gate.WaitAsync();
+            try {
+                if (key is "wm" or "ws")
+                    await _service.SavePostWatchPartAsync(post.Id, platformId,
+                        key == "wm" ? ClipsExperimentService.TimePart.Minutes : ClipsExperimentService.TimePart.Seconds,
+                        key == "wm" ? value.AverageWatchSeconds / 60 : value.AverageWatchSeconds, clearWatch);
+                else await _service.SavePostMetricAsync(post.Id, platformId, MetricColumn(key), value);
+            }
+            finally { gate.Release(); }
+        }
+        void Part(string key, string label, string value)
+        {
+            var field = new NumericField(label, value, 105, onCard, _service.IsReadOnly,
+                text => MetricError(key, text), post == null ? null : text => SaveAsync(key, text),
+                ex => StepActionErrorAsync("Could not save " + label, ex));
+            fields[key] = field;
+            field.Body.Margin = new Thickness(0, 0, 8, 5); row.Children.Add(field.Body);
         }
         Part("r3", "3s retention (%)", Num(initial?.Retention3s)); Part("r10", "10s retention (%)", Num(initial?.Retention10s));
         Part("r20", "20s retention (%)", Num(initial?.Retention20s)); Part("r30", "30s retention (%)", Num(initial?.Retention30s));
@@ -68,57 +100,37 @@ public partial class ClipsExperimentPage
         Part("views", "Views", initial?.TotalViews?.ToString() ?? ""); Part("shares", "Shares", initial?.Shares?.ToString() ?? "");
         Part("followers", "Followers gained", initial?.FollowersGained?.ToString() ?? "");
         var watch = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
-        var save = MediaDialogs.Button("Save metrics", ThemeKey.ButtonPrimaryBackground);
-        save.IsVisible = post != null && !_service.IsReadOnly;
-        bool Read(out ClipsPostPlatformData data) {
-            string Text(string key) => fields[key].Text ?? "";
-            bool valid = VideoPlatformMetrics.TryParse(new(Text("r3"), Text("r10"), Text("r20"), Text("r30"), Text("r60"),
-                Text("wm"), Text("ws"), Text("completion"), Text("views"), Text("shares"), Text("followers")), out data, out string message);
-            error.Text = message; error.IsVisible = !valid; save.IsEnabled = valid;
-            sharesRate.Text = "Shares per 1,000 views: " + VideoPlatformMetrics.Number(valid ? VideoPlatformMetrics.PerThousand(data.Shares, data.TotalViews) : null);
-            followersRate.Text = "Followers per 1,000 views: " + VideoPlatformMetrics.Number(valid ? VideoPlatformMetrics.PerThousand(data.FollowersGained, data.TotalViews) : null);
-            watch.Text = "Average watch time: " + VideoPlatformMetrics.WatchTime(valid ? data.AverageWatchSeconds : null);
-            return valid;
+        var sharesRate = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
+        var followersRate = MediaDialogs.Label("", onCard ? ThemeKey.CardText2 : ThemeKey.PageText1, 13);
+        void Derived()
+        {
+            bool viewsKnown = ReadMetric("views", Text("views"), out var views);
+            bool sharesKnown = ReadMetric("shares", Text("shares"), out var shares);
+            bool followersKnown = ReadMetric("followers", Text("followers"), out var followers);
+            sharesRate.Text = "Shares per 1,000 views: " + VideoPlatformMetrics.Number(viewsKnown && sharesKnown ? VideoPlatformMetrics.PerThousand(shares.Shares, views.TotalViews) : null);
+            followersRate.Text = "Followers per 1,000 views: " + VideoPlatformMetrics.Number(viewsKnown && followersKnown ? VideoPlatformMetrics.PerThousand(followers.FollowersGained, views.TotalViews) : null);
+            bool valid = VideoPlatformMetrics.TryParse(new(WatchMinutes: Text("wm"), WatchSeconds: Text("ws")), out var time, out _);
+            watch.Text = "Average watch time: " + VideoPlatformMetrics.WatchTime(valid ? time.AverageWatchSeconds : null);
         }
-        async Task SaveAsync(int version) {
-            if (post == null || _service.IsReadOnly) return;
-            await gate.WaitAsync();
-            try {
-                if (version != revision || !Read(out var data)) return;
-                data.Id = savedId; data.PostId = post.Id; data.PlatformId = platformId;
-                status.Text = "Saving…";
-                await _service.SavePostPlatformDataAsync(data); savedId = data.Id;
-                if (version == revision) { dirty = false; status.Text = "Saved"; }
-            }
-            catch (Exception ex) {
-                status.Text = "Not saved. Correct the fields or use Save metrics to retry.";
-                await StepActionErrorAsync("Could not save platform metrics", ex);
-            }
-            finally { gate.Release(); }
+        bool Read(out ClipsPostPlatformData data)
+        {
+            bool valid = true;
+            foreach (var field in fields.Values) valid &= field.Validate();
+            bool parsed = VideoPlatformMetrics.TryParse(new(Text("r3"), Text("r10"), Text("r20"), Text("r30"), Text("r60"),
+                Text("wm"), Text("ws"), Text("completion"), Text("views"), Text("shares"), Text("followers")), out data, out _);
+            if (valid && !parsed) fields["wm"].Error("Watch time too large");
+            Derived(); return valid && parsed;
         }
-        async Task ChangedAsync() {
-            if (updating) return;
-            dirty = true; int version = ++revision;
-            debounce?.Cancel(); debounce = new(); var token = debounce.Token;
-            if (!Read(out _)) { if (post != null) status.Text = "Not saved. Correct the highlighted value."; return; }
-            if (post == null || _service.IsReadOnly) return;
-            try { await Task.Delay(350, token); await SaveAsync(version); }
-            catch (OperationCanceledException) { }
-        }
-        foreach (var editor in fields.Values) editor.TextChanged += async (_, _) => await ChangedAsync();
-        save.Clicked += async (_, _) => { debounce?.Cancel(); await SaveAsync(++revision); };
-        void Sync(ClipsPostPlatformData data) {
-            if (post == null || data.PostId != post.Id || data.PlatformId != platformId || dirty || fields.Values.Any(e => e.IsFocused)) return;
-            savedId = data.Id; updating = true;
-            try {
-                fields["r3"].Text = Num(data.Retention3s); fields["r10"].Text = Num(data.Retention10s); fields["r20"].Text = Num(data.Retention20s);
-                fields["r30"].Text = Num(data.Retention30s); fields["r60"].Text = Num(data.Retention60s);
-                fields["wm"].Text = (data.AverageWatchSeconds / 60)?.ToString() ?? ""; fields["ws"].Text = (data.AverageWatchSeconds % 60)?.ToString() ?? "";
-                fields["completion"].Text = Num(data.CompletionPercent); fields["views"].Text = data.TotalViews?.ToString() ?? "";
-                fields["shares"].Text = data.Shares?.ToString() ?? ""; fields["followers"].Text = data.FollowersGained?.ToString() ?? "";
-                Read(out _);
-            }
-            finally { updating = false; }
+        foreach (var field in fields.Values) field.Changed += Derived;
+        void Sync(ClipsPostPlatformData data)
+        {
+            if (post == null || data.PostId != post.Id || data.PlatformId != platformId) return;
+            fields["r3"].Sync(Num(data.Retention3s)); fields["r10"].Sync(Num(data.Retention10s)); fields["r20"].Sync(Num(data.Retention20s));
+            fields["r30"].Sync(Num(data.Retention30s)); fields["r60"].Sync(Num(data.Retention60s));
+            fields["wm"].Sync((data.AverageWatchSeconds / 60)?.ToString() ?? ""); fields["ws"].Sync((data.AverageWatchSeconds % 60)?.ToString() ?? "");
+            fields["completion"].Sync(Num(data.CompletionPercent)); fields["views"].Sync(data.TotalViews?.ToString() ?? "");
+            fields["shares"].Sync(data.Shares?.ToString() ?? ""); fields["followers"].Sync(data.FollowersGained?.ToString() ?? "");
+            Derived();
         }
         body.Loaded += (_, _) => {
             if (post == null) return;
@@ -127,12 +139,8 @@ public partial class ClipsExperimentPage
             if (latest != null) Sync(latest);
         };
         body.Unloaded += (_, _) => { if (observing) { PlatformMetricsChanged -= Sync; observing = false; } };
-        body.Children.Add(row); body.Children.Add(error); body.Children.Add(watch); body.Children.Add(sharesRate); body.Children.Add(followersRate);
-        body.Children.Add(status); body.Children.Add(save); Read(out _);
-        void Reset() {
-            updating = true; try { foreach (var editor in fields.Values) editor.Text = ""; savedId = 0; dirty = false; Read(out _); }
-            finally { updating = false; }
-        }
+        body.Children.Add(row); body.Children.Add(watch); body.Children.Add(sharesRate); body.Children.Add(followersRate); Derived();
+        void Reset() { foreach (var field in fields.Values) field.Set(""); Derived(); }
         return new(body, Read, Reset);
     }
 

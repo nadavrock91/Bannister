@@ -15,7 +15,7 @@ public partial class ClipsExperimentService
     private readonly PrivacyModeService? _privacy;
     private bool _initialized;
     // In-memory notifications only: view caches can discard hidden snapshots after a write.
-    public sealed record DataChange(string Kind, int? ExperimentId = null, string? Track = null, int? ItemId = null, ClipsPostPlatformData? Metrics = null);
+    public sealed record DataChange(string Kind, int? ExperimentId = null, string? Track = null, int? ItemId = null, ClipsPostPlatformData? Metrics = null, ClipsPost? Post = null);
     public event Action<DataChange>? DataChanged;
     private IDisposable ObserveWrite(string kind, Func<int?>? parent = null, string? track = null, int? itemId = null) =>
         new WriteNotification(() => DataChanged?.Invoke(new(kind, parent?.Invoke(), track, itemId)));
