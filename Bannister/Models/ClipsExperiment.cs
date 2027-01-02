@@ -114,6 +114,9 @@ public static class ClipsExperimentQueuePlacement
 
 public class ClipsExperimentQueueSettings
 {
+    // Stored in the track settings JSON. Do not add a column to the legacy table.
+    [Ignore] public bool UseDailyLimit { get; set; }
+    public int? ActiveLimit(DayOfWeek day) => UseDailyLimit ? Math.Max(0, GetLimit(day)) : null;
     [PrimaryKey]
     public string Username { get; set; } = "";
     public int Sunday { get; set; } = 3;

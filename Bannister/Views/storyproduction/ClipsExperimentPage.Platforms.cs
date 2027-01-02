@@ -9,7 +9,7 @@ public partial class ClipsExperimentPage
     {
         if (_busy || _refreshing) return;
         try {
-            var choices = new List<string> { "Add ideas with Jarvis", "Manage platforms\u2026" };
+            var choices = new List<string> { "Add ideas with Jarvis", "Manage platforms\u2026", "Inspect experiment state\u2026" };
             if (!_service.IsReadOnly) {
                 choices.Add("Context Game for this track");
                 choices.Add("Log existing experiments as Ideas");
@@ -20,12 +20,26 @@ public partial class ClipsExperimentPage
             else if (choice == "Context Game for this track") await ChangeTrackContextGameAsync();
             else if (choice == "Log existing experiments as Ideas") await BackfillExperimentIdeasAsync();
             else if (choice == "Reorganize with Jarvis") await ReorganizeWithJarvisAsync();
+            else if (choice == "Inspect experiment state\u2026") await InspectExperimentStateAsync();
             else if (choice != null) await ShowManagePlatformsAsync();
         }
         catch (Exception ex) {
             System.Diagnostics.Debug.WriteLine($"[Video Experiments] Menu failed: {ex}");
             await DisplayAlert("Could not open menu", _redact(ex.Message), "OK");
         }
+    }
+
+    private async Task InspectExperimentStateAsync()
+    {
+        string? value = await MediaDialogs.TextAsync(this, "Inspect experiment state", "63", multiline: true);
+        if (value == null) return;
+        if (!int.TryParse(value.Trim(), out int number) || number <= 0) {
+            await DisplayAlert("Experiment number", "Enter the displayed Exp number, such as 63.", "OK"); return;
+        }
+        var rows = await _service.InspectExperimentStateAsync(_auth.CurrentUsername, _track, number);
+        string message = rows.Count == 0 ? "No experiment with that number was found in this track." :
+            string.Join("\n\n", rows.Select(i => $"Exp {i.Number} / VE-EXP{i.Id}: {i.Title}\nStored status: {i.Status}\nQueue: {i.QueuePlacement}\nDuplicate: {i.IsDuplicate} · IsQueued: {i.IsQueued} · IsRun: {i.IsRun}\nExplicitly Not Yet Run: {i.IsExplicitlyNotYetRun}\nSeries: {i.ExperimentId} · archived series: {i.IsArchived}\nLinked Idea: {i.IdeaId?.ToString() ?? "none"}"));
+        await DisplayAlert("Experiment state (read-only)", _redact(message) + "\n\nThis is the current stored state, not a record of who changed it. No data was changed.", "OK");
     }
 
     private async Task BackfillExperimentIdeasAsync()

@@ -14,7 +14,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
     private Grid _root = null!;
     private VerticalStackLayout _content { get => ViewState._content; set => ViewState._content = value; }
     private ScrollView _contentScroll { get => ViewState._contentScroll; set => ViewState._contentScroll = value; }
-    private HorizontalStackLayout _tabs = null!;
+    private FlexLayout _tabs = null!;
     private Editor _titleEntry { get => ViewState._titleEntry; set => ViewState._titleEntry = value; }
     private Editor _conceptEntry { get => ViewState._conceptEntry; set => ViewState._conceptEntry = value; }
     private DatePicker _datePicker { get => ViewState._datePicker; set => ViewState._datePicker = value; }
@@ -210,6 +210,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         // Keep unsaved experiment fields and popup editors intact across the round trip.
         if (ConsultJarvisPage.IsQuickOpen(this)) return;
         if (_returningFromConsult) { _returningFromConsult = false; if (_activeTab == "Lined up") _activeView.OnActivate?.Invoke(); return; }
+        CollapseExperimentCards(_activeView);
         InvalidateCachedTabs();
         await RequestViewAsync(_track, _activeTab, $"Loading {_activeTab}...", userInitiated: false, refresh: true);
     }
@@ -256,10 +257,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var top = new Grid { ColumnSpacing = 10, ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
         top.Add(trackControls, 0); top.Add(menu, 1);
         _root.Add(top, 0, 0);
-        _tabs = new HorizontalStackLayout { Spacing = 6 };
+        _tabs = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Direction = Microsoft.Maui.Layouts.FlexDirection.Row };
         BuildTabs();
-        _root.Add(new ScrollView { Orientation = ScrollOrientation.Horizontal, Content = _tabs,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Always }, 0, 1);
+        _root.Add(_tabs, 0, 1);
         _content = new VerticalStackLayout { Spacing = 12 };
         _contentScroll = new ScrollView
         {
@@ -289,6 +289,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 tab == _activeTab ? ThemeKey.ButtonPrimaryText : ThemeKey.CardText2);
             button.Clicked += async (_, _) =>
                 await RequestViewAsync(_track, selectedTab, $"Loading {selectedTab}...", userInitiated: true);
+            button.Margin = new Thickness(0, 0, 6, 6);
             _tabs.Children.Add(button);
         }
     }
@@ -372,7 +373,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Topic: $"Video Experiments / {TrackLabel}: {topic}", Context: TrackContext(context),
             PointIds: [], IncludeFocus: false, AllowEvidence: false,
             EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, collection.Id, track),
-            ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "context-store-v1",
+            ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "context-store-optional-queue-v2",
             AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
             RecommendationSchema: "Return a JSON object with a response string. Its contents must follow this format:\n" + replyFormat,
             ValidateRecommendation: Validate,
@@ -1317,20 +1318,19 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
 
     private Task BuildDataPointsTabAsync(ClipsExperiment experiment) => BuildContextPointsTabAsync(experiment);
 
-    private Task PlaceExperimentInQueueAsync(
+    private async Task<bool> PlaceExperimentInQueueAsync(
         ClipsExperimentItem item,
-        int upNextLimit,
+        int? upNextLimit,
         string placement,
         bool parked,
-        bool atTopOfEventually = false) =>
-        _service.PlaceInQueueAsync(
-            item,
-            _auth.CurrentUsername,
-            item.ExperimentId,
-            upNextLimit,
-            placement,
-            parked,
-            atTopOfEventually);
+        bool atTopOfEventually = false)
+    {
+        var result = await WithUpNextConsentAsync(async consent => {
+            await _service.PlaceInQueueAsync(item, _auth.CurrentUsername, item.ExperimentId,
+                upNextLimit, placement, parked, atTopOfEventually, consent); return true;
+        });
+        return result.Applied;
+    }
 
     private async Task ShowUpNextPerDayPopupAsync()
     {
@@ -1347,15 +1347,21 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         };
         var entries = new List<Editor>();
         var form = new VerticalStackLayout { Spacing = 8 };
+        var enabled = new CheckBox { IsChecked = settings.UseDailyLimit, IsEnabled = !_service.IsReadOnly };
+        form.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { enabled,
+            MediaDialogs.Label("Use a per-day Up Next limit", ThemeKey.CardText1, 15) } });
+        form.Children.Add(MediaDialogs.Label("Off by default. Changing this setting never moves experiments. When an action exceeds a limit, you choose what happens.", ThemeKey.CardText2, 14));
         foreach (var (day, label) in days)
         {
             var entry = MakeEntry("0 or more");
             entry.Keyboard = Keyboard.Numeric;
             entry.Text = settings.GetLimit(day).ToString(CultureInfo.InvariantCulture);
             entries.Add(entry);
+            entry.IsEnabled = enabled.IsChecked && !_service.IsReadOnly;
             form.Children.Add(CreateFieldLabel(label));
             form.Children.Add(entry);
         }
+        enabled.CheckedChanged += (_, _) => { foreach (var entry in entries) entry.IsEnabled = enabled.IsChecked && !_service.IsReadOnly; };
 
         var completion = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1369,11 +1375,13 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var cancel = MakeButton("Cancel", ThemeKey.NeutralButtonBackground, ThemeKey.CardText2);
         cancel.Clicked += (_, _) => Complete(false);
         var save = MakeButton("Save", ThemeKey.ButtonPrimaryBackground, ThemeKey.ButtonPrimaryText);
+        save.IsEnabled = !_service.IsReadOnly;
         save.Clicked += async (_, _) =>
         {
             var values = new int[entries.Count];
             for (var index = 0; index < entries.Count; index++)
             {
+                if (!enabled.IsChecked) { values[index] = settings.GetLimit(days[index].Item1); continue; }
                 var text = (entries[index].Text ?? "").ReplaceLineEndings("\n").Trim();
                 if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out values[index]) ||
                     values[index] < 0)
@@ -1386,6 +1394,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 }
             }
 
+            settings.UseDailyLimit = enabled.IsChecked;
             settings.Sunday = values[0];
             settings.Monday = values[1];
             settings.Tuesday = values[2];
@@ -1516,7 +1525,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             await RefreshAsync();
         };
 
-        var addToQueue = MakeButton("Add to Queue", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
+        var addToQueue = MakeButton("Add to Up Next", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
         addToQueue.Clicked += async (_, _) =>
         {
             if (_busy || !await ValidateExperimentItemFieldsAsync(
@@ -1537,11 +1546,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     Status = ClipsExperimentItemStatus.Queued,
                     CreatedDate = DateTime.UtcNow
                 };
-                await PlaceExperimentInQueueAsync(
+                if (!await PlaceExperimentInQueueAsync(
                     item,
                     catalog.Limit,
-                    ClipsExperimentQueuePlacement.Eventually,
-                    parked: false);
+                    ClipsExperimentQueuePlacement.UpNext,
+                    parked: false)) return;
                 queueSettings.LastExperimentMode = item.Mode;
                 await _service.SaveQueueSettingsAsync(queueSettings, _track);
             }
@@ -3026,11 +3035,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             if (!replaceCurrent) return;
 
             current.Status = ClipsExperimentItemStatus.NotYetRun;
-            await _service.SaveExperimentItemAsync(current);
+            await _service.SaveExperimentItemAsync(current, allowStateChange: true);
         }
 
         item.Status = ClipsExperimentItemStatus.Running;
-        await _service.SaveExperimentItemAsync(item);
+        await _service.SaveExperimentItemAsync(item, allowStateChange: true);
         await RefreshAsync();
     }
 
@@ -3204,7 +3213,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             {
                 list.Children.Add((new Label
                 {
-                    Text = $"All queued items are Up Next today (daily limit {upNextDailyLimit ?? upNextCutoff.Value}).",
+                    Text = upNextDailyLimit.HasValue ? $"All queued items are Up Next today (daily limit {upNextDailyLimit.Value})." : "All queued items are Up Next.",
                     FontSize = 12,
                     HorizontalTextAlignment = TextAlignment.Center
                 }).ThemeColor(Label.TextColorProperty, ThemeKey.CardText2, ThemeKey.PageText2));
@@ -3258,8 +3267,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             item.SortOrder = rankByTitle.TryGetValue(item.Title, out var rank)
                 ? rank
                 : nextUnrankedPosition++;
-            await _service.SaveExperimentItemAsync(item);
         }
+        await _service.SaveLineupOrderAsync(unrunItems.OrderBy(i => i.SortOrder).ToList());
     }
 
     private static List<ParsedExperimentIdea> ParseExperimentIdeas(string response)

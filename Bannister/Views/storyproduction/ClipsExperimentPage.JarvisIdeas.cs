@@ -111,14 +111,14 @@ public partial class ClipsExperimentPage
                     InputSettingsScope: "video-experiments:" + track + ":line-up-ideas",
                     InputTitle: "Your ideas and guidance", RequireInput: true,
                     EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
-                    ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "not-relevant-v3",
+                    ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "optional-queue-policy-v4",
                     AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
-                    DirectInstructions: "Explicit placements and order in the user's guidance always win over inferred choices. Respect today's Up Next limit; overflow goes to doEventually in expected-value order. Every reason must explain why BOTH the placement and position were chosen, citing VE-EXP/CG-DP/VE-CORR references, or saying no evidence when guessing. Existing experiments are identified by VE-EXP IDs: return that ID in duplicateOf, not their shortened title. Keep a short assumptions field describing any placement or ordering assumptions.",
+                    DirectInstructions: "Explicit placements and order in the user's guidance always win over inferred choices. Every reason must explain why BOTH the placement and position were chosen, citing VE-EXP/CG-DP/VE-CORR references, or saying no evidence when guessing. Existing experiments are identified by VE-EXP IDs: return that ID in duplicateOf, not their shortened title. Keep a short assumptions field describing any placement or ordering assumptions.",
                     InputChoice: new("When I don't say", [new("decide", "Let Jarvis decide"), new("notYetRun", "Not Yet Run"), new("doEventually", "Do Eventually")], "decide",
                         choice => choice switch {
                             "notYetRun" => "For ideas without an explicit placement, the user chose Not Yet Run (notYetRun). Rank positions by expected value and state this placement assumption.",
                             "doEventually" => "For ideas without an explicit placement, the user chose Do Eventually (doEventually). Rank positions by expected value and state this placement assumption.",
-                            _ => "For ideas without an explicit placement, let Jarvis decide from the linked evidence: strongest expected value to upNext within today's limit (overflow to doEventually), other well-supported ideas to doEventually, speculative or weakly supported ideas to notYetRun. Rank positions within each section by expected value rather than listing order. Explain placement and position in each reason, cite evidence or say no evidence, and state assumptions."
+                            _ => "For ideas without an explicit placement, let Jarvis decide from the linked evidence: strongest expected value to upNext, other well-supported ideas to doEventually, speculative or weakly supported ideas to notYetRun. Rank positions within each section by expected value rather than listing order. Explain placement and position in each reason, cite evidence or say no evidence, and state assumptions."
                         }),
                     RecommendationList: new("experiments", Describe, Validate, "Apply selected ideas"),
                     TryApplySessionRecommendation: async (result, session) => {
@@ -133,12 +133,13 @@ public partial class ClipsExperimentPage
                             else { ParseJarvisIdea(item, out var idea); validated.Add(idea!); }
                         }
                         if (validated.Count == 0) { await DisplayAlert("No valid ideas", errors.Count > 0 ? string.Join("\n", errors) : "Select at least one valid idea.", "OK"); return false; }
-                        var imported = await _service.ImportIdeasAsync(_auth.CurrentUsername, parent.Id, track, validated,
-                            new(session.SessionId, _redact($"Topic: {session.Topic}\nDate: {DateTime.Now:yyyy-MM-dd}\n\nIdeas and guidance:\n{session.Input}\n\nConversation:\n{session.Conversation}")));
+                        var operation = await WithUpNextConsentAsync(consent => _service.ImportIdeasAsync(_auth.CurrentUsername, parent.Id, track, validated,
+                            new(session.SessionId, _redact($"Topic: {session.Topic}\nDate: {DateTime.Now:yyyy-MM-dd}\n\nIdeas and guidance:\n{session.Input}\n\nConversation:\n{session.Conversation}")), consent));
+                        if (!operation.Applied) return false;
+                        var imported = operation.Result;
                         await RefreshExperimentTabsAsync();
                         await RequestViewAsync(track, "Lined up", "Loading Lined up...", userInitiated: false);
                         await DisplayAlert("Ideas added", $"{imported.Added} experiment(s) added to {VideoExperimentTracks.Label(track)}." +
-                            (imported.UpNextOverflow > 0 ? $" The daily Up Next limit moved {imported.UpNextOverflow} experiment(s) to Do Eventually." : "") +
                             (errors.Count > 0 ? "\nSkipped:\n" + string.Join("\n", errors) : ""), "OK");
                         return true;
                         }

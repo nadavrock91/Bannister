@@ -69,9 +69,9 @@ public partial class ClipsExperimentPage
                 InputSettingsScope: "video-experiments:" + track + ":reorganize",
                 InputTitle: "Guidance (optional)", RequireInput: false,
                 EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
-                ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "reorganize-not-relevant-v1",
+                ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "reorganize-optional-queue-v2",
                 AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
-                DirectInstructions: "Reorganize only the eligible existing VE-EXP references. Never propose changes to running, completed or duplicate experiments. Honor explicit guidance; otherwise prioritize expected value using the linked results, Context Game points and correlations. Weak ideas can stay Not Yet Run; ideas the user does not plan to run belong in notRelevant. Set positions within each destination section relative to existing items, strongest expected value first unless the guidance specifies otherwise. Respect today's Up Next limit; overflow goes to doEventually. Explain placement and position with evidence citations or say no evidence. Return only experiments whose section/order should change, at most one change per experiment. Include assumptions.",
+                DirectInstructions: "Reorganize only the eligible existing VE-EXP references. Never propose changes to running, completed or duplicate experiments. Honor explicit guidance; otherwise prioritize expected value using the linked results, Context Game points and correlations. Weak ideas can stay Not Yet Run; ideas the user does not plan to run belong in notRelevant. Set positions within each destination section relative to existing items, strongest expected value first unless the guidance specifies otherwise. Explain placement and position with evidence citations or say no evidence. Return only experiments whose section/order should change, at most one change per experiment. Include assumptions.",
                 RecommendationSchema: "Return a JSON object with changes (array) and assumptions (array of short strings). Each change has experiment (VE-EXP ID string, e.g. VE-EXP54), section (exactly upNext / doEventually / notYetRun / notRelevant), position (positive 1-based integer in the destination section), reason (explain section and position, citing VE-EXP/CG-DP/VE-CORR references or saying no evidence). No new experiments. Example: {\"changes\":[{\"experiment\":\"VE-EXP54\",\"section\":\"notRelevant\",\"position\":1,\"reason\":\"no evidence: this method is outside the stated goal\"}],\"assumptions\":[]}",
                 RecommendationList: new("changes", Describe, Validate, "Apply selected changes"),
                 TryApplySessionRecommendation: async (result, _) => {
@@ -83,10 +83,11 @@ public partial class ClipsExperimentPage
                             ParseReorganization(item, out var move); moves.Add(move!);
                         }
                         if (moves.Count == 0) throw new ArgumentException("Select at least one valid change.");
-                        var applied = await _service.ReorganizeExperimentsAsync(_auth.CurrentUsername, parent.Id, track, moves);
+                        var operation = await WithUpNextConsentAsync(consent => _service.ReorganizeExperimentsAsync(_auth.CurrentUsername, parent.Id, track, moves, consent: consent));
+                        if (!operation.Applied) return false;
+                        var applied = operation.Result;
                         await RefreshExperimentTabsAsync();
-                        await DisplayAlert("Experiments reorganized", $"{applied.Changed} changes applied." +
-                            (applied.UpNextOverflow > 0 ? $" {applied.UpNextOverflow} experiment(s) overflowed to Do Eventually." : ""), "OK");
+                        await DisplayAlert("Experiments reorganized", $"{applied.Changed} changes applied.", "OK");
                         return true;
                     }
                     catch (Exception ex) {

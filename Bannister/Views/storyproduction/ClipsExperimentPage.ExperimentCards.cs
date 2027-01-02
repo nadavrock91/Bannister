@@ -18,7 +18,7 @@ public partial class ClipsExperimentPage
 
     // Each body is constructed at most once per rendered view. Toggling only changes
     // visibility and the existing header, retaining editors, prompt controls and scroll.
-    private View LocalExperimentExpander(string key, View header, Action<bool> updateHeader, Func<View> createBody)
+    private View LocalExperimentExpander(string key, View header, Action<bool> updateHeader, Func<View> createBody, bool card = false)
     {
         key = ExpansionKey(key);
         bool expanded = _expandedExperimentSections.Contains(key);
@@ -35,11 +35,15 @@ public partial class ClipsExperimentPage
             body.IsVisible = expanded; updateHeader(expanded);
             if (retainScroll) RestoreScroll(y);
         }
-        void Toggle() => SetExpanded(!expanded, retainScroll: true);
-        if (_activeTab == "Lined up") ViewState.SectionExpansion[key] = value => SetExpanded(value, retainScroll: false);
-        if (header is Button button) button.Clicked += (_, _) => Toggle();
+        async Task ToggleAsync() {
+            try { SetExpanded(!expanded, retainScroll: true); }
+            catch (Exception ex) { await StepActionErrorAsync("Could not expand experiment", ex); }
+        }
+        if (card) ViewState.CardExpansion[key] = value => SetExpanded(value, retainScroll: false);
+        else if (_activeTab == "Lined up") ViewState.SectionExpansion[key] = value => SetExpanded(value, retainScroll: false);
+        if (header is Button button) button.Clicked += async (_, _) => await ToggleAsync();
         else {
-            var tap = new TapGestureRecognizer(); tap.Tapped += (_, _) => Toggle();
+            var tap = new TapGestureRecognizer(); tap.Tapped += async (_, _) => await ToggleAsync();
             header.GestureRecognizers.Add(tap);
         }
         if (expanded) EnsureBody();
@@ -48,7 +52,7 @@ public partial class ClipsExperimentPage
     }
 
     private void AddCompactExperimentSection(string key, string heading, List<ClipsExperimentItem> items,
-        int upNextLimit, bool showSettings = false)
+        int? upNextLimit, bool showSettings = false)
     {
         var toggle = MakeButton("", ThemeKey.NeutralButtonBackground, ThemeKey.CardText1);
         toggle.HorizontalOptions = LayoutOptions.Fill;
@@ -66,31 +70,35 @@ public partial class ClipsExperimentPage
         _content.Children.Add(section);
     }
 
-    private void BuildRunningExperimentSection(List<ClipsExperimentItem> running, int upNextLimit)
+    private void BuildRunningExperimentSection(List<ClipsExperimentItem> running, int? upNextLimit)
     {
         _content.Children.Add(new Label { Text = $"Currently Running ({running.Count})", FontSize = 17,
             FontAttributes = FontAttributes.Bold }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
         if (running.Count == 0) { _content.Children.Add(MediaDialogs.Label("No active experiment", ThemeKey.PageText2, 14)); return; }
-        _content.Children.Add(NaturalRows(running, item =>
-        {
-            var title = new Label { Text = _redact(item.Title), FontSize = 15, FontAttributes = FontAttributes.Bold,
-                MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation }
-                .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
-            string status = item.EndDate.HasValue && item.EndDate.Value.Date < DateTime.Today ? "Running / past end date" : "Running";
-            int posts = _cachedPosts.Count(p => p.ExperimentItemId == item.Id);
-            var meta = MediaDialogs.Label($"{FormatDateRange(item)} / {status} / Posts completed: {posts}", ThemeKey.CardText2, 12);
-            ToolTipProperties.SetText(meta, "Posts recorded against this experiment");
-            var arrow = MediaDialogs.Label("", ThemeKey.CardText1, 16); arrow.WidthRequest = 24;
-            var header = new Grid { ColumnSpacing = 6, Padding = 8,
-                ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
-            header.Add(new VerticalStackLayout { Spacing = 3, Children = { title, meta } }, 0, 0);
-            header.Add(arrow, 1, 0);
-            SemanticProperties.SetDescription(header, $"Exp {item.Number}. Tap to expand or collapse.");
-            var expanded = LocalExperimentExpander($"running:{item.Id}", header,
-                open => arrow.Text = open ? "\u25bc" : "\u25b6",
-                () => BuildCompactExperimentCard(item, running, upNextLimit, framed: false));
-            return MakeCard(expanded);
-        }));
+        _content.Children.Add(NaturalRows(running, item => BuildCompactExperimentCard(item, running, upNextLimit)));
+    }
+
+    private View BuildCompactExperimentCard(ClipsExperimentItem item, List<ClipsExperimentItem> siblings, int? limit)
+    {
+        var title = new Label { Text = _redact($"Exp {item.Number} \u00b7 {item.Title}"), FontSize = 15,
+            FontAttributes = FontAttributes.Bold, MaxLines = 1, LineBreakMode = LineBreakMode.TailTruncation }
+            .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
+        string status = item.IsDuplicate ? "Duplicate" : item.Status;
+        if (item.Status == ClipsExperimentItemStatus.Running && item.EndDate?.Date < DateTime.Today) status += " / past end date";
+        var meta = MediaDialogs.Label($"{FormatDateRange(item)} / {status} / Posts completed: {_cachedPosts.Count(p => p.ExperimentItemId == item.Id)}", ThemeKey.CardText2, 12);
+        var arrow = MediaDialogs.Label("", ThemeKey.CardText1, 16); arrow.WidthRequest = 24;
+        var header = new Grid { ColumnSpacing = 6, Padding = 8,
+            ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
+        header.Add(new VerticalStackLayout { Spacing = 3, Children = { title, meta } }, 0, 0); header.Add(arrow, 1, 0);
+        SemanticProperties.SetDescription(header, $"Exp {item.Number}. Tap to expand or collapse.");
+        return MakeCard(LocalExperimentExpander($"card:{item.Id}", header,
+            open => arrow.Text = open ? "\u25bc" : "\u25b6", () => BuildExperimentCardBody(item, siblings, limit), card: true));
+    }
+
+    private void CollapseExperimentCards(TabView view)
+    {
+        foreach (var expand in view.CardExpansion.Values.ToList()) expand(false);
+        _expandedExperimentSections.RemoveWhere(key => key.StartsWith(view._track + ":card:", StringComparison.Ordinal));
     }
 
     private static void StyleSmallExperimentButton(Button button)
@@ -132,7 +140,7 @@ public partial class ClipsExperimentPage
         }
     }
 
-    private View BuildCompactExperimentCard(ClipsExperimentItem item, List<ClipsExperimentItem> siblings, int upNextLimit, bool framed = true)
+    private View BuildExperimentCardBody(ClipsExperimentItem item, List<ClipsExperimentItem> siblings, int? upNextLimit)
     {
         var body = new VerticalStackLayout { Spacing = 5, Children = {
             MediaDialogs.Label(_redact(item.Title), ThemeKey.CardText1, 16),
@@ -144,16 +152,21 @@ public partial class ClipsExperimentPage
             Direction = Microsoft.Maui.Layouts.FlexDirection.Row, AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center };
         var menu = new List<(string Label, Func<Task> Action)>();
         async Task MoveToSection(string section) {
-            var result = await _service.ReorganizeExperimentsAsync(_auth.CurrentUsername, item.ExperimentId, _track,
-                [new(item.Id, section, 1)], manualMove: true);
+            int? confirmed = null;
+            if (item.Status is ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.Completed) {
+                if (!await DisplayAlert("Move experiment?", _redact($"Move Exp {item.Number} · {item.Title} from {item.Status} to {SectionLabel(section)}?"), "Move", "Cancel")) return;
+                confirmed = item.Id;
+            }
+            var operation = await WithUpNextConsentAsync(consent => _service.ReorganizeExperimentsAsync(_auth.CurrentUsername, item.ExperimentId, _track,
+                [new(item.Id, section, 1)], manualMove: true, consent: consent, confirmedProtectedMoveId: confirmed));
+            if (!operation.Applied) return;
             await RefreshExperimentTabsAsync();
-            if (result.UpNextOverflow > 0) await DisplayAlert("Up Next limit", $"{result.UpNextOverflow} experiment(s) overflowed to Do Eventually.", "OK");
         }
         async Task Move(string placement) {
             await MoveToSection(placement == ClipsExperimentQueuePlacement.UpNext ? "upNext" : "doEventually");
         }
         async Task ChangeStatus(string status) {
-            item.Status = status; await _service.SaveExperimentItemAsync(item); await RefreshAsync();
+            item.Status = status; await _service.SaveExperimentItemAsync(item, allowStateChange: true); await RefreshAsync();
         }
         if (!_service.IsReadOnly)
         {
@@ -167,7 +180,7 @@ public partial class ClipsExperimentPage
                     if (index < 0 || destination < 0 || destination >= siblings.Count) return;
                     (siblings[index], siblings[destination]) = (siblings[destination], siblings[index]);
                     if (queued) await _service.SaveQueueListOrderAsync(siblings, item.QueuePlacement);
-                    else for (int n = 0; n < siblings.Count; n++) { siblings[n].SortOrder = n; await _service.SaveExperimentItemAsync(siblings[n]); }
+                    else await _service.SaveLineupOrderAsync(siblings);
                     await RefreshAsync();
                 }
                 var up = SmallExperimentButton("\u2191", () => Reorder(-1)); up.WidthRequest = 36;
@@ -178,7 +191,7 @@ public partial class ClipsExperimentPage
             }
             if (item.IsDuplicate || unrun || running || queued && item.QueuePlacement != ClipsExperimentQueuePlacement.UpNext) {
                 var upNext = SmallExperimentButton("Move to Up Next", () => Move(ClipsExperimentQueuePlacement.UpNext));
-                upNext.IsEnabled = upNextLimit > 0; actions.Children.Add(upNext);
+                actions.Children.Add(upNext);
             }
             if (item.IsDuplicate || unrun || running || queued && item.QueuePlacement != ClipsExperimentQueuePlacement.Eventually)
                 actions.Children.Add(SmallExperimentButton("Move to Do Eventually", () => Move(ClipsExperimentQueuePlacement.Eventually)));
@@ -213,6 +226,6 @@ public partial class ClipsExperimentPage
             if (selected != null) await menu.First(m => m.Label == selected).Action();
         }));
         body.Children.Add(ExperimentPosts(item));
-        return framed ? MakeCard(body) : body;
+        return body;
     }
 }

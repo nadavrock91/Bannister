@@ -11,16 +11,16 @@ public partial class ClipsExperimentService
     public static string ExperimentSectionCode(ClipsExperimentItem item) => item.IsDuplicate ? "duplicates" : item.Status switch {
         ClipsExperimentItemStatus.Running => "running", ClipsExperimentItemStatus.Completed => "completed",
         ClipsExperimentItemStatus.NotRelevant => "notRelevant",
-        ClipsExperimentItemStatus.Queued => item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext ? "upNext" : "doEventually",
+        ClipsExperimentItemStatus.Queued => item.QueuePlacement == ClipsExperimentQueuePlacement.Eventually ? "doEventually" : "upNext",
         _ => "notYetRun"
     };
     public static string? ValidateMove(ExperimentMove move) => move.Section is not ("upNext" or "doEventually" or "notYetRun" or "notRelevant")
         ? $"Unknown section '{move.Section}'. Choose upNext, doEventually, notYetRun or notRelevant."
         : move.Position < 1 ? "Position must be a whole number starting at 1." : null;
 
-    /// <summary>Atomic track-scoped movement, ordering and linked-Idea updates. Manual moves may leave Running/Completed/Duplicates.</summary>
+    /// <summary>Atomic track-scoped movement. Bulk operations cannot change Running or Completed.</summary>
     public async Task<ReorganizationResult> ReorganizeExperimentsAsync(string username, int parentId, string track,
-        IReadOnlyList<ExperimentMove> changes, bool manualMove = false)
+        IReadOnlyList<ExperimentMove> changes, bool manualMove = false, UpNextConsent? consent = null, int? confirmedProtectedMoveId = null)
     {
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Move experiments on your primary device.");
         VideoExperimentTracks.Validate(track);
@@ -29,7 +29,7 @@ public partial class ClipsExperimentService
             throw new ArgumentException("More than one change targets the same experiment. Keep only one change per VE-EXP ID.");
         if (changes.Count == 0) return new(0, 0);
         await InitAsync();
-        int limit = Math.Max(0, (await GetQueueSettingsAsync(username, track)).GetLimit(DateTime.Today.DayOfWeek));
+        int? limit = (await GetQueueSettingsAsync(username, track)).ActiveLimit(DateTime.Today.DayOfWeek);
         var conn = await _db.GetConnectionAsync(); int overflow = 0;
         using var notification = ObserveWrite("item", () => parentId, track: track);
         await conn.RunInTransactionAsync(db => {
@@ -39,9 +39,13 @@ public partial class ClipsExperimentService
             var all = db.Table<ClipsExperimentItem>().Where(i => i.Username == username && i.ExperimentId == parentId)
                 .ToList().OrderBy(i => i.SortOrder).ThenByDescending(i => i.CreatedDate).ThenBy(i => i.Id).ToList();
             var byId = all.ToDictionary(i => i.Id);
+            int previousCount = all.Count(i => IsLineupExperiment(i) && ExperimentSectionCode(i) == "upNext");
             foreach (var change in changes) {
                 if (!byId.TryGetValue(change.Id, out var item))
                     throw new ArgumentException($"Unknown experiment VE-EXP{change.Id} in this track.");
+                if (item.Status is ClipsExperimentItemStatus.Running or ClipsExperimentItemStatus.Completed &&
+                    !(manualMove && changes.Count == 1 && confirmedProtectedMoveId == item.Id))
+                    throw new InvalidOperationException($"VE-EXP{item.Id} is Running or Completed. Bulk changes cannot move it; use its own move action and confirm.");
                 if (!manualMove && !IsLineupExperiment(item))
                     throw new InvalidOperationException($"VE-EXP{change.Id} is now Running, Completed or a Duplicate. Reopen the review; Jarvis can only reorganize the lineup.");
             }
@@ -72,17 +76,7 @@ public partial class ClipsExperimentService
                 }
             }
             var upNext = sections["upNext"]; var eventually = sections["doEventually"];
-            while (upNext.Count < limit) {
-                var promotable = eventually.FirstOrDefault(i => !i.IsQueueParked);
-                if (promotable == null) break;
-                eventually.Remove(promotable); upNext.Add(promotable);
-            }
-            if (upNext.Count > limit) {
-                var extras = upNext.Skip(limit).ToList(); overflow = extras.Count;
-                upNext.RemoveRange(limit, extras.Count);
-                foreach (var item in extras) item.IsQueueParked = false;
-                eventually.InsertRange(0, extras);
-            }
+            overflow = ApplyUpNextPolicy(upNext, eventually, previousCount, limit, consent);
             NormalizeQueueList(upNext, ClipsExperimentQueuePlacement.UpNext);
             NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
             foreach (var section in sections)

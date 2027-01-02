@@ -46,6 +46,7 @@ public partial class ClipsExperimentPage
     private sealed class TabView
     {
         public Dictionary<string, Action<bool>> SectionExpansion = [];
+        public Dictionary<string, Action<bool>> CardExpansion = [];
         public ExperimentCatalog? Catalog;
         public Dictionary<string, (ContentView Host, string Signature)> Regions = [];
         public Action? UpdatePlatformInputs;
@@ -224,6 +225,7 @@ public partial class ClipsExperimentPage
             if (!_tabHost.Children.Contains(view._contentScroll)) _tabHost.Children.Add(view._contentScroll);
             foreach (var child in _tabHost.Children.OfType<View>()) child.IsVisible = ReferenceEquals(child, view._contentScroll);
             _activeView = view;
+            CollapseExperimentCards(view);
             Preferences.Default.Set("video_experiments_track_" + _auth.CurrentUsername, _track == VideoExperimentTracks.Vlogs ? 1 : 0);
             view.OnActivate?.Invoke();
             SynchronizeViewSelectors();

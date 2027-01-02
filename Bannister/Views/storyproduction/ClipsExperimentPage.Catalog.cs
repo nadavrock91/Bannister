@@ -14,7 +14,7 @@ public partial class ClipsExperimentPage
         public List<CompanionDataPoint> Points = [];
         public List<ClipsPost> Posts = [];
         public ClipsExperimentQueueSettings Settings = new();
-        public int Limit;
+        public int? Limit;
     }
 
     private sealed record ExperimentSnapshot(ClipsExperiment Parent, List<ClipsExperimentItem> Items,
@@ -29,8 +29,8 @@ public partial class ClipsExperimentPage
         var prompts = await MeasureLoadAsync("load track prompts (batch)", () => _service.GetPromptsForExperimentAsync(
             _auth.CurrentUsername, parent.Id, items, _loadContext?.Token ?? default));
         var settings = await MeasureLoadAsync("load track queue settings", () => _service.GetQueueSettingsAsync(_auth.CurrentUsername, _track));
-        int limit = Math.Max(0, settings.GetLimit(DateTime.Today.DayOfWeek));
-        var queues = await MeasureLoadAsync("balance track queue", () => _service.BalanceQueueAsync(_auth.CurrentUsername, parent.Id, limit));
+        int? limit = settings.ActiveLimit(DateTime.Today.DayOfWeek);
+        var queues = await MeasureLoadAsync("load track queues", () => _service.BalanceQueueAsync(_auth.CurrentUsername, parent.Id, limit));
         var queued = queues.UpNext.Concat(queues.Eventually).ToDictionary(i => i.Id);
         items = items.Select(i => queued.GetValueOrDefault(i.Id) ?? i).ToList();
         var points = await MeasureLoadAsync("load track observations", () => _service.GetDataPointsAsync(_auth.CurrentUsername, parent.Id));
@@ -58,7 +58,7 @@ public partial class ClipsExperimentPage
         ReplaceList(catalog.Posts, snapshot.Posts);
         foreach (var property in typeof(ClipsExperimentQueueSettings).GetProperties().Where(p => p.CanWrite))
             property.SetValue(catalog.Settings, property.GetValue(snapshot.Settings));
-        catalog.Limit = Math.Max(0, catalog.Settings.GetLimit(DateTime.Today.DayOfWeek));
+        catalog.Limit = catalog.Settings.ActiveLimit(DateTime.Today.DayOfWeek);
         view._experimentItems = catalog.Items;
         view._cachedPosts = catalog.Posts; view._cachedPlatformData = snapshot.Metrics;
         ReplaceList(view._platforms, snapshot.Platforms);
@@ -90,7 +90,7 @@ public partial class ClipsExperimentPage
         var catalog = ViewState.Catalog!;
         if (_activeTab == "Lined up") {
             RenderCatalogRegion("up-next", catalog.UpNext, () => AddCompactExperimentSection("Up Next",
-                $"Up Next ({catalog.UpNext.Count} of {catalog.Limit} today \u00b7 {DateTime.Today:dddd})", catalog.UpNext, catalog.Limit, true));
+                $"Up Next ({catalog.UpNext.Count}{(catalog.Limit is int maximum ? $" of {maximum} today" : "")})", catalog.UpNext, catalog.Limit, true));
             RenderCatalogRegion("eventually", catalog.Eventually, () => AddCompactExperimentSection("Do Eventually",
                 $"Do Eventually ({catalog.Eventually.Count}, {catalog.Eventually.Count(i => i.IsQueueParked)} parked)", catalog.Eventually, catalog.Limit));
             var duplicates = catalog.Items.Where(i => i.IsDuplicate).ToList();

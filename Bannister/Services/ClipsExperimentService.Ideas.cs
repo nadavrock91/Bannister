@@ -24,7 +24,7 @@ public partial class ClipsExperimentService
     }
 
     /// <summary>Adds a reviewed batch and its prompts atomically, without changing track storage.</summary>
-    public async Task<IdeaImportResult> ImportIdeasAsync(string username, int parentId, string track, IReadOnlyList<IdeaImport> proposals, IdeaSession? session = null)
+    public async Task<IdeaImportResult> ImportIdeasAsync(string username, int parentId, string track, IReadOnlyList<IdeaImport> proposals, IdeaSession? session = null, UpNextConsent? consent = null)
     {
         if (IsReadOnly) throw new ReadOnlyDatabaseException("Import ideas on your primary device.");
         VideoExperimentTracks.Validate(track);
@@ -35,7 +35,7 @@ public partial class ClipsExperimentService
         if (ideas.Length == 0) return new(0, 0);
         await InitAsync();
         var settings = await GetQueueSettingsAsync(username, track);
-        int limit = Math.Max(0, settings.GetLimit(DateTime.Today.DayOfWeek));
+        int? limit = settings.ActiveLimit(DateTime.Today.DayOfWeek);
         var conn = await _db.GetConnectionAsync();
         int overflow = 0;
         bool alreadyApplied = false;
@@ -51,8 +51,9 @@ public partial class ClipsExperimentService
             var queued = existing.Where(i => !i.IsDuplicate && i.Status == ClipsExperimentItemStatus.Queued).ToList();
             for (int n = 0; n < queued.Count; n++)
                 if (queued[n].QueuePlacement is not (ClipsExperimentQueuePlacement.UpNext or ClipsExperimentQueuePlacement.Eventually))
-                    queued[n].QueuePlacement = n < limit ? ClipsExperimentQueuePlacement.UpNext : ClipsExperimentQueuePlacement.Eventually;
+                    queued[n].QueuePlacement = ClipsExperimentQueuePlacement.UpNext;
             var upNext = queued.Where(i => i.QueuePlacement == ClipsExperimentQueuePlacement.UpNext).ToList();
+            int previousCount = upNext.Count;
             var eventually = queued.Where(i => i.QueuePlacement == ClipsExperimentQueuePlacement.Eventually).ToList();
             var unrun = existing.Where(i => !i.IsDuplicate && i.Status == ClipsExperimentItemStatus.NotYetRun).ToList();
             var added = new List<(IdeaImport Idea, ClipsExperimentItem Item, int Index)>();
@@ -83,22 +84,12 @@ public partial class ClipsExperimentService
             }
             Insert(upNext, "upNext"); Insert(eventually, "doEventually"); Insert(unrun, "notYetRun");
             foreach (var item in upNext) item.IsQueueParked = false;
-            while (upNext.Count < limit) {
-                var next = eventually.FirstOrDefault(i => !i.IsQueueParked);
-                if (next == null) break;
-                eventually.Remove(next); upNext.Add(next);
-            }
-            if (upNext.Count > limit) {
-                var extras = upNext.Skip(limit).ToList(); overflow = extras.Count;
-                upNext.RemoveRange(limit, extras.Count);
-                foreach (var item in extras) { item.QueuePlacement = ClipsExperimentQueuePlacement.Eventually; item.IsQueueParked = false; }
-                eventually.InsertRange(0, extras);
-            }
+            overflow = ApplyUpNextPolicy(upNext, eventually, previousCount, limit, consent);
             NormalizeQueueList(upNext, ClipsExperimentQueuePlacement.UpNext);
             NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
             for (int n = 0; n < unrun.Count; n++) unrun[n].SortOrder = n;
             foreach (var item in upNext.Concat(eventually).Concat(unrun)) db.Update(item);
-            foreach (var item in existing.Where(i => i.IdeaId.HasValue)) SyncExperimentIdea(db, item, create: false);
+            foreach (var item in existing.Where(i => i.IdeaId.HasValue && IsLineupExperiment(i))) SyncExperimentIdea(db, item, create: false);
             foreach (var row in added) SyncExperimentIdea(db, row.Item, create: true);
             if (session != null) {
                 string list = string.Join("\n", added.Select(a => $"Idea #{a.Item.IdeaId}: {a.Item.Title} (VE-EXP{a.Item.Id})"));

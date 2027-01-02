@@ -606,135 +606,77 @@ public partial class ClipsExperimentService
             .ToList();
     }
 
+    // Reading a queue must never move or rewrite any experiment, including on a secondary.
     public async Task<(List<ClipsExperimentItem> UpNext, List<ClipsExperimentItem> Eventually)>
-        BalanceQueueAsync(string username, int experimentId, int upNextLimit)
+        BalanceQueueAsync(string username, int experimentId, int? upNextLimit)
     {
-        var queuedItems = await GetQueuedExperimentItemsAsync(username, experimentId);
-        upNextLimit = Math.Max(0, upNextLimit);
-        var changed = false;
-
-        for (var index = 0; index < queuedItems.Count; index++)
-        {
-            var item = queuedItems[index];
-            if (item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext ||
-                item.QueuePlacement == ClipsExperimentQueuePlacement.Eventually)
-                continue;
-
-            item.QueuePlacement = index < upNextLimit
-                ? ClipsExperimentQueuePlacement.UpNext
-                : ClipsExperimentQueuePlacement.Eventually;
-            item.IsQueueParked = false;
-            changed = true;
-        }
-
-        var upNext = queuedItems
-            .Where(item => item.QueuePlacement == ClipsExperimentQueuePlacement.UpNext)
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.CreatedDate)
-            .ToList();
-        var eventually = queuedItems
-            .Where(item => item.QueuePlacement == ClipsExperimentQueuePlacement.Eventually)
-            .OrderBy(item => item.SortOrder)
-            .ThenByDescending(item => item.CreatedDate)
-            .ToList();
-
-        foreach (var item in upNext.Where(item => item.IsQueueParked))
-        {
-            item.IsQueueParked = false;
-            changed = true;
-        }
-
-        while (upNext.Count < upNextLimit)
-        {
-            var promotable = eventually.FirstOrDefault(item => !item.IsQueueParked);
-            if (promotable == null) break;
-            eventually.Remove(promotable);
-            promotable.QueuePlacement = ClipsExperimentQueuePlacement.UpNext;
-            promotable.IsQueueParked = false;
-            upNext.Add(promotable);
-            changed = true;
-        }
-
-        if (upNext.Count > upNextLimit)
-        {
-            var extras = upNext.Skip(upNextLimit).ToList();
-            upNext.RemoveRange(upNextLimit, extras.Count);
-            foreach (var item in extras)
-            {
-                item.QueuePlacement = ClipsExperimentQueuePlacement.Eventually;
-                item.IsQueueParked = false;
-            }
-            eventually.InsertRange(0, extras);
-            changed = true;
-        }
-
-        changed |= NormalizeQueueList(upNext, ClipsExperimentQueuePlacement.UpNext);
-        changed |= NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
-        if (changed && !IsReadOnly)
-            await SaveQueueListsAsync(upNext, eventually);
-        return (upNext, eventually);
+        var queued = await GetQueuedExperimentItemsAsync(username, experimentId);
+        foreach (var item in queued.Where(i => string.IsNullOrEmpty(i.QueuePlacement)))
+            item.QueuePlacement = ClipsExperimentQueuePlacement.UpNext; // legacy display fallback only
+        return (queued.Where(i => i.QueuePlacement != ClipsExperimentQueuePlacement.Eventually).ToList(),
+            queued.Where(i => i.QueuePlacement == ClipsExperimentQueuePlacement.Eventually).ToList());
     }
 
-    public async Task PlaceInQueueAsync(
-        ClipsExperimentItem item,
-        string username,
-        int experimentId,
-        int upNextLimit,
-        string placement,
-        bool parked,
-        bool atTopOfEventually = false)
+    public async Task PlaceInQueueAsync(ClipsExperimentItem item, string username, int experimentId,
+        int? upNextLimit, string placement, bool parked, bool atTopOfEventually = false, UpNextConsent? consent = null)
     {
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Move experiments on your primary device.");
+        if (placement is not (ClipsExperimentQueuePlacement.UpNext or ClipsExperimentQueuePlacement.Eventually))
+            throw new ArgumentException("Choose Up Next or Do Eventually.");
+        await InitAsync();
+        var conn = await _db.GetConnectionAsync();
+        var parent = await conn.FindAsync<ClipsExperiment>(experimentId)
+            ?? throw new InvalidOperationException("The track's series was removed.");
+        if (item.Id != 0) {
+            await ReorganizeExperimentsAsync(username, experimentId, parent.Track,
+                [new(item.Id, placement == ClipsExperimentQueuePlacement.UpNext ? "upNext" : "doEventually", atTopOfEventually ? 1 : int.MaxValue)],
+                manualMove: true, consent: consent);
+            return;
+        }
+        int? limit = (await GetQueueSettingsAsync(username, parent.Track)).ActiveLimit(DateTime.Today.DayOfWeek);
         using var notification = ObserveWrite("item", () => experimentId);
-        var lists = await BalanceQueueAsync(username, experimentId, upNextLimit);
-        if (item.Id != 0)
-        {
-            lists.UpNext.RemoveAll(existing => existing.Id == item.Id);
-            lists.Eventually.RemoveAll(existing => existing.Id == item.Id);
-        }
-
-        item.Status = ClipsExperimentItemStatus.Queued;
-        if (placement == ClipsExperimentQueuePlacement.UpNext && upNextLimit > 0)
-        {
-            if (lists.UpNext.Count >= upNextLimit && lists.UpNext.Count > 0)
-            {
-                var demoted = lists.UpNext[^1];
-                lists.UpNext.RemoveAt(lists.UpNext.Count - 1);
-                demoted.QueuePlacement = ClipsExperimentQueuePlacement.Eventually;
-                demoted.IsQueueParked = false;
-                lists.Eventually.Insert(0, demoted);
-            }
-            item.QueuePlacement = ClipsExperimentQueuePlacement.UpNext;
-            item.IsQueueParked = false;
-            lists.UpNext.Add(item);
-        }
-        else
-        {
-            item.QueuePlacement = ClipsExperimentQueuePlacement.Eventually;
-            item.IsQueueParked = parked;
-            if (atTopOfEventually)
-                lists.Eventually.Insert(0, item);
-            else
-                lists.Eventually.Add(item);
-        }
-
-        NormalizeQueueList(lists.UpNext, ClipsExperimentQueuePlacement.UpNext);
-        NormalizeQueueList(lists.Eventually, ClipsExperimentQueuePlacement.Eventually);
-        await SaveQueueListsAsync(lists.UpNext, lists.Eventually);
-        await BalanceQueueAsync(username, experimentId, upNextLimit);
+        await conn.RunInTransactionAsync(db => {
+            var queued = db.Table<ClipsExperimentItem>().Where(i => i.Username == username && i.ExperimentId == experimentId &&
+                i.Status == ClipsExperimentItemStatus.Queued && !i.IsDuplicate).ToList().OrderBy(i => i.SortOrder).ToList();
+            var upNext = queued.Where(i => i.QueuePlacement != ClipsExperimentQueuePlacement.Eventually).ToList();
+            var eventually = queued.Where(i => i.QueuePlacement == ClipsExperimentQueuePlacement.Eventually).ToList();
+            int previousCount = upNext.Count;
+            item.Username = username; item.ExperimentId = experimentId; item.Status = ClipsExperimentItemStatus.Queued;
+            item.QueuePlacement = placement; item.IsQueued = true; item.IsRun = false; item.IsDuplicate = false;
+            item.IsExplicitlyNotYetRun = false; item.IsQueueParked = parked;
+            if (placement == ClipsExperimentQueuePlacement.UpNext) upNext.Add(item);
+            else if (atTopOfEventually) eventually.Insert(0, item); else eventually.Add(item);
+            ApplyUpNextPolicy(upNext, eventually, previousCount, limit, consent);
+            InsertNumberedItem(db, item);
+            NormalizeQueueList(upNext, ClipsExperimentQueuePlacement.UpNext);
+            NormalizeQueueList(eventually, ClipsExperimentQueuePlacement.Eventually);
+            foreach (var row in upNext.Concat(eventually)) db.Update(row);
+            SyncExperimentIdea(db, item, create: true);
+        });
     }
 
-    public async Task SaveQueueListOrderAsync(
-        IReadOnlyList<ClipsExperimentItem> items,
-        string placement)
+    public async Task SaveQueueListOrderAsync(IReadOnlyList<ClipsExperimentItem> items, string placement) =>
+        await SaveLineupOrderAsync(items, placement);
+
+    public async Task SaveLineupOrderAsync(IReadOnlyList<ClipsExperimentItem> items, string? placement = null)
     {
-        for (var index = 0; index < items.Count; index++)
-        {
-            items[index].SortOrder = index;
-            items[index].QueuePlacement = placement;
-            if (placement == ClipsExperimentQueuePlacement.UpNext)
-                items[index].IsQueueParked = false;
-            await SaveExperimentItemAsync(items[index]);
-        }
+        if (IsReadOnly) throw new ReadOnlyDatabaseException("Reorder experiments on your primary device.");
+        await InitAsync(); var conn = await _db.GetConnectionAsync();
+        using var notification = ObserveWrite("item", () => items.FirstOrDefault()?.ExperimentId);
+        await conn.RunInTransactionAsync(db => {
+            var fresh = items.Select(item => {
+                var stored = db.Find<ClipsExperimentItem>(item.Id);
+                if (stored == null || stored.Username != item.Username || stored.ExperimentId != item.ExperimentId ||
+                    !IsLineupExperiment(stored) || stored.Status != item.Status || stored.QueuePlacement != item.QueuePlacement)
+                    throw new InvalidOperationException("The lineup changed. Refresh it before reordering; Running and Completed cannot be reordered here.");
+                return stored;
+            }).ToList();
+            for (int n = 0; n < fresh.Count; n++) {
+                if (placement != null && fresh[n].QueuePlacement != placement)
+                    throw new InvalidOperationException("An experiment moved to another queue. Refresh before reordering.");
+                db.Execute("UPDATE ClipsExperimentItem SET SortOrder = ? WHERE Id = ?", n, fresh[n].Id);
+            }
+        });
     }
 
     private static bool NormalizeQueueList(
@@ -758,21 +700,13 @@ public partial class ClipsExperimentService
         return changed;
     }
 
-    private async Task SaveQueueListsAsync(
-        IEnumerable<ClipsExperimentItem> upNext,
-        IEnumerable<ClipsExperimentItem> eventually)
-    {
-        foreach (var item in upNext.Concat(eventually))
-            await SaveExperimentItemAsync(item);
-    }
-
     private static List<ClipsExperimentItem> OrderExperimentItems(
         IEnumerable<ClipsExperimentItem> items) =>
         items.OrderBy(item => item.SortOrder)
             .ThenByDescending(item => item.CreatedDate)
             .ToList();
 
-    public async Task SaveExperimentItemAsync(ClipsExperimentItem experimentItem)
+    public async Task SaveExperimentItemAsync(ClipsExperimentItem experimentItem, bool allowStateChange = false)
     {
         using var notification = ObserveWrite("item", () => experimentItem.ExperimentId);
         await InitAsync();
@@ -783,6 +717,8 @@ public partial class ClipsExperimentService
             var original = await conn.FindAsync<ClipsExperimentItem>(experimentItem.Id);
             if (original != null)
             {
+                if (!allowStateChange && (original.Status != experimentItem.Status || original.IsDuplicate != experimentItem.IsDuplicate))
+                    throw new InvalidOperationException("The experiment's state changed. Refresh before editing it.");
                 await EnsurePromptsMigratedAsync(original);
                 if (!string.Equals(original.Description, experimentItem.Description, StringComparison.Ordinal))
                     await ReconcilePromptStepsAsync(experimentItem);
@@ -795,6 +731,14 @@ public partial class ClipsExperimentService
         await conn.RunInTransactionAsync(db => {
             var stored = experimentItem.Id > 0 ? db.Find<ClipsExperimentItem>(experimentItem.Id) : null;
             if (experimentItem.Id > 0 && stored == null) throw new InvalidOperationException("The experiment was removed.");
+            if (stored != null && !allowStateChange) {
+                if (stored.Status != experimentItem.Status || stored.IsDuplicate != experimentItem.IsDuplicate)
+                    throw new InvalidOperationException("The experiment's state changed. Refresh before editing it; this save cannot move a Running or Completed experiment.");
+                // Field edits must not restore stale queue state or ordering.
+                experimentItem.QueuePlacement = stored.QueuePlacement; experimentItem.IsQueueParked = stored.IsQueueParked;
+                experimentItem.IsQueued = stored.IsQueued; experimentItem.IsRun = stored.IsRun;
+                experimentItem.IsExplicitlyNotYetRun = stored.IsExplicitlyNotYetRun; experimentItem.SortOrder = stored.SortOrder;
+            }
             experimentItem.IdeaId = stored?.IdeaId;
             if (stored != null) experimentItem.JarvisReason = stored.JarvisReason;
             experimentItem.NotRelevantOn = stored?.NotRelevantOn;
@@ -844,9 +788,10 @@ public partial class ClipsExperimentService
                 prompt.StepText = revisedText;
                 db.Update(prompt);
             }
+            stored.Description = description;
+            db.Update(stored);
             item.Description = description;
-            db.Update(item);
-            SyncExperimentIdea(db, item, create: false);
+            SyncExperimentIdea(db, stored, create: false);
         });
     }
 
@@ -940,7 +885,7 @@ public partial class ClipsExperimentService
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.Completed;
         experimentItem.IsDuplicate = false;
-        await SaveExperimentItemAsync(experimentItem);
+        await SaveExperimentItemAsync(experimentItem, allowStateChange: true);
     }
 
     public async Task UnmarkExperimentItemRunAsync(int id)
@@ -951,7 +896,7 @@ public partial class ClipsExperimentService
         using var notification = ObserveWrite("item", () => experimentItem?.ExperimentId);
         if (experimentItem == null) return;
         experimentItem.Status = ClipsExperimentItemStatus.NotYetRun;
-        await SaveExperimentItemAsync(experimentItem);
+        await SaveExperimentItemAsync(experimentItem, allowStateChange: true);
     }
 
     public async Task<List<ClipsExperimentPlatform>> GetPlatformsAsync(int experimentId)
