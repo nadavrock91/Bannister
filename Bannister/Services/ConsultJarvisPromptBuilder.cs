@@ -9,7 +9,7 @@ public enum ConsultJarvisPromptKind { Discussion, Direct, Extraction }
 public static class ConsultJarvisPromptBuilder
 {
     public static string Discussion(string topic, string context, IReadOnlyList<CompanionDataPoint> points,
-        IReadOnlyList<FocusBulletPoint> focus, bool includeEvidence, bool includeFocus, string? recommendationSchema = null, string? callerInstructions = null)
+        IReadOnlyList<FocusBulletPoint> focus, bool includeEvidence, bool includeFocus, string? recommendationSchema = null, string? callerInstructions = null, string? responseFormat = null)
     {
         var text = new StringBuilder();
         text.AppendLine("DISCUSSION INSTRUCTIONS:");
@@ -18,16 +18,16 @@ public static class ConsultJarvisPromptBuilder
         if (!string.IsNullOrWhiteSpace(callerInstructions)) text.AppendLine(callerInstructions);
         AppendEvidence(text, points, focus, includeEvidence, includeFocus);
         text.AppendLine("The later extraction step will use the following output contract. Discuss first; do not return the final extraction until asked.");
-        bool extractPoints = recommendationSchema == null || includeEvidence || includeFocus;
+        bool extractPoints = responseFormat == null && (recommendationSchema == null || includeEvidence || includeFocus);
         if (extractPoints) CompanionService.AppendExtractionFormat(text);
-        AppendOutputContract(text, recommendationSchema, extractPoints, deferred: true);
+        AppendOutputContract(text, recommendationSchema, extractPoints, deferred: true, responseFormat: responseFormat);
         text.AppendLine("For your first reply, ask your first useful question and begin the discussion. Do not return the final extraction blocks yet.");
         return text.ToString();
     }
 
     public static string Final(string topic, string context, string conversation, Companion persona,
         IReadOnlyList<CompanionDataPoint> points, IReadOnlyList<FocusBulletPoint> focus, IReadOnlyList<Game> games,
-        string? recommendationSchema, bool includeEvidence, bool includeFocus, bool direct, string? directInstructions = null)
+        string? recommendationSchema, bool includeEvidence, bool includeFocus, bool direct, string? directInstructions = null, string? responseFormat = null)
     {
         var text = new StringBuilder();
         text.AppendLine(direct ? "DIRECT INSTRUCTIONS:" : "EXTRACTION INSTRUCTIONS:");
@@ -37,14 +37,16 @@ public static class ConsultJarvisPromptBuilder
         }
         text.AppendLine($"Task: {topic}\nPage context:\n{context}");
         if (direct) {
-            text.AppendLine("Skip the discussion and immediately return the final answer. Do not ask questions or wait for a conversation. Make reasonable assumptions where needed and list them briefly in the assumptions field. Do not repeat facts already stated above.");
+            text.AppendLine(responseFormat == null
+                ? "Skip the discussion and immediately return the final answer. Do not ask questions or wait for a conversation. Make reasonable assumptions where needed and list them briefly in the assumptions field. Do not repeat facts already stated above."
+                : "Skip the discussion and immediately return the final import. Do not ask questions. Use only the page import format specified below; no commentary or JSON wrapper.");
         }
         else if (!string.IsNullOrWhiteSpace(conversation)) {
             text.AppendLine("CONVERSATION:"); text.AppendLine(conversation);
         }
         // Caller rules (for example placement defaults and overflow) apply to both routes.
         if (!string.IsNullOrWhiteSpace(directInstructions)) text.AppendLine(directInstructions);
-        bool extractPoints = recommendationSchema == null || includeEvidence || includeFocus;
+        bool extractPoints = responseFormat == null && (recommendationSchema == null || includeEvidence || includeFocus);
         if (extractPoints) {
             text.AppendLine(CompanionService.BuildExtractionPrompt(persona, new CompanionInterview(),
                 includeEvidence ? points : [], games, direct: direct, includeTranscript: false));
@@ -52,12 +54,16 @@ public static class ConsultJarvisPromptBuilder
         }
         if (includeFocus && focus.Count > 0) AppendFocus(text, focus);
         if ((includeEvidence && points.Count > 0) || (includeFocus && focus.Count > 0)) AppendPrivacyNote(text);
-        AppendOutputContract(text, recommendationSchema, extractPoints);
+        AppendOutputContract(text, recommendationSchema, extractPoints, responseFormat: responseFormat);
         return text.ToString();
     }
 
-    private static void AppendOutputContract(StringBuilder text, string? recommendationSchema, bool extractPoints, bool deferred = false)
+    private static void AppendOutputContract(StringBuilder text, string? recommendationSchema, bool extractPoints, bool deferred = false, string? responseFormat = null)
     {
+        if (responseFormat != null) {
+            text.AppendLine("Page import format (use this exact format, without a JSON recommendation wrapper):");
+            text.AppendLine(responseFormat); return;
+        }
         if (extractPoints) {
             text.AppendLine("Put only applicable data-point assignment lines inside this block, each marker on its own line. Leave the block empty if there are no supported new changes:");
             text.AppendLine("BEGIN DATA POINTS\n<applicable data-point assignment lines in the format above>\nEND DATA POINTS");
@@ -76,8 +82,14 @@ public static class ConsultJarvisPromptBuilder
         }
     }
 
-    public static void EnsureComplete(string prompt, ConsultJarvisPromptKind kind, string? recommendationSchema, bool dataPoints)
+    public static void EnsureComplete(string prompt, ConsultJarvisPromptKind kind, string? recommendationSchema, bool dataPoints, string? responseFormat = null)
     {
+        if (responseFormat != null) {
+            if (string.IsNullOrWhiteSpace(responseFormat) || !prompt.StartsWith(kind.ToString().ToUpperInvariant() + " INSTRUCTIONS:", StringComparison.Ordinal) ||
+                !prompt.Contains("Page context:", StringComparison.Ordinal) || !prompt.Contains("Page import format", StringComparison.Ordinal) || !prompt.Contains(responseFormat, StringComparison.Ordinal))
+                throw new InvalidOperationException("The generated import prompt is incomplete. Nothing was copied.");
+            return;
+        }
         bool recommendation = recommendationSchema != null;
         string header = kind.ToString().ToUpperInvariant() + " INSTRUCTIONS:";
         bool Block(string name) => prompt.Contains("BEGIN " + name, StringComparison.Ordinal) && prompt.Contains("END " + name, StringComparison.Ordinal);

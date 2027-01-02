@@ -120,7 +120,8 @@ public partial class ClipsExperimentPage
 
     private static void AppendCompactTools(View tools, FlexLayout row)
     {
-        if (tools is not FlexLayout source) return;
+        var source = tools as FlexLayout ?? (tools as Layout)?.Children.OfType<FlexLayout>().FirstOrDefault();
+        if (source == null) return;
         foreach (var child in source.Children.ToList()) {
             source.Children.Remove(child);
             if (child is Button button) StyleSmallExperimentButton(button);

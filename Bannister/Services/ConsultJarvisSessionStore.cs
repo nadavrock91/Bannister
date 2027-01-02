@@ -22,6 +22,12 @@ public sealed class ConsultJarvisSession
     public string DirectPrompt { get; set; } = "";
     public bool UsedDirectPrompt { get; set; }
     public bool InlinePending { get; set; }
+    public bool WizardInitialized { get; set; }
+    public string WizardPath { get; set; } = "";
+    public int WizardStep { get; set; }
+    public int DirectCopiedCharacters { get; set; }
+    public int DiscussionCopiedCharacters { get; set; }
+    public int ExtractionCopiedCharacters { get; set; }
     public string? TargetGameId { get; set; }
     public string SourceGame { get; set; } = "*";
     public bool IncludeFocus { get; set; }

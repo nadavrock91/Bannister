@@ -51,13 +51,13 @@ internal sealed class ConsultJarvisReviewPage : ModeThemedPage
         return body;
     }
 
-    private readonly TaskCompletionSource<CompanionApplyResult?> _completion = new();
+    private readonly TaskCompletionSource<CompanionApplyResult?> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ConsultJarvisReviewPage(CompanionExtraction result, IReadOnlyList<CompanionDataPoint> points,
         IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
         Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply,
         ConsultJarvisReviewOptions? options)
     {
-        Title = "Review Extraction";
+        Title = "Review changes";
         var stack = new VerticalStackLayout { Padding = 16, Spacing = 8 };
         stack.Children.Add((new Label { Text = "Review Proposed Changes", FontSize = 22, FontAttributes = FontAttributes.Bold })
             .ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
@@ -195,15 +195,15 @@ internal sealed class ConsultJarvisReviewPage : ModeThemedPage
         return checks;
     }
     private static List<T> Selected<T>(List<T> values, List<CheckBox> checks) => values.Where((_, i) => checks[i].IsChecked).ToList();
-    private async Task CloseAsync(CompanionApplyResult? result) { await Navigation.PopModalAsync(); _completion.TrySetResult(result); }
-    private async Task CloseWithErrorAsync(Exception exception) { await Navigation.PopModalAsync(); _completion.TrySetException(exception); }
+    private async Task CloseAsync(CompanionApplyResult? result) { await Navigation.PopModalAsync(animated: false); _completion.TrySetResult(result); }
+    private async Task CloseWithErrorAsync(Exception exception) { await Navigation.PopModalAsync(animated: false); _completion.TrySetException(exception); }
     public static async Task<CompanionApplyResult?> ShowAsync(INavigation navigation, CompanionExtraction result,
         IReadOnlyList<CompanionDataPoint> points, IReadOnlyList<Game> games, IReadOnlySet<int> flagged,
         Func<List<CompanionAddProposal>, List<CompanionPriorityProposal>, List<CompanionArchiveProposal>, List<CompanionUpdateProposal>, Task<CompanionApplyResult>> apply,
         ConsultJarvisReviewOptions? options = null)
     {
         var page = new ConsultJarvisReviewPage(result, points, games, flagged, apply, options);
-        await navigation.PushModalAsync(page);
+        await navigation.PushModalAsync(page, animated: false);
         return await page._completion.Task;
     }
 }

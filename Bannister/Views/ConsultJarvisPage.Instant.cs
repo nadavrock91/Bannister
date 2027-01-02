@@ -48,7 +48,7 @@ public sealed partial class ConsultJarvisPage
             flow._draft.InlinePending = true;
             flow._draft.Context = flow._redact(request.Context);
             if (!await flow.SaveAsync()) return;
-            if (!request.RestoreInstantDraft && !request.RequireInput)
+            if (!request.RestoreInstantDraft && !request.RequireInput && !request.InputBeforeCopy)
                 await flow.RunActionAsync("Copy instant prompt", flow.CopyDirectAsync);
         }
         finally { gate.Release(); }
@@ -76,7 +76,7 @@ public sealed partial class ConsultJarvisPage
         _renderVersion++; _body.Children.Clear(); _body.Padding = 0;
         _body.IsVisible = true; _loadingPanel.IsVisible = false; _spinner.IsRunning = false;
         _body.Children.Add(CardText(_redact(_draft.Topic), 16));
-        if (_request.RequireInput) {
+        if (_request.RequireInput || _request.InputBeforeCopy) {
             RenderInputChoice();
             Field(_request.InputTitle ?? "Your input", _draft.Input, value => _draft.Input = value, 120);
             _body.Children.Add(Action("Copy prompt", CopyInstantAgainAsync));

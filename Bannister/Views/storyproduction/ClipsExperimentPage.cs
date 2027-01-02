@@ -1468,7 +1468,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(titleEntry);
         _content.Children.Add(CreateFieldLabel("Steps in process"));
         _content.Children.Add(stepsEditor);
-        _content.Children.Add(CreateStepsLlmButtons(titleEntry, stepsEditor));
+        _content.Children.Add(CreateStepsLlmButtons(titleEntry, stepsEditor, draftPrompts: promptsEditor));
         _content.Children.Add(CreateFieldLabel("Prompts"));
         _content.Children.Add(promptsEditor);
         var (noDatesYet, noDatesRow, dateFields) = CreateOptionalDateFields(
@@ -2103,7 +2103,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         void Render()
         {
             section.Children.Clear();
-            if (actions == null) section.Children.Add(tools);
+            section.Children.Add(tools);
             AddExperimentPromptCards(section, item);
         }
         async Task RefreshSectionAsync()
@@ -2436,7 +2436,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         Editor titleEntry,
         Editor stepsEditor,
         ClipsExperimentItem? existingItem = null,
-        Func<Task>? afterExistingItemSaved = null)
+        Func<Task>? afterExistingItemSaved = null, Editor? draftPrompts = null)
         => CreateStepsLlmButtons(
             () => titleEntry.Text ?? "",
             () => stepsEditor.Text ?? "",
@@ -2454,7 +2454,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             titleEntry,
             existingItem,
             revised => stepsEditor.Text = revised,
-            afterExistingItemSaved);
+            afterExistingItemSaved,
+            revised => titleEntry.Text = revised, draftPrompts);
 
     private View CreateStepsLlmButtons(ClipsExperimentItem item,
         Func<Task>? afterSaved = null)
@@ -2472,57 +2473,36 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             afterRevisionApplied: afterSaved);
 
     private View CreateStepsLlmButtons(
-        Func<string> getTitle,
-        Func<string> getSteps,
-        Func<string, Task> applyStepsAsync,
-        Editor? titleEntry = null,
-        ClipsExperimentItem? existingItem = null,
-        Action<string>? setVisibleSteps = null,
-        Func<Task>? afterRevisionApplied = null)
+        Func<string> getTitle, Func<string> getSteps, Func<string, Task> applyStepsAsync,
+        Editor? titleEntry = null, ClipsExperimentItem? existingItem = null,
+        Action<string>? setVisibleSteps = null, Func<Task>? afterRevisionApplied = null,
+        Action<string>? setVisibleTitle = null, Editor? draftPrompts = null)
     {
-        var define = MakeButton(
-            "Define Steps with LLM",
-            ThemeKey.SuccessBackground,
-            ThemeKey.SuccessText);
-        var import = MakeButton(
-            "Import Steps",
-            ThemeKey.InfoBackground,
-            ThemeKey.InfoText);
-        import.IsVisible = !_service.IsReadOnly;
-        var revise = MakeButton("Revise steps with LLM", ThemeKey.InfoBackground,
-            ThemeKey.InfoText);
-        revise.IsVisible = existingItem != null;
-        revise.Clicked += async (_, _) =>
-        {
-            if (existingItem != null)
-                await ReviseStepsWithLlmAsync(existingItem, getTitle(), getSteps(),
-                    setVisibleSteps, afterRevisionApplied);
-        };
-
-        void UpdateDefineState() =>
-            define.IsEnabled = !string.IsNullOrWhiteSpace(getTitle());
-
+        var host = StepHost(existingItem);
+        Task Open(bool revise, bool resume = false) => OpenStepJarvisAsync(host, revise, getTitle, getSteps,
+            applyStepsAsync, existingItem, setVisibleSteps, setVisibleTitle, draftPrompts, afterRevisionApplied, resume);
+        var define = MakeButton("Define Steps with LLM", ThemeKey.SuccessBackground, ThemeKey.SuccessText);
+        var revise = MakeButton("Revise steps with LLM", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        var import = MakeButton("Import Steps", ThemeKey.InfoBackground, ThemeKey.InfoText);
+        revise.IsVisible = existingItem != null; import.IsVisible = !_service.IsReadOnly;
+        void UpdateDefineState() => define.IsEnabled = !string.IsNullOrWhiteSpace(getTitle());
         UpdateDefineState();
-        if (titleEntry != null)
-            titleEntry.TextChanged += (_, _) => UpdateDefineState();
-        async Task ConsultStepsAsync() => await ConsultTrackAsync(
-            $"{existingItem?.Id.ToString() ?? "new"}:steps", "Define experiment steps",
-            BuildDefineStepsPrompt(getTitle().ReplaceLineEndings("\n").Trim(), getSteps().ReplaceLineEndings("\n").Trim()),
-            "BEGIN EXPERIMENT STEPS\n1. First step\n2. Second step\nEND EXPERIMENT STEPS",
-            text => TryExtractExperimentSteps(text, out _) ? null : "No valid numbered experiment steps found.",
-            async text => {
-                TryExtractExperimentSteps(text, out var steps);
-                if (await DisplayAlert("Preview steps", _redact(steps), "Use steps", "Cancel")) await applyStepsAsync(steps);
-            });
-        define.Clicked += async (_, _) => await ConsultStepsAsync();
-        import.Clicked += async (_, _) => await ConsultStepsAsync();
-
-        return new FlexLayout
-        {
-            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center,
-            Children = { define, revise, import }
+        if (titleEntry != null) titleEntry.TextChanged += (_, _) => UpdateDefineState();
+        define.Clicked += async (_, _) => await Open(false);
+        import.Clicked += async (_, _) => await Open(false);
+        revise.Clicked += async (_, _) => await Open(true);
+        if (existingItem != null) _stepRestorers[existingItem.Id] = async () => {
+            if (ConsultJarvisPage.HasInstantPanel(host)) return;
+            string track = _activeView._track;
+            var mode = ConsultJarvisFlow.Resolve<PrivacyModeService>(this).GetDisplayMode(_auth.CurrentUsername);
+            var revision = await ConsultJarvisPage.PendingInstantAsync(_auth.CurrentUsername, StepSessionKey(track, existingItem, true), mode);
+            var definition = await ConsultJarvisPage.PendingInstantAsync(_auth.CurrentUsername, StepSessionKey(track, existingItem, false), mode);
+            if (revision != null && (definition == null || revision.UpdatedAtUtc >= definition.UpdatedAtUtc)) await Open(true, true);
+            else if (definition != null) await Open(false, true);
         };
+        var buttons = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Center, Children = { define, revise, import } };
+        return new VerticalStackLayout { Spacing = 0, Children = { buttons, host } };
     }
 
     private static string RevisionNotesKey(ClipsExperimentItem item) =>
@@ -2712,128 +2692,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return false;
     }
 
-    private async Task ReviseStepsWithLlmAsync(ClipsExperimentItem item,
-        string title, string currentSteps, Action<string>? setVisibleSteps,
-        Func<Task>? afterApplied)
-    {
-        var identities = GetRevisionIds(item, ClipsExperimentService.StepTexts(currentSteps));
-        var prompts = await _service.GetPromptsAsync(item);
-        var state = LoadRevisionState(item);
-        await ConsultTrackAsync($"{item.Id}:revise", "Revise experiment steps",
-            BuildReviseStepsPrompt(title, identities, prompts, state.Notes),
-            "Return the complete revised [S3] / [NEW] step list in the response string, preserving stable IDs for existing steps.",
-            text => TryParseRevisedSteps(text, identities, out _, out var error) ? null : error,
-            async text => {
-                TryParseRevisedSteps(text, identities, out var revised, out _);
-                await ReviewRevisedStepsAsync(item, identities, revised, async description => {
-                    setVisibleSteps?.Invoke(description);
-                    if (afterApplied != null) await afterApplied();
-                });
-            });
-    }
-
-    private async Task ReviewRevisedStepsAsync(ClipsExperimentItem item,
-        IReadOnlyList<(string Id, string Text)> oldSteps,
-        IReadOnlyList<(string Id, string Text)> revised,
-        Func<string, Task> afterApplied)
-    {
-        var oldById = oldSteps.Select((step, index) => (step, index))
-            .ToDictionary(row => row.step.Id, StringComparer.OrdinalIgnoreCase);
-        var review = new VerticalStackLayout { Spacing = 7 };
-        int number = 0;
-        foreach (var step in revised)
-        {
-            number++;
-            string status;
-            if (step.Id == "NEW") status = "New";
-            else
-            {
-                var old = oldById[step.Id];
-                bool edited = !string.Equals(old.step.Text, step.Text, StringComparison.Ordinal);
-                bool moved = old.index != number - 1;
-                status = edited && moved ? "Edited · moved" : edited ? "Edited" :
-                    moved ? "Moved" : "Unchanged";
-            }
-            string label = step.Id == "NEW" ? $"{number}. [NEW] {step.Text}" :
-                $"{number}. [{step.Id}] {step.Text}";
-            review.Children.Add(MediaDialogs.Label($"{status}: {label}"));
-            if (step.Id != "NEW" && !string.Equals(oldById[step.Id].step.Text,
-                step.Text, StringComparison.Ordinal))
-                review.Children.Add(MediaDialogs.Label(
-                    $"Old: {oldById[step.Id].step.Text} → New: {step.Text}",
-                    ThemeKey.CardText2, 12));
-        }
-        var kept = revised.Where(step => step.Id != "NEW")
-            .Select(step => step.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var removed = oldSteps.Where(step => !kept.Contains(step.Id)).ToList();
-        review.Children.Add(MediaDialogs.Label($"Removed steps · {removed.Count}"));
-        foreach (var step in removed)
-            review.Children.Add(MediaDialogs.Label($"[{step.Id}] {step.Text}"));
-        if (_service.IsReadOnly)
-            review.Children.Add(MediaDialogs.Label("View only on this device. Apply on the primary device."));
-        var footer = new HorizontalStackLayout { Spacing = 8,
-            HorizontalOptions = LayoutOptions.End };
-        var cancel = MediaDialogs.Button("Cancel", ThemeKey.NeutralButtonBackground);
-        var apply = MediaDialogs.Button("Apply", ThemeKey.SuccessButtonBackground);
-        apply.IsVisible = !_service.IsReadOnly;
-        footer.Children.Add(cancel);
-        footer.Children.Add(apply);
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ViewportPopupHandle? popup = null;
-        cancel.Clicked += async (_, _) =>
-        {
-            if (popup != null) await popup.CloseAsync();
-            done.TrySetResult();
-        };
-        apply.Clicked += async (_, _) =>
-        {
-            apply.IsEnabled = false;
-            try
-            {
-                var newById = revised.Where(step => step.Id != "NEW")
-                    .ToDictionary(step => step.Id, step => step.Text,
-                        StringComparer.OrdinalIgnoreCase);
-                var changes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var step in oldSteps)
-                {
-                    string replacement = newById.GetValueOrDefault(step.Id) ?? "";
-                    if (changes.TryGetValue(step.Text, out string? previous) &&
-                        !string.Equals(previous, replacement, StringComparison.Ordinal))
-                    {
-                        await MediaDialogs.NoticeAsync(this, "Cannot apply revision",
-                            "Two current steps have identical text but different revisions. " +
-                            "Rename one current step before revising.");
-                        return;
-                    }
-                    changes[step.Text] = replacement;
-                }
-                string description = string.Join("\n", revised.Select((step, index) =>
-                    $"{index + 1}. {step.Text}"));
-                await _service.ApplyRevisedStepsAsync(item, description, changes);
-                int nextId = LoadRevisionState(item).NextId;
-                var newIds = revised.Select(step =>
-                    (step.Id == "NEW" ? $"S{nextId++}" : step.Id, step.Text)).ToList();
-                SaveRevisionIds(item, newIds);
-                foreach (var step in oldSteps)
-                    if (newById.TryGetValue(step.Id, out string? replacement) &&
-                        _expandedPromptSteps.Remove($"{item.Id}:{step.Text}"))
-                        _expandedPromptSteps.Add($"{item.Id}:{replacement}");
-                if (popup != null) await popup.CloseAsync();
-                done.TrySetResult();
-                await afterApplied(description);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Step revision failed: {ex}");
-                await MediaDialogs.NoticeAsync(this, "Could not apply revised steps", ex.Message);
-            }
-            finally { apply.IsEnabled = true; }
-        };
-        popup = ViewportPopup.Show(this, review, footer,
-            MediaDialogs.Label("Review revised steps", ThemeKey.CardText1, 18), 720, 720);
-        await done.Task;
-    }
-
     private string BuildDefineStepsPrompt(string title, string currentSteps)
     {
         var prompt = new StringBuilder();
@@ -2843,7 +2701,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             prompt.AppendLine("Current draft of the steps:");
             prompt.AppendLine(currentSteps);
         }
-        prompt.AppendLine("Your job is to find out exactly what the steps of this experiment's process are. Ask me one question at a time. Keep asking clarifying questions until every step is unambiguous: what is done, with which tool or model, how many of what, in which order, how results are selected, and what is posted where. Do not stop or summarize until it is fully clear.");
+        prompt.AppendLine("Your job is to find out exactly what the steps of this experiment's process are. Use my notes and the linked evidence to make every step unambiguous: what is done, with which tool or model, how many of what, in which order, how results are selected, and what is posted where. Return the direct import without asking questions.");
         prompt.AppendLine("When it is clear, reply only with this block and nothing else:");
         prompt.AppendLine("BEGIN EXPERIMENT STEPS");
         prompt.AppendLine("1. <step>");

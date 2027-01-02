@@ -72,6 +72,7 @@ public sealed partial class ConsultJarvisPage
     private async Task OpenFullFromQuickAsync()
     {
         _saveDelay?.Cancel();
+        _draft.WizardInitialized = false;
         if (!await SaveAsync()) return;
         HostPage.NavigatedFrom -= QuickOwnerNavigatedFrom;
         if (_quickPopup != null) { await _quickPopup.CloseAsync(); _quickPopup = null; }
