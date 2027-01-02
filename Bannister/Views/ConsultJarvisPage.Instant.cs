@@ -79,7 +79,11 @@ public sealed partial class ConsultJarvisPage
         if (_request.RequireInput || _request.InputBeforeCopy || HasInputSnippets) {
             RenderInputChoice();
             RenderCallerInput(120);
-            _body.Children.Add(Action("Copy prompt", CopyInstantAgainAsync));
+            var copy = Action("Copy prompt", CopyInstantAgainAsync);
+            if (_request.OfferDiscussFirst && _request.AllowDiscussion)
+                _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = {
+                    copy, Action("Discuss first", OpenDiscussionFromInstantAsync) } });
+            else _body.Children.Add(copy);
         }
         Field("Paste LLM answer", _draft.Answer, value => _draft.Answer = value, 140);
         _body.Children.Add(new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = {
@@ -98,6 +102,30 @@ public sealed partial class ConsultJarvisPage
     {
         await LoadLinkedEvidenceAsync(refresh: true);
         await CopyDirectAsync();
+    }
+
+    private bool _instantDiscussionOpen;
+    private async Task OpenDiscussionFromInstantAsync()
+    {
+        if (!_request.AllowDiscussion) throw new InvalidOperationException("This task does not support a discussion. Use Copy prompt instead.");
+        if (!await CheckModeAsync()) return;
+        ValidateCallerInput();
+        _saveDelay?.Cancel();
+        _draft.WizardPath = "discussion"; _draft.WizardInitialized = true; _draft.WizardStep = 1;
+        _draft.UsedDirectPrompt = false;
+        _draft.DiscussionCopiedCharacters = _draft.ExtractionCopiedCharacters = 0;
+        if (!await SaveAsync()) return;
+        // Keep the caller's inline controller and cached view alive for Back/Apply.
+        _instantDiscussionOpen = true; _instantSettingsOpen = true;
+        HostPage.SetValue(QuickFlowActiveProperty, true);
+        try {
+            await HostPage.Navigation.PushAsync(new ConsultJarvisPage(_request with {
+                Presentation = ConsultJarvisPresentation.Full, PreferDirect = false, RememberInput = true }));
+        }
+        catch {
+            _instantDiscussionOpen = false; HostPage.SetValue(QuickFlowActiveProperty, false); throw;
+        }
+        finally { _instantSettingsOpen = false; }
     }
 
     private async Task ReviewInstantAsync()
@@ -146,6 +174,7 @@ public sealed partial class ConsultJarvisPage
 
     private async void InstantNavigatedTo(object? sender, NavigatedToEventArgs args)
     {
+        if (_instantDiscussionOpen) { _instantDiscussionOpen = false; HostPage.SetValue(QuickFlowActiveProperty, false); }
         _instantDeparted = false;
         if (_instantSettingsOpen || _instantClosed || _actionRunning) return;
         try { await ReloadInstantAsync(); } catch (Exception ex) { await ReportFailureAsync("Resume inline draft", ex); }
@@ -174,6 +203,7 @@ public sealed partial class ConsultJarvisPage
 
     private void DetachInstant()
     {
+        if (_instantDiscussionOpen) { _instantDiscussionOpen = false; HostPage.SetValue(QuickFlowActiveProperty, false); }
         _instantClosed = true;
         HostPage.NavigatedFrom -= InstantNavigatedFrom; HostPage.NavigatedTo -= InstantNavigatedTo;
         if (_instantHost?.GetValue(InstantControllerProperty) == this) {

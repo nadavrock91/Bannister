@@ -53,7 +53,8 @@ public sealed record ConsultJarvisRequest(string Username, string SessionKey, st
     ContentView? InlineHost = null, bool RestoreInstantDraft = false, bool RememberInput = false,
     Func<bool>? InlineIsActive = null, string? InstantTaskLabel = null, string? InputSettingsScope = null,
     bool AllowDiscussion = true, ConsultJarvisResponseFormat? ResponseFormat = null, bool InputBeforeCopy = false,
-    IReadOnlyList<ConsultJarvisInputSnippet>? InputSnippets = null, string? InputSnippetScope = null);
+    IReadOnlyList<ConsultJarvisInputSnippet>? InputSnippets = null, string? InputSnippetScope = null,
+    bool OfferDiscussFirst = false, string? DiscussionInstructions = null, string? ExtractionInstructions = null);
 
 /// <summary>
 /// Reusable LLM round trip for any page: discuss a topic with page context and data points, paste the conversation back, extract Context Game data points to a chosen game, and return an optional page recommendation. Use this instead of building a new prompt/paste/parse flow.
@@ -477,7 +478,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
             : [];
         _draft.DiscussionPrompt = await timing.MeasureAsync("prompt text generation and privacy", () => Task.Run(() =>
             _redact(ConsultJarvisPromptBuilder.Discussion(_draft.Topic, PromptContext, points, focusPoints,
-                ContextEvidenceRequested, FocusEvidenceRequested, _request.RecommendationSchema, PromptInstructions, _request.ResponseFormat?.Instructions))));
+                ContextEvidenceRequested, FocusEvidenceRequested, _request.RecommendationSchema, PromptInstructionsFor(ConsultJarvisPromptKind.Discussion), _request.ResponseFormat?.Instructions))));
         _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
@@ -511,7 +512,7 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
         var safePrompt = await timing.MeasureAsync("extraction prompt generation and privacy", () => Task.Run(() =>
             _redact(ConsultJarvisPromptBuilder.Final(_draft.Topic, PromptContext, _draft.Conversation, _persona,
                 selected, focus, _games, _request.RecommendationSchema, ContextEvidenceRequested, FocusEvidenceRequested,
-                direct: false, directInstructions: PromptInstructions, responseFormat: _request.ResponseFormat?.Instructions))));
+                direct: false, directInstructions: PromptInstructionsFor(ConsultJarvisPromptKind.Extraction), responseFormat: _request.ResponseFormat?.Instructions))));
         _draft.UsedDirectPrompt = false;
         if (!await ConfirmCopyModeAsync(copyMode)) return;
         bool saved = await SaveAsync();
@@ -700,6 +701,10 @@ public sealed partial class ConsultJarvisPage : ModeThemedPage
     }
     private string? PromptInstructions => string.Join("\n", new[] { _request.DirectInstructions,
         _request.InputChoice?.Instructions(InputChoiceValue) }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    private string PromptInstructionsFor(ConsultJarvisPromptKind kind) => string.Join("\n", new[] {
+        PromptInstructions, kind == ConsultJarvisPromptKind.Discussion ? _request.DiscussionInstructions :
+            kind == ConsultJarvisPromptKind.Extraction ? _request.ExtractionInstructions : null
+    }.Where(s => !string.IsNullOrWhiteSpace(s)));
     private string InputChoiceValue => _request.InputChoice is { } choice &&
         choice.Choices.Any(c => c.Value == _draft.InputChoice) ? _draft.InputChoice : _request.InputChoice?.DefaultValue ?? "";
     private void RenderInputChoice()

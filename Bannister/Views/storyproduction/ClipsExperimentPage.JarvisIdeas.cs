@@ -6,6 +6,21 @@ namespace Bannister.Views;
 
 public partial class ClipsExperimentPage
 {
+    private const string IdeasDiscussionInstructions =
+        "For this experiment-ideas discussion, go through my ideas ONE AT A TIME, in my original listing order, not in evidence-ranked scheduling order. " +
+        "For each idea, ask only the clarifying questions needed to understand my intended method, what changes versus existing experiments, and what is being tested. Do not ask again about details already provided. " +
+        "Propose an official name in the style of the existing experiment titles: a concise step-chain title. Ask me to confirm that name or change it, and use the name I agree to. Do not move on to the next idea until its intent and official name are agreed. " +
+        "Point out likely duplicates of existing experiments by VE-EXP ID, explain the overlap or difference, and let me decide; do not silently drop an idea. " +
+        "After every idea is clarified, summarize the agreed list in my original order, including the confirmed official names, clarified methods, what each tests, any explicit placement guidance and duplicate references. " +
+        "Then say I can now request the extraction, and stop. Do not return extraction blocks until asked. Clarification order does not set the final section positions: those still follow explicit guidance and evidence-based ranking.";
+
+    private const string IdeasExtractionInstructions =
+        "For this experiment-ideas extraction, use the official names explicitly agreed in the conversation VERBATIM as the experiment titles; do not rename them again or substitute shortened existing-experiment titles. " +
+        "Use the clarified methods for the ordered steps, and retain the agreed prompts where supplied. Do not turn the clarifying questions into experiment steps. " +
+        "Apply my explicit placement and ordering guidance from the input or conversation first. For an idea without an explicit placement, follow the selected 'When I don't say' rule. " +
+        "Within each section, rank positions by expected value from the linked evidence unless I explicitly requested a different order; the order in which we discussed ideas is not a scheduling instruction. Each reason must explain placement and position with evidence references or say 'no evidence'. " +
+        "Keep duplicate flags and VE-EXP IDs from the discussion. If a name or method was not actually agreed, do not claim agreement: use the best supported interpretation and identify that gap in assumptions. " +
+        "Return the SAME experiments list schema and BEGIN/END RECOMMENDATION markers specified below, including the assumptions field.";
     private static readonly ConsultJarvisChoice[] IdeaPlacements = [
         new("upNext", "Up Next"), new("doEventually", "Do Eventually"), new("notYetRun", "Not Yet Run") ];
 
@@ -105,6 +120,8 @@ public partial class ClipsExperimentPage
                     Topic: $"Add experiment ideas / {VideoExperimentTracks.Label(track)}", Context: context, PointIds: [],
                     RecommendationSchema: "Return one JSON object with an experiments array. Each experiment has title (non-empty string), steps (ordered array of non-empty unnumbered strings), optional prompts (array of objects {title,text,step}; step is 1-based or null for unassigned), placement (exactly upNext, doEventually or notYetRun), position (1-based integer within that section, ranked by expected value; use null only if the user requests appending), reason (short string explaining both placement and position, citing VE-EXP/CG-DP/VE-CORR evidence references, or explicitly saying no evidence when guessing), duplicate (boolean), duplicateOf (VE-EXP ID of the existing experiment, e.g. VE-EXP54, if duplicate, otherwise null; a full title is accepted as a legacy fallback). Rank position within each section by expected value, not listing order, unless the user explicitly requests an order. Identify potential duplicates but let me decide whether to add them. Fit the existing step-chain style and the user's placement guidance. Example: {\"experiments\":[{\"title\":\"Test a new hook\",\"steps\":[\"Choose a premise\",\"Create two hooks\",\"Publish and compare\"],\"prompts\":[],\"placement\":\"notYetRun\",\"position\":1,\"reason\":\"no evidence: speculative hook test belongs in notYetRun; first there because its learning value is highest among the speculative ideas\",\"duplicate\":false,\"duplicateOf\":null}]}",
                     PreferDirect: true, AllowEvidence: false, Presentation: ConsultJarvisPresentation.Instant,
+                    OfferDiscussFirst: true, DiscussionInstructions: IdeasDiscussionInstructions,
+                    ExtractionInstructions: IdeasExtractionInstructions,
                     InlineHost: VideoJarvisHost(track), RestoreInstantDraft: resumeOnly,
                     InlineIsActive: () => _pageVisible && _activeView._track == track,
                     InstantTaskLabel: "Add ideas with Jarvis",
