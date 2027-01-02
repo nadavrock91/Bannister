@@ -171,7 +171,7 @@ public partial class ClipsExperimentPage
                 InitialInput: item != null && revise ? LoadRevisionState(item).Notes : "",
                 InlineIsActive: () => _pageVisible && _activeView._track == track,
                 EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, parent.Id, track),
-                ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "step-revision-optional-queue-v2",
+                ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "step-revision-platform-metrics-v3",
                 AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
                 ResponseFormat: new(format, answer => {
                     try { return new(JsonSerializer.SerializeToElement(ParseStepProposal(answer, revise, title, identities, prompts))); }

@@ -15,7 +15,7 @@ public partial class ClipsExperimentService
     private readonly PrivacyModeService? _privacy;
     private bool _initialized;
     // In-memory notifications only: view caches can discard hidden snapshots after a write.
-    public sealed record DataChange(string Kind, int? ExperimentId = null, string? Track = null, int? ItemId = null);
+    public sealed record DataChange(string Kind, int? ExperimentId = null, string? Track = null, int? ItemId = null, ClipsPostPlatformData? Metrics = null);
     public event Action<DataChange>? DataChanged;
     private IDisposable ObserveWrite(string kind, Func<int?>? parent = null, string? track = null, int? itemId = null) =>
         new WriteNotification(() => DataChanged?.Invoke(new(kind, parent?.Invoke(), track, itemId)));
@@ -141,7 +141,8 @@ public partial class ClipsExperimentService
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
         // Inspect secondary snapshots without ever repairing or creating schema.
-        return (await conn.GetTableInfoAsync("ClipsPost")).Any(c => c.Name == "VideoLengthSeconds") &&
+        return await HasMetricColumnsAsync(conn) &&
+            (await conn.GetTableInfoAsync("ClipsPost")).Any(c => c.Name == "VideoLengthSeconds") &&
             (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedPointId") &&
             (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedGameId") &&
             (await conn.GetTableInfoAsync("ClipsDataPoint")).Any(c => c.Name == "MigratedAtUtc") &&
@@ -939,25 +940,11 @@ public partial class ClipsExperimentService
     {
         await InitAsync();
         var conn = await _db.GetConnectionAsync();
+        if (!await HasMetricColumnsAsync(conn)) throw new InvalidOperationException("Video Experiments metrics need a fresh sync from your primary device.");
         return await conn.QueryAsync<ClipsPostPlatformData>(
             "SELECT d.* FROM ClipsPostPlatformData d JOIN ClipsPost p ON p.Id = d.PostId " +
             "JOIN ClipsExperimentPlatform f ON f.Id = d.PlatformId " +
             "WHERE p.ExperimentId = ? AND f.ExperimentId = p.ExperimentId", experimentId);
-    }
-
-    public async Task SavePostPlatformDataAsync(ClipsPostPlatformData data)
-    {
-        await InitAsync();
-        var conn = await _db.GetConnectionAsync();
-        var post = await conn.FindAsync<ClipsPost>(data.PostId);
-        using var notification = ObserveWrite("metrics", () => post?.ExperimentId);
-        var platform = await conn.FindAsync<ClipsExperimentPlatform>(data.PlatformId);
-        if (post == null || platform == null || post.ExperimentId != platform.ExperimentId)
-            throw new InvalidOperationException("Choose a platform from this track.");
-        if (data.Id == 0)
-            await conn.InsertAsync(data);
-        else
-            await conn.UpdateAsync(data);
     }
 
     public async Task<Dictionary<string, Dictionary<string, (double avg10, double avg20, double avg30, int totalViews, int count)>>>
@@ -1102,11 +1089,7 @@ public partial class ClipsExperimentService
         return result;
     }
 
-    private static bool HasPlatformData(ClipsPostPlatformData data) =>
-        data.TotalViews.HasValue ||
-        data.Retention10s.HasValue ||
-        data.Retention20s.HasValue ||
-        data.Retention30s.HasValue;
+    private static bool HasPlatformData(ClipsPostPlatformData data) => VideoPlatformMetrics.HasAny(data);
 
     private static ClipsExperimentPlatformAggregate CalculatePlatformAggregate(
         IReadOnlyList<ClipsPostPlatformData> data)
@@ -1126,7 +1109,15 @@ public partial class ClipsExperimentService
             views.Count == 0 ? null : views[^1],
             AverageRecorded(data.Select(item => item.Retention10s)),
             AverageRecorded(data.Select(item => item.Retention20s)),
-            AverageRecorded(data.Select(item => item.Retention30s)));
+            AverageRecorded(data.Select(item => item.Retention30s)),
+            AverageRecorded(data.Select(item => item.Retention3s)),
+            AverageRecorded(data.Select(item => item.Retention60s)),
+            AverageRecorded(data.Select(item => (double?)item.AverageWatchSeconds)),
+            AverageRecorded(data.Select(item => item.CompletionPercent)),
+            AverageRecorded(data.Select(item => (double?)item.Shares)),
+            AverageRecorded(data.Select(item => VideoPlatformMetrics.PerThousand(item.Shares, item.TotalViews))),
+            AverageRecorded(data.Select(item => (double?)item.FollowersGained)),
+            AverageRecorded(data.Select(item => VideoPlatformMetrics.PerThousand(item.FollowersGained, item.TotalViews))));
     }
 
     private static double? AverageRecorded(IEnumerable<double?> values)
@@ -1166,7 +1157,10 @@ public sealed record ClipsExperimentPlatformAggregate(
     int? MaximumViews,
     double? AverageRetention10s,
     double? AverageRetention20s,
-    double? AverageRetention30s);
+    double? AverageRetention30s, double? AverageRetention3s = null, double? AverageRetention60s = null,
+    double? AverageWatchSeconds = null, double? AverageCompletionPercent = null,
+    double? AverageShares = null, double? AverageSharesPerThousand = null,
+    double? AverageFollowersGained = null, double? AverageFollowersPerThousand = null);
 
 public sealed record ClipsExperimentOutlier(ClipsPost Post, int Views, double? TrackMedian = null, int ComparisonPosts = 0)
 {

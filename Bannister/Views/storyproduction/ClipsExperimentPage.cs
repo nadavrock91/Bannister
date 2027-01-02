@@ -372,7 +372,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             Topic: $"Video Experiments / {TrackLabel}: {topic}", Context: TrackContext(context),
             PointIds: [], IncludeFocus: false, AllowEvidence: false,
             EvidenceProvider: query => _service.GetJarvisEvidenceAsync(query.Username, collection.Id, track),
-            ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "context-store-optional-queue-v2",
+            ContextLinkScope: "video-experiments:" + track, EvidenceVersion: "context-store-platform-metrics-v3",
             AutomaticContextLinks: () => ContextLinks.TrackLinksAsync(_auth.CurrentUsername, track),
             RecommendationSchema: "Return a JSON object with a response string. Its contents must follow this format:\n" + replyFormat,
             ValidateRecommendation: Validate,
@@ -436,6 +436,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         VerticalStackLayout? existingContainer = null)
     {
         var container = existingContainer ?? new VerticalStackLayout { Spacing = 4 };
+        var previousSummaryState = ViewState.SummaryGrid?.CaptureViewState();
         container.Children.Clear();
         if (existingContainer == null)
         {
@@ -451,6 +452,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         }).ThemeColor(Label.TextColorProperty, ThemeKey.PageText1));
 
         var visibleIds = experimentItems.Select(item => item.Id).ToHashSet();
+        container.Children.Add(MediaDialogs.Label("Platform metric averages skip unknowns. Per-1,000 rates average measured post rates; missing or zero views are excluded.", ThemeKey.PageText1, 14));
         var statisticsByExperiment = statistics
             .Where(item => visibleIds.Contains(item.Experiment.Id))
             .ToDictionary(item => item.Experiment.Id);
@@ -509,7 +511,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         foreach (var platform in platforms)
         {
             headers.Add($"{platform.Name} views");
-            headers.Add($"{platform.Name} 10s");
+            foreach (var metric in PlatformSummaryMetrics) headers.Add($"{platform.Name} {metric.Name}");
         }
 
         var rows = summaryRows.Select(row =>
@@ -530,7 +532,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 values.Add(platformStatistics?.AllPosts.PostsWithViews > 0
                     ? platformStatistics.AllPosts.TotalViews.ToString("N0")
                     : "");
-                values.Add(FormatGridPercent(platformStatistics?.AllPosts.AverageRetention10s));
+                foreach (var metric in PlatformSummaryMetrics) values.Add(FormatSummaryMetric(metric, platformStatistics?.AllPosts));
             }
             return values;
         }).ToList();
@@ -564,13 +566,14 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 value.AllPosts.PostsWithViews > 0
                     ? value.AllPosts.TotalViews
                     : null);
-            builder.WithSortableNumberColumn($"{platform.Name} 10s", index =>
-                summaryRows[index].Platforms.TryGetValue(platformId, out var value)
-                    ? value.AllPosts.AverageRetention10s
-                    : null);
+            foreach (var metric in PlatformSummaryMetrics)
+                builder.WithSortableNumberColumn($"{platform.Name} {metric.Name}", index =>
+                    summaryRows[index].Platforms.TryGetValue(platformId, out var value) ? metric.Value(value.AllPosts) : null);
         }
 
         var dataGrid = builder.Build();
+        ViewState.SummaryGrid = dataGrid;
+        if (previousSummaryState is { } state) dataGrid.RestoreViewState(state);
         container.Children.Add(WideGrid(dataGrid.GridView));
     }
 
@@ -668,7 +671,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         _content.Children.Add(lengthFields.Body);
 
         // Per-platform stat entries
-        var platformStatRows = new Dictionary<int, (Editor r10, Editor r20, Editor r30, Editor views)>();
+        var platformStatRows = new Dictionary<int, PlatformMetricFields>();
         var platformInputs = new VerticalStackLayout { Spacing = 6 };
         _content.Children.Add(platformInputs);
         var platformViews = new Dictionary<int, (View View, Label Name)>();
@@ -683,13 +686,10 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 var platform = _platforms[index];
                 if (!platformViews.TryGetValue(platform.Id, out var existing)) {
                     var name = new Label { FontSize = 12 }.ThemeColor(Label.TextColorProperty, ThemeKey.PageText1);
-                    var row = new HorizontalStackLayout { Spacing = 6 };
-                    var r10 = MakeEntry("10s%", true); var r20 = MakeEntry("20s%", true);
-                    var r30 = MakeEntry("30s%", true); var views = MakeEntry("Views", true);
-                    foreach (var editor in new[] { r10, r20, r30, views }) { editor.WidthRequest = 80; row.Children.Add(editor); }
-                    existing = (new VerticalStackLayout { Spacing = 3, Children = { name, row } }, name);
+                    var fields = CreatePlatformMetricFields(null, onCard: false);
+                    existing = (new VerticalStackLayout { Spacing = 3, Children = { name, fields.Body } }, name);
                     platformViews[platform.Id] = existing;
-                    platformStatRows[platform.Id] = (r10, r20, r30, views);
+                    platformStatRows[platform.Id] = fields;
                 }
                 existing.Name.Text = _redact(platform.Name);
                 if (platformInputs.Children.IndexOf(existing.View) != index) {
@@ -720,6 +720,13 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 return;
             }
             if (!lengthFields.TryRead(out var videoLength)) return;
+            var metricValues = new List<ClipsPostPlatformData>();
+            foreach (var platform in _platforms) {
+                if (!platformStatRows.TryGetValue(platform.Id, out var fields)) continue;
+                if (!fields.TryRead(out var data)) { assignLabel.Text = "Correct the platform metrics above before saving."; return; }
+                data.PlatformId = platform.Id;
+                if (VideoPlatformMetrics.HasAny(data)) metricValues.Add(data);
+            }
             bool? startAssigned = await AskStartAssignedExperimentAsync(selected);
             if (startAssigned == null) return;
             if (_track != track) throw new InvalidOperationException("Return to the original track before saving this post.");
@@ -736,32 +743,14 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     ExperimentItemId = selected.Id
                 };
                 await _service.SaveAssignedPostAsync(_auth.CurrentUsername, track, post, selected.Id, startAssigned.Value);
-                foreach (var platform in _platforms)
-                {
-                    if (!platformStatRows.TryGetValue(platform.Id, out var row)) continue;
-                    double? Parse(Editor e) => double.TryParse(e.Text, out var v) ? v : null;
-                    var r10v = Parse(row.r10);
-                    var r20v = Parse(row.r20);
-                    var r30v = Parse(row.r30);
-                    var viewsv = Parse(row.views);
-                    if (r10v == null && r20v == null && r30v == null && viewsv == null) continue;
-                    await _service.SavePostPlatformDataAsync(new ClipsPostPlatformData
-                    {
-                        PostId = post.Id,
-                        PlatformId = platform.Id,
-                        Retention10s = r10v,
-                        Retention20s = r20v,
-                        Retention30s = r30v,
-                        TotalViews = (int?)viewsv
-                    });
-                }
+                foreach (var data in metricValues) { data.PostId = post.Id; await _service.SavePostPlatformDataAsync(data); }
             }
             finally { _busy = false; }
             _titleEntry.Text = _conceptEntry.Text = "";
             _datePicker.Date = DateTime.Today;
             lengthFields.Reset();
             foreach (var fields in platformStatRows.Values)
-                fields.r10.Text = fields.r20.Text = fields.r30.Text = fields.views.Text = "";
+                fields.Reset();
             assignLabel.Text = "No experiment assigned";
             await RefreshPostSectionsAsync();
         });
@@ -1055,81 +1044,12 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         var postData = platformDataByPost.TryGetValue(post.Id, out var loadedData)
             ? loadedData
             : new List<ClipsPostPlatformData>();
-        var dataByPlatformId = postData.ToDictionary(data => data.PlatformId);
-
-        foreach (var platform in _platforms)
-        {
+        var dataByPlatformId = postData.GroupBy(data => data.PlatformId)
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(data => data.UpdatedDate).First());
+        foreach (var platform in _platforms) {
             dataByPlatformId.TryGetValue(platform.Id, out var existing);
-            var r10 = MakeEntry("10s%", true, existing?.Retention10s);
-            var r20 = MakeEntry("20s%", true, existing?.Retention20s);
-            var r30 = MakeEntry("30s%", true, existing?.Retention30s);
-            var views = MakeEntry(
-                "Views",
-                true,
-                existing?.TotalViews.HasValue == true ? existing.TotalViews.Value : null);
-            foreach (var input in new[] { r10, r20, r30, views }) input.IsReadOnly = _service.IsReadOnly;
-
-            var pid = platform.Id;
-            var existingId = existing?.Id ?? 0;
-            CancellationTokenSource? autoSaveDebounce = null;
-
-            async Task AutoSaveAsync()
-            {
-                if (_service.IsReadOnly) return;
-                autoSaveDebounce?.Cancel();
-                autoSaveDebounce?.Dispose();
-                autoSaveDebounce = new CancellationTokenSource();
-                var cancellationToken = autoSaveDebounce.Token;
-                try
-                {
-                    await Task.Delay(300, cancellationToken);
-                }
-                catch (TaskCanceledException)
-                {
-                    return;
-                }
-
-                if (_busy) return;
-                _busy = true;
-                try
-                {
-                    var data = new ClipsPostPlatformData
-                    {
-                        Id = existingId,
-                        PostId = post.Id,
-                        PlatformId = pid,
-                        Retention10s = ParseScore(r10.Text),
-                        Retention20s = ParseScore(r20.Text),
-                        Retention30s = ParseScore(r30.Text),
-                        TotalViews = int.TryParse(views.Text, out var v) ? v : null,
-                        UpdatedDate = DateTime.UtcNow
-                    };
-                    await _service.SavePostPlatformDataAsync(data);
-                    existingId = data.Id;
-                }
-                finally { _busy = false; }
-                await RefreshExperimentSummaryAsync();
-            }
-
-            r10.TextChanged += async (_, _) => await AutoSaveAsync();
-            r20.TextChanged += async (_, _) => await AutoSaveAsync();
-            r30.TextChanged += async (_, _) => await AutoSaveAsync();
-            views.TextChanged += async (_, _) => await AutoSaveAsync();
-
-            var platformLabel = (new Label
-            {
-                Text = platform.Name,
-                FontSize = 11,
-                FontAttributes = FontAttributes.Bold,
-                Margin = new Thickness(0, 6, 0, 2)
-            }).ThemeColor(Label.TextColorProperty, ThemeKey.InfoText, ThemeKey.PageText3);
-            var fieldsRow = new HorizontalStackLayout
-            {
-                Spacing = 6,
-                Children = { r10, r20, r30, views }
-            };
-            stack.Children.Add(platformLabel);
-            stack.Children.Add(fieldsRow);
+            stack.Children.Add(MediaDialogs.Label(_redact(platform.Name), ThemeKey.CardText1, 15));
+            stack.Children.Add(CreatePlatformMetricFields(existing, onCard: true, post, platform.Id).Body);
         }
 
         var deletePost = MakeButton("Delete Post", ThemeKey.ErrorBackground, ThemeKey.ErrorText);
@@ -1496,11 +1416,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     foreach (var platformData in platformDataItems)
                     {
                         if (!platformMap.TryGetValue(platformData.PlatformId, out var platformName)) continue;
-                        var parts = new List<string>();
-                        if (platformData.Retention10s.HasValue) parts.Add($"10s:{platformData.Retention10s.Value:F0}%");
-                        if (platformData.Retention20s.HasValue) parts.Add($"20s:{platformData.Retention20s.Value:F0}%");
-                        if (platformData.Retention30s.HasValue) parts.Add($"30s:{platformData.Retention30s.Value:F0}%");
-                        if (platformData.TotalViews.HasValue) parts.Add($"Views:{platformData.TotalViews.Value}");
+                        var parts = DescribePlatformMetrics(platformData);
                         if (parts.Count > 0)
                             builder.AppendLine($"    {platformName}: {string.Join(" · ", parts)}");
                     }
@@ -1548,11 +1464,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     foreach (var platformData in platformDataItems)
                     {
                         if (!platformMap.TryGetValue(platformData.PlatformId, out var platformName)) continue;
-                        var parts = new List<string>();
-                        if (platformData.Retention10s.HasValue) parts.Add($"10s:{platformData.Retention10s.Value:F0}%");
-                        if (platformData.Retention20s.HasValue) parts.Add($"20s:{platformData.Retention20s.Value:F0}%");
-                        if (platformData.Retention30s.HasValue) parts.Add($"30s:{platformData.Retention30s.Value:F0}%");
-                        if (platformData.TotalViews.HasValue) parts.Add($"Views:{platformData.TotalViews.Value}");
+                        var parts = DescribePlatformMetrics(platformData);
                         if (parts.Count > 0)
                             export.AppendLine($"    {platformName}: {string.Join(" · ", parts)}");
                     }
@@ -3480,10 +3392,9 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                 $"min {aggregate.MinimumViews:N0}; max {aggregate.MaximumViews:N0}");
         }
 
-        report.AppendLine(
-            $"{indent}Average retention: 10s {FormatPercent(aggregate.AverageRetention10s)}; " +
-            $"20s {FormatPercent(aggregate.AverageRetention20s)}; " +
-            $"30s {FormatPercent(aggregate.AverageRetention30s)}");
+        report.AppendLine($"{indent}Metric averages (unknowns skipped; per-1,000 rates exclude missing/zero views):");
+        foreach (var metric in PlatformSummaryMetrics)
+            report.AppendLine($"{indent}  {metric.Name}: {FormatSummaryMetric(metric, aggregate)}");
     }
 
     private static string FormatExperimentStatus(ClipsExperimentItem item)
@@ -3639,12 +3550,6 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             FontSize = 12,
             Padding = new Thickness(12, 0)
         }).ThemeColor(VisualElement.BackgroundColorProperty, background).ThemeColor(Button.TextColorProperty, foreground);
-
-    private static double? ParseScore(string? text)
-    {
-        if (!double.TryParse(text, out var value)) return null;
-        return Math.Clamp(value, 0, 100);
-    }
 
     private static bool IsComplete(ClipsPost post) => false;
 

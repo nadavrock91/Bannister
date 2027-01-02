@@ -158,9 +158,15 @@ public class ClipsPostPlatformData
     [Indexed]
     public int PostId { get; set; }
     public int PlatformId { get; set; }
+    public double? Retention3s { get; set; }
     public double? Retention10s { get; set; }
     public double? Retention20s { get; set; }
     public double? Retention30s { get; set; }
+    public double? Retention60s { get; set; }
+    public long? AverageWatchSeconds { get; set; }
+    public double? CompletionPercent { get; set; }
+    public long? Shares { get; set; }
+    public long? FollowersGained { get; set; }
     public int? TotalViews { get; set; }
     public DateTime UpdatedDate { get; set; } = DateTime.UtcNow;
 }

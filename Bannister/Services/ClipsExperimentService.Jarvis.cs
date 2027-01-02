@@ -50,7 +50,11 @@ public partial class ClipsExperimentService
             var postTotals = measured.GroupBy(m => m.PostId).Select(g => g.Sum(m => (long)m.TotalViews!.Value)).ToList();
             var platformStats = stats.GetValueOrDefault(item.Id)?.Platforms ?? [];
             string perPlatform = string.Join("; ", platformStats.Select(s =>
-                $"{Compact(s.Platform.Name, 50)} avg views={Number(s.AllPosts.AverageViews)}, retention10/20/30s={Number(s.AllPosts.AverageRetention10s)}/{Number(s.AllPosts.AverageRetention20s)}/{Number(s.AllPosts.AverageRetention30s)}%, outlier={s.Outliers.Count > 0}"));
+                $"{Compact(s.Platform.Name, 50)} avg views={Number(s.AllPosts.AverageViews)}, " +
+                $"retention3/10/20/30/60s={Number(s.AllPosts.AverageRetention3s)}/{Number(s.AllPosts.AverageRetention10s)}/{Number(s.AllPosts.AverageRetention20s)}/{Number(s.AllPosts.AverageRetention30s)}/{Number(s.AllPosts.AverageRetention60s)}%, " +
+                $"avg watch m:ss={VideoPlatformMetrics.WatchTime(s.AllPosts.AverageWatchSeconds)}, completion={Number(s.AllPosts.AverageCompletionPercent)}%, " +
+                $"avg shares={Number(s.AllPosts.AverageShares)}, shares/1000 views={Number(s.AllPosts.AverageSharesPerThousand)}, " +
+                $"avg followers gained={Number(s.AllPosts.AverageFollowersGained)}, followers/1000 views={Number(s.AllPosts.AverageFollowersPerThousand)}, outlier={s.Outliers.Count > 0}"));
             results.Add($"VE-EXP{item.Id}: {Compact(item.Title, 120)} | {Section(item)} | posts={itemPosts.Count}, measured={postTotals.Count}; " +
                 $"total views={(postTotals.Count == 0 ? "unknown" : postTotals.Sum().ToString(CultureInfo.InvariantCulture))}, avg per measured post={Number(postTotals.Count == 0 ? null : postTotals.Average())}, best post={(postTotals.Count == 0 ? "unknown" : postTotals.Max().ToString(CultureInfo.InvariantCulture))}; " +
                 $"outlier={platformStats.Any(s => s.Outliers.Count > 0)}" + (perPlatform.Length > 0 ? " | " + perPlatform : " | no recorded platform metrics"));
@@ -58,7 +62,7 @@ public partial class ClipsExperimentService
         var scopedCorrelations = correlations.Where(c => c.ExperimentId == collection.Id && c.Username == username).OrderByDescending(c => c.UpdatedAtUtc).ToList();
         string Text(IEnumerable<string> lines) => string.Join("\n", lines.DefaultIfEmpty("None recorded."));
         return new([
-            new("VE-RESULTS", "Running/completed results", "Views sum recorded platforms, not unique viewers. Missing measurements are unknown; compare like platforms. Likes/shares are not stored. Retention is the stored average percentage. " + OutlierRuleDescription + "\n" + Text(results), results.Count),
+            new("VE-RESULTS", "Running/completed results", "Views sum recorded platforms, not unique viewers. Missing measurements are unknown; compare like platforms. Likes are not stored. Metric averages skip unknowns. Shares/followers per 1000 views are arithmetic averages of measured post rates, excluding missing or zero views (not pooled rates). " + OutlierRuleDescription + "\n" + Text(results), results.Count),
             new("VE-CORRELATIONS", "Suspected correlations · observations, not proven causes", Text(scopedCorrelations.Select(c => {
                 long total = (long)c.Happened + c.DidNotHappen;
                 return $"VE-CORR{c.Id}: {Compact(c.Text, 350)} | Happened={c.Happened}, Didn't happen={c.DidNotHappen}; ratio={(total == 0 ? "no observations" : Number(100d * c.Happened / total) + "%")}";

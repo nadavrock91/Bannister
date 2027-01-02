@@ -22,6 +22,9 @@ public partial class ClipsExperimentPage
         // Read-time legacy reconciliation is already represented by its own build.
         if (_buildingView.Value != null) return;
         void Invalidate() {
+            if (change.Metrics is { } metrics && change.ExperimentId is int parent) {
+                PublishPlatformMetrics(parent, metrics); return;
+            }
             foreach (var view in _tabViews.Values) {
                 if (ReferenceEquals(view, _activeView)) continue; // visible view patches itself
                 if (change.ExperimentId is > 0 && view.ParentId != change.ExperimentId &&
@@ -48,6 +51,7 @@ public partial class ClipsExperimentPage
         public Dictionary<string, Action<bool>> SectionExpansion = [];
         public Dictionary<string, Action<bool>> CardExpansion = [];
         public ExperimentCatalog? Catalog;
+        public DataGridView? SummaryGrid;
         public Dictionary<string, (ContentView Host, string Signature)> Regions = [];
         public Action? UpdatePlatformInputs;
         public VerticalStackLayout _content = new();
