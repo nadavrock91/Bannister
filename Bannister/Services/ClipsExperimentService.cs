@@ -8,7 +8,6 @@ namespace Bannister.Services;
 public partial class ClipsExperimentService
 {
     public const double ViralOutlierMedianMultiplier = 3d;
-    public const double ViralOutlierTotalShareThreshold = 0.5d;
 
     private readonly DatabaseService _db;
     private readonly CompanionService? _companions;
@@ -1041,7 +1040,12 @@ public partial class ClipsExperimentService
             .GroupBy(post => post.ExperimentItemId!.Value)
             .ToDictionary(group => group.Key, group => group.ToList());
         var platformById = platforms.ToDictionary(platform => platform.Id);
-        var dataByPost = allPlatformData
+        var knownPosts = posts.ToDictionary(p => p.Id);
+        var latestMetrics = allPlatformData.Where(d => knownPosts.TryGetValue(d.PostId, out var post) &&
+                platformById.TryGetValue(d.PlatformId, out var platform) && post.ExperimentId == platform.ExperimentId)
+            .GroupBy(d => (d.PostId, d.PlatformId)).Select(g => g.OrderByDescending(d => d.UpdatedDate).First()).ToList();
+        var baselines = latestMetrics.GroupBy(d => d.PlatformId).ToDictionary(g => g.Key, g => new OutlierBaseline(g));
+        var dataByPost = latestMetrics
             .GroupBy(data => data.PostId)
             .ToDictionary(group => group.Key, group => group.ToList());
 
@@ -1052,7 +1056,7 @@ public partial class ClipsExperimentService
                      .ThenByDescending(item => item.StartDate ?? item.EndDate)
                      .ThenByDescending(item => item.CreatedDate))
         {
-            var itemPosts = postsByItem[experimentItem.Id];
+            var itemPosts = postsByItem[experimentItem.Id].Where(post => post.ExperimentId == experimentItem.ExperimentId).ToList();
             var postById = itemPosts.ToDictionary(post => post.Id);
             var itemData = itemPosts
                 .Where(post => dataByPost.ContainsKey(post.Id))
@@ -1070,19 +1074,13 @@ public partial class ClipsExperimentService
                          .ThenBy(group => platformById[group.Key].Name))
             {
                 var platformData = platformGroup.ToList();
-                var viewData = platformData.Where(data => data.TotalViews.HasValue).ToList();
-                var totalViews = viewData.Sum(data => (long)data.TotalViews!.Value);
-                var outlierPostIds = viewData
-                    .Where(candidate => IsViralOutlier(candidate, viewData, totalViews))
-                    .Select(candidate => candidate.PostId)
-                    .ToHashSet();
-                var outliers = viewData
-                    .Where(data => outlierPostIds.Contains(data.PostId))
-                    .OrderByDescending(data => data.TotalViews)
-                    .Select(data => new ClipsExperimentOutlier(
-                        postById[data.PostId],
-                        data.TotalViews!.Value))
-                    .ToList();
+                var viewData = platformData.Where(data => data.TotalViews is >= 0).ToList();
+                var outliers = !experimentItem.IsDuplicate && viewData.Count >= OutlierMinimumExperimentPosts
+                    ? viewData.Select(data => baselines[data.PlatformId].Evaluate(postById[data.PostId], data.TotalViews!.Value))
+                        .Where(outlier => outlier != null).Select(outlier => outlier!).OrderByDescending(outlier => outlier.Ratio)
+                        .ThenBy(outlier => outlier.Post.Id).ToList()
+                    : new List<ClipsExperimentOutlier>();
+                var outlierPostIds = outliers.Select(outlier => outlier.Post.Id).ToHashSet();
 
                 platformStatistics.Add(new ClipsExperimentPlatformStatistics(
                     platformById[platformGroup.Key],
@@ -1097,7 +1095,8 @@ public partial class ClipsExperimentService
             result.Add(new ClipsExperimentItemStatistics(
                 experimentItem,
                 itemPosts.Count,
-                platformStatistics, DatesFromPosts(experimentItem, itemPosts).First, DatesFromPosts(experimentItem, itemPosts).Last));
+                platformStatistics, DatesFromPosts(experimentItem, itemPosts).First, DatesFromPosts(experimentItem, itemPosts).Last,
+                GreatestOutlier(platformStatistics, itemData, platforms)));
         }
 
         return result;
@@ -1108,26 +1107,6 @@ public partial class ClipsExperimentService
         data.Retention10s.HasValue ||
         data.Retention20s.HasValue ||
         data.Retention30s.HasValue;
-
-    private static bool IsViralOutlier(
-        ClipsPostPlatformData candidate,
-        IReadOnlyList<ClipsPostPlatformData> viewData,
-        long totalViews)
-    {
-        var views = candidate.TotalViews!.Value;
-        if (views <= 0) return false;
-
-        var otherViews = viewData
-            .Where(data => data.PostId != candidate.PostId)
-            .Select(data => data.TotalViews!.Value)
-            .OrderBy(value => value)
-            .ToList();
-        var exceedsOtherPostsMedian = otherViews.Count > 0 &&
-                                      views >= ViralOutlierMedianMultiplier * Median(otherViews);
-        var reachesTotalShare = totalViews > 0 &&
-                                views >= ViralOutlierTotalShareThreshold * totalViews;
-        return exceedsOtherPostsMedian || reachesTotalShare;
-    }
 
     private static ClipsExperimentPlatformAggregate CalculatePlatformAggregate(
         IReadOnlyList<ClipsPostPlatformData> data)
@@ -1168,7 +1147,8 @@ public partial class ClipsExperimentService
 public sealed record ClipsExperimentItemStatistics(
     ClipsExperimentItem Experiment,
     int PostCount,
-    IReadOnlyList<ClipsExperimentPlatformStatistics> Platforms, DateTime? FirstPostDate = null, DateTime? LastPostDate = null);
+    IReadOnlyList<ClipsExperimentPlatformStatistics> Platforms, DateTime? FirstPostDate = null, DateTime? LastPostDate = null,
+    ClipsExperimentTopOutlier? TopOutlier = null);
 
 public sealed record ClipsExperimentPlatformStatistics(
     ClipsExperimentPlatform Platform,
@@ -1188,4 +1168,7 @@ public sealed record ClipsExperimentPlatformAggregate(
     double? AverageRetention20s,
     double? AverageRetention30s);
 
-public sealed record ClipsExperimentOutlier(ClipsPost Post, int Views);
+public sealed record ClipsExperimentOutlier(ClipsPost Post, int Views, double? TrackMedian = null, int ComparisonPosts = 0)
+{
+    public double Ratio => TrackMedian is > 0 ? Views / TrackMedian.Value : 0;
+}

@@ -74,17 +74,16 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         });
     }
 
-    private View ExperimentLabelCell(ClipsExperimentItem item, bool outlier)
+    private View ExperimentLabelCell(ClipsExperimentItem item)
     {
         var cell = new Grid { WidthRequest = 340, MaximumWidthRequest = 340, Padding = 7,
-            ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) } }
+            ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) } }
             .ThemeColor(VisualElement.BackgroundColorProperty, ThemeKey.CardBackground);
         Label Part(string text) => new Label { Text = text, FontSize = 12, MaxLines = 1,
             LineBreakMode = LineBreakMode.TailTruncation, VerticalOptions = LayoutOptions.Center }
             .ThemeColor(Label.TextColorProperty, ThemeKey.CardText1);
         cell.Add(Part($"Exp {item.Number} · "), 0, 0);
         cell.Add(Part(Regex.Replace(_redact(item.Title), @"\s+", " ").Trim()), 1, 0);
-        cell.Add(Part(outlier ? " · outlier" : ""), 2, 0);
         ToolTipProperties.SetText(cell, _redact(item.Title));
         var tap = new TapGestureRecognizer();
         tap.Tapped += (_, _) =>
@@ -101,11 +100,11 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         return cell;
     }
 
-    private string ExperimentCaption(ClipsExperimentItem item, bool outlier)
+    private string ExperimentCaption(ClipsExperimentItem item)
     {
         string name = Regex.Replace(_redact(item.Title), @"\s+", " ").Trim();
         if (name.Length > 45) name = name[..45] + "…";
-        return $"Exp {item.Number} · {name}" + (outlier ? " · outlier" : "");
+        return $"Exp {item.Number} · {name}";
     }
 
     private View WideGrid(View grid)
@@ -493,13 +492,14 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     averageViews,
                     retentionValues.Count == 0 ? null : retentionValues.Average(),
                     platformStats,
-                    platformStats.Values.Any(platform => platform.Outliers.Count > 0));
+                    itemStatistics?.TopOutlier);
             })
             .ToList();
 
         var headers = new List<string>
         {
             "Experiment",
+            "Top outlier post",
             "Dates",
             "Posts",
             "Total views",
@@ -516,7 +516,8 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         {
             var values = new List<string>
             {
-                ExperimentCaption(row.Experiment, row.HasOutlier),
+                ExperimentCaption(row.Experiment),
+                TopOutlierTitle(row.TopOutlier),
                 FormatDateRange(row.Experiment),
                 row.PostCount.ToString(CultureInfo.InvariantCulture),
                 FormatGridNumber(row.TotalViews),
@@ -541,12 +542,14 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .WithAlternateRowColor(AppColors.Get(ThemeKey.RowAltBackground))
             .WithColumnWidths(90, 240)
             .WithWrappedColumn("Experiment", 340)
-            .WithCellView((row, column) => column == 0 ? ExperimentLabelCell(summaryRows[row].Experiment,
-                summaryRows[row].HasOutlier) : null)
+            .WithWrappedColumn("Top outlier post", 280)
+            .WithCellView((row, column) => column == 0 ? ExperimentLabelCell(summaryRows[row].Experiment)
+                : column == 1 ? TopOutlierCell(summaryRows[row].TopOutlier) : null)
             .WithCellPadding(7)
             .WithFontSize(12, 12)
             .WithPageSize(25)
             .WithSortableNumberColumn("Experiment", index => summaryRows[index].Experiment.Number)
+            .WithSortableTextColumn("Top outlier post", index => TopOutlierTitle(summaryRows[index].TopOutlier))
             .WithSortableDateColumn("Dates", index =>
                 summaryRows[index].Experiment.StartDate ?? summaryRows[index].Experiment.EndDate)
             .WithSortableNumberColumn("Posts", index => summaryRows[index].PostCount)
@@ -3387,6 +3390,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         report.AppendLine("AI CLIPS EXPERIMENT STATS");
         report.AppendLine($"Collection: {container.Name}");
         report.AppendLine($"Experiments with posts: {statistics.Count}");
+        report.AppendLine(ClipsExperimentService.OutlierRuleDescription);
         report.AppendLine();
 
         foreach (var experimentStats in statistics)
@@ -3651,7 +3655,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         double? AverageViewsPerPost,
         double? AverageRetention10s,
         IReadOnlyDictionary<int, ClipsExperimentPlatformStatistics> Platforms,
-        bool HasOutlier);
+        ClipsExperimentTopOutlier? TopOutlier);
 
     private sealed class ParsedExperimentIdea
     {

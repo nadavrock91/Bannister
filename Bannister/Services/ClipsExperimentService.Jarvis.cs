@@ -58,7 +58,7 @@ public partial class ClipsExperimentService
         var scopedCorrelations = correlations.Where(c => c.ExperimentId == collection.Id && c.Username == username).OrderByDescending(c => c.UpdatedAtUtc).ToList();
         string Text(IEnumerable<string> lines) => string.Join("\n", lines.DefaultIfEmpty("None recorded."));
         return new([
-            new("VE-RESULTS", "Running/completed results", "Views sum recorded platforms, not unique viewers. Missing measurements are unknown; compare like platforms. Likes/shares are not stored. Retention is the stored average percentage; outliers use the existing page rule.\n" + Text(results), results.Count),
+            new("VE-RESULTS", "Running/completed results", "Views sum recorded platforms, not unique viewers. Missing measurements are unknown; compare like platforms. Likes/shares are not stored. Retention is the stored average percentage. " + OutlierRuleDescription + "\n" + Text(results), results.Count),
             new("VE-CORRELATIONS", "Suspected correlations · observations, not proven causes", Text(scopedCorrelations.Select(c => {
                 long total = (long)c.Happened + c.DidNotHappen;
                 return $"VE-CORR{c.Id}: {Compact(c.Text, 350)} | Happened={c.Happened}, Didn't happen={c.DidNotHappen}; ratio={(total == 0 ? "no observations" : Number(100d * c.Happened / total) + "%")}";
