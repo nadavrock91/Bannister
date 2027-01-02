@@ -492,7 +492,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
                     averageViews,
                     retentionValues.Count == 0 ? null : retentionValues.Average(),
                     platformStats,
-                    itemStatistics?.TopOutlier);
+                    ChooseSummaryPost(item, itemStatistics));
             })
             .ToList();
 
@@ -517,7 +517,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             var values = new List<string>
             {
                 ExperimentCaption(row.Experiment),
-                TopOutlierTitle(row.TopOutlier),
+                TopOutlierTitle(row.HighlightPost),
                 FormatDateRange(row.Experiment),
                 row.PostCount.ToString(CultureInfo.InvariantCulture),
                 FormatGridNumber(row.TotalViews),
@@ -544,12 +544,12 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
             .WithWrappedColumn("Experiment", 340)
             .WithWrappedColumn("Top outlier post", 280)
             .WithCellView((row, column) => column == 0 ? ExperimentLabelCell(summaryRows[row].Experiment)
-                : column == 1 ? TopOutlierCell(summaryRows[row].TopOutlier) : null)
+                : column == 1 ? TopOutlierCell(summaryRows[row].HighlightPost) : null)
             .WithCellPadding(7)
             .WithFontSize(12, 12)
             .WithPageSize(25)
             .WithSortableNumberColumn("Experiment", index => summaryRows[index].Experiment.Number)
-            .WithSortableTextColumn("Top outlier post", index => TopOutlierTitle(summaryRows[index].TopOutlier))
+            .WithSortableTextColumn("Top outlier post", index => SummaryPostTitle(summaryRows[index].HighlightPost))
             .WithSortableDateColumn("Dates", index =>
                 summaryRows[index].Experiment.StartDate ?? summaryRows[index].Experiment.EndDate)
             .WithSortableNumberColumn("Posts", index => summaryRows[index].PostCount)
@@ -3655,7 +3655,7 @@ public partial class ClipsExperimentPage : Bannister.Views.ModeThemedPage
         double? AverageViewsPerPost,
         double? AverageRetention10s,
         IReadOnlyDictionary<int, ClipsExperimentPlatformStatistics> Platforms,
-        ClipsExperimentTopOutlier? TopOutlier);
+        SummaryPost? HighlightPost);
 
     private sealed class ParsedExperimentIdea
     {
